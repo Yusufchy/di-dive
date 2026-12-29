@@ -58,6 +58,7 @@ const {isGeminiApiAvailable,isProviderAvailable,markGeminiApiQuotaBlocked,getAll
 const {createOpenAIRealtimeTranscriber} = require('./openai-live-transcription');
 const { answerQuestion, runNaturalCommand, runGuidedDemo, runVoiceAudioCommand, transcribeAudioAutoLang } = require('./agent-runner');
 const { normalizeAndGroundUtterance, deconstructExecutionPlan, inspectToolOutputForSafetyStop } = require('./autonomous-orchestrator');
+const { TaskQueuePlanner } = require('./task-planner');
 const { runSwarmOrchestration, MAX_SWARM_CONCURRENCY } = require('./swarm-engine');
 const {
   resolveUserFolder,
@@ -218,6 +219,15 @@ class DiDriveHub {
     this._activeRunAbort = null;
     this._commandEpoch = 0;
     this._activeCommandDeadlineMs = 0;
+    this._taskPlanner = new TaskQueuePlanner({
+      executor: async (taskPayload) => this._executeSingleAgentRun(taskPayload),
+      onEvent: (type, detail) => {
+        this.emitActivity({
+          type: 'planner_' + String(type || '').toLowerCase(),
+          ...detail
+        });
+      }
+    });
     this._companionDockPath = path.join(this.stateDir, 'companion-dock.json');
     this._companionDockState = this._loadCompanionDockPref();
     this._activeWindowCache = { ts: 0, win: null };
@@ -311,6 +321,9 @@ class DiDriveHub {
   _abortActiveRun(reason = 'Cancelled by user.', { notifyAntigravity = true } = {}) {
     this._commandEpoch += 1;
     this._activeCommandDeadlineMs = 0;
+    if (this._taskPlanner) {
+      this._taskPlanner.clearAll(reason);
+    }
     this._question?.abort();
     const hadActive = Boolean(this._activeRunAbort || this._activeAntigravityConvoId || this._antigravityTurnNeedsStop);
     if (this._activeRunAbort) {
@@ -3510,6 +3523,32 @@ class DiDriveHub {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/agent/queue') {
+        sendJson(res, 200, { ok: true, ...(this._taskPlanner ? this._taskPlanner.getSnapshot() : { busy: Boolean(this._activeRunAbort), queueDepth: 0, queuedTasks: [] }) }, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/agent/enqueue') {
+        const body = await readJsonBody(req);
+        const prompt = String(body.prompt || '').trim();
+        if (!prompt) {
+          sendJson(res, 400, { ok: false, error: 'Missing "prompt" parameter.' }, corsHeaders);
+          return;
+        }
+        if (this._isDuplicateCommandId(body.commandId)) {
+          sendJson(res, 200, { ok: false, duplicate: true, summary: 'Duplicate command suppressed.' }, corsHeaders);
+          return;
+        }
+        const correlationId = String(body.correlationId || body.commandId || ('cmd_' + Date.now().toString(36)));
+        const awaitCompletion = body.awaitCompletion === true;
+        const outcome = await this._taskPlanner.submit(
+          { ...body, prompt, correlationId },
+          { awaitCompletion }
+        );
+        sendJson(res, 200, { ...outcome, correlationId }, corsHeaders);
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/agent/cancel') {
         const hadActive = this._abortActiveRun('Cancelled active task by user.', { notifyAntigravity: true });
         sendJson(res, 200, { ok: true, cancelled: hadActive }, corsHeaders);
@@ -3531,35 +3570,27 @@ class DiDriveHub {
         this._recordPipelineEvent(correlationId, 'COMMAND_DISPATCHED', { component: 'hub', result: 'ok' });
         const runCtrl = typeof AbortController === 'function' ? new AbortController() : null;
         if (this._activeRunAbort) {
+          if (body.queueIfBusy === true && this._taskPlanner) {
+            const outcome = await this._taskPlanner.submit(
+              { ...body, prompt, correlationId },
+              { awaitCompletion: body.awaitCompletion !== false }
+            );
+            sendJson(res, 200, { ...outcome, correlationId }, corsHeaders);
+            return;
+          }
           sendJson(res,409,{ok:false,error:'Task in progress / কাজ চলছে'},corsHeaders);
           return;
         }
-        this._activeRunAbort = runCtrl;
-        try {
-          const result = await runNaturalCommand(this, {
-            prompt,
-            voiceInput: body.voiceInput,
-            host: body.host || null,
-            model: body.model,
-            maxSteps: body.maxSteps,
-            apiKey: body.apiKey,
-            lang: body.lang,
-            correlationId,
-            issuedAt: body.issuedAt,
-            issuedAtMs: body.issuedAtMs,
-            clientTimestampMs: body.clientTimestampMs,
-            expiresAtMs: body.expiresAtMs,
-            ttlMs: body.ttlMs,
-            deadline: body.deadline,
-            signal: runCtrl ? runCtrl.signal : undefined
-          });
-          this._recordPipelineEvent(correlationId, result.ok ? 'TASK_COMPLETED' : 'TASK_FAILED', { component: 'hub', result: result.ok ? 'ok' : 'failed', durationMs: result.durationMs });
-          sendJson(res, 200, { ...result, correlationId }, corsHeaders);
-        } finally {
-          if (this._activeRunAbort === runCtrl) {
-            this._activeRunAbort = null;
-          }
+        if (body.queueIfBusy === true && this._taskPlanner) {
+          const outcome = await this._taskPlanner.submit(
+            { ...body, prompt, correlationId },
+            { awaitCompletion: body.awaitCompletion !== false }
+          );
+          sendJson(res, 200, { ...outcome, correlationId }, corsHeaders);
+          return;
         }
+        const result = await this._executeSingleAgentRun({ ...body, prompt, correlationId, _runCtrl: runCtrl });
+        sendJson(res, 200, { ...result, correlationId }, corsHeaders);
         return;
       }
 
@@ -3576,6 +3607,41 @@ class DiDriveHub {
       sendJson(res, 404, { error: `Not found: ${method} ${pathname}` }, corsHeaders);
     } catch (err) {
       sendJson(res, 400, { ok: false, error: redactSecrets(err?.message || String(err)) }, corsHeaders);
+    }
+  }
+
+  async _executeSingleAgentRun(body = {}) {
+    const correlationId = String(body.correlationId || body.commandId || ('cmd_' + Date.now().toString(36)));
+    const runCtrl = body._runCtrl || (typeof AbortController === 'function' ? new AbortController() : null);
+    this._activeRunAbort = runCtrl;
+    try {
+      const result = await runNaturalCommand(this, {
+        prompt: String(body.prompt || '').trim(),
+        voiceInput: body.voiceInput,
+        host: body.host || null,
+        model: body.model,
+        maxSteps: body.maxSteps,
+        apiKey: body.apiKey,
+        lang: body.lang,
+        correlationId,
+        issuedAt: body.issuedAt,
+        issuedAtMs: body.issuedAtMs,
+        clientTimestampMs: body.clientTimestampMs,
+        expiresAtMs: body.expiresAtMs,
+        ttlMs: body.ttlMs,
+        deadline: body.deadline,
+        signal: runCtrl ? runCtrl.signal : undefined
+      });
+      this._recordPipelineEvent(correlationId, result.ok ? 'TASK_COMPLETED' : 'TASK_FAILED', {
+        component: 'hub',
+        result: result.ok ? 'ok' : 'failed',
+        durationMs: result.durationMs
+      });
+      return result;
+    } finally {
+      if (this._activeRunAbort === runCtrl) {
+        this._activeRunAbort = null;
+      }
     }
   }
 

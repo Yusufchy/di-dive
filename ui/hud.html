@@ -2552,9 +2552,41 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
           showAlert('DI Dive is OFF (Kill Switch active). Click "OFF — Turn ON" to re-enable it.');
           return;
         }
-        if (state.busy || state.paused || !state.connected) return;
+        if (state.paused || !state.connected) return;
         if (state.nativeCaptureAbort) {showAlert("Finish or stop the current microphone turn before sending typed text.");return;}
         if (el.agentPromptInput) el.agentPromptInput.value = '';
+        if (state.busy) {
+          appendChatBubble('user', clean);
+          try {
+            const qCmdId = 'tx_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+            const qPayload = {
+              prompt: clean,
+              commandId: qCmdId,
+              correlationId: qCmdId,
+              host: state.preferredHost || 'auto',
+              model: el.agentModelSelect ? el.agentModelSelect.value : 'flash',
+              lang: 'auto',
+              awaitCompletion: false,
+              ...(voiceInput ? { voiceInput } : {})
+            };
+            if (sessionGeminiApiKey) qPayload.apiKey = sessionGeminiApiKey;
+            const qRes = await apiFetch('/api/agent/enqueue', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(qPayload)
+            });
+            const label = qRes.action === 'merged'
+              ? 'Merged update into queued task (' + (qRes.mergedIntoTaskId || '') + ')'
+              : qRes.action === 'amended_active'
+                ? 'Scheduled follow-up refinement immediately after current task'
+                : 'Queued task #' + (qRes.position || qRes.queueDepth || 1) + ' (runs in order after current task)';
+            appendLivePill(label);
+            el.voiceTranscript.textContent = label;
+          } catch (qErr) {
+            showAlert('Queue failed: ' + qErr.message);
+          }
+          return;
+        }
 
         clearUtteranceBuffer();
         stopBrowserMic();
@@ -2583,6 +2615,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
             host: state.preferredHost || 'auto',
             model: el.agentModelSelect ? el.agentModelSelect.value : 'flash',
             lang: 'auto',
+            queueIfBusy: true,
             ...(voiceInput ? {voiceInput} : {})
           };
           updateAutoLangBadge(detectTextLang(clean));
