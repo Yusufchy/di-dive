@@ -524,7 +524,7 @@ describe('1-Click Windows & macOS Installer + Packaging Validation', () => {
       },
       {
         rel: '.github/workflows/release-cross-platform.yml',
-        patterns: [/windows-latest/, /macos-14/, /trusted-signing-action/, /build-dmg\.sh/, /npm run test:unit/]
+        patterns: [/windows-latest/, /macos-latest/, /trusted-signing-action/, /build-dmg\.sh/, /npm run test:unit/]
       }
     ];
 
