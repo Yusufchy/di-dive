@@ -1,7 +1,7 @@
 {
   "name": "di-drive",
   "version": "0.2.0-preview.8",
-  "description": "DI Dive by Digital Intelligence Review — Open-source local Windows UIA, Chrome CDP & voice desktop automation engine connecting Antigravity, Claude Code, OpenAI Codex, DeepSeek, Windsurf & VS Code.",
+  "description": "DI Dive (di-drive) — Open-source ChatGPT Skydive alternative & local Windows desktop automation MCP server. Control Windows 11 apps (UIA), Chrome (CDP) & voice from Claude Code, OpenAI Codex, Google Antigravity, Gemini CLI, DeepSeek & VS Code.",
   "license": "MIT",
   "author": "Yusuf Chowdhury <https://digitalintelligence.review/about#yusuf-chowdury>",
   "homepage": "https://digitalintelligence.review/didive",
@@ -15,19 +15,19 @@
   "keywords": [
     "di-dive",
     "di-drive",
-    "desktop-automation",
+    "skydive-alternative",
+    "chatgpt-skydive-alternative",
     "computer-use",
-    "mcp",
-    "model-context-protocol",
     "windows-uia",
     "chrome-cdp",
-    "ai-agents",
-    "antigravity",
+    "mcp-server",
+    "model-context-protocol",
+    "desktop-automation",
     "claude-code",
-    "codex",
+    "openai-codex",
+    "antigravity",
     "deepseek",
-    "digital-intelligence-review",
-    "open-source"
+    "digital-intelligence-review"
   ],
   "engines": {
     "node": ">=18.0.0"
