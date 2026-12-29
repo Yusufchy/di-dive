@@ -66,7 +66,7 @@ function compileSlice(swiftc, targetTriple, outPath, quiet, sdkPath) {
 
 function verifyUniversalBinary(binaryPath, quiet) {
   try {
-    execFileSync('lipo', ['-verify_arch', 'arm64', 'x86_64', binaryPath], {
+    execFileSync('lipo', [binaryPath, '-verify_arch', 'arm64', 'x86_64'], {
       stdio: quiet ? 'pipe' : 'inherit'
     });
   } catch (err) {

@@ -715,7 +715,9 @@ function validatePathSafety(rawPath, { allowSensitive = false } = {}) {
   let real = resolved;
   try {
     if (fs.existsSync(resolved)) {
-      real = fs.realpathSync(resolved);
+      real = typeof fs.realpathSync.native === 'function'
+        ? fs.realpathSync.native(resolved)
+        : fs.realpathSync(resolved);
     }
   } catch (_e) {}
 
@@ -727,20 +729,28 @@ function validatePathSafety(rawPath, { allowSensitive = false } = {}) {
       }
     }
 
-    // Check Windows 8.3 short-name suspicious segments (~1, ~2, ...) while tolerating an OS-generated tmpdir prefix if applicable
-    let candidateForShortName = str;
-    try {
-      const tmpRoot = os.tmpdir();
-      if (tmpRoot && SHORT_NAME_SEGMENT_RE.test(tmpRoot)) {
-        const lowerStr = str.toLowerCase();
-        const lowerTmp = tmpRoot.toLowerCase();
-        if (lowerStr.startsWith(lowerTmp + '\\') || lowerStr.startsWith(lowerTmp + '/')) {
-          candidateForShortName = str.slice(tmpRoot.length);
+    // Check Windows 8.3 short-name suspicious segments (~1, ~2, ...) while tolerating OS-generated tmpdir / user-profile prefixes (e.g. C:\Users\RUNNER~1\AppData\Local\Temp on GitHub Windows runners)
+    const stripOsShortPrefixes = (p) => {
+      let out = String(p || '');
+      const prefixes = [];
+      try { const t = os.tmpdir(); if (t) prefixes.push(t, path.resolve(t)); } catch (_e) {}
+      try { const h = os.homedir(); if (h) prefixes.push(h, path.resolve(h)); } catch (_e) {}
+      for (const pref of prefixes) {
+        if (!pref || !SHORT_NAME_SEGMENT_RE.test(pref)) continue;
+        const lowOut = out.toLowerCase();
+        const lowPref = pref.toLowerCase();
+        if (lowOut === lowPref) return '';
+        if (lowOut.startsWith(lowPref + '\\') || lowOut.startsWith(lowPref + '/')) {
+          out = out.slice(pref.length);
+          break;
         }
       }
-    } catch (_e) {}
+      return out;
+    };
 
-    if (SHORT_NAME_SEGMENT_RE.test(candidateForShortName) || SHORT_NAME_SEGMENT_RE.test(real)) {
+    const candidateRaw = stripOsShortPrefixes(str);
+    const candidateReal = stripOsShortPrefixes(real);
+    if (SHORT_NAME_SEGMENT_RE.test(candidateRaw) || SHORT_NAME_SEGMENT_RE.test(candidateReal)) {
       throw new Error(`Blocked access to sensitive local path "${path.basename(resolved) || str}" (suspicious Windows 8.3 short-name segment) by DI Drive security policy.`);
     }
   }

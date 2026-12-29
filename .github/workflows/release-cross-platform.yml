@@ -407,7 +407,7 @@ jobs:
         run: |
           chmod +x installer/macos/build-dmg.sh
           NODE_BIN_PATH="$(command -v node)" ./installer/macos/build-dmg.sh --version "${RELEASE_VERSION}" --require-native
-          lipo -verify_arch arm64 x86_64 "dist/macos/DI Dive.app/Contents/Resources/bin/di-drive-macos"
+          lipo "dist/macos/DI Dive.app/Contents/Resources/bin/di-drive-macos" -verify_arch arm64 x86_64
 
           rm -rf dist/macos/release-assets
           mkdir -p dist/macos/release-assets

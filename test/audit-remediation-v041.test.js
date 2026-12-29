@@ -250,6 +250,7 @@ describe('Codex Audit Remediation v0.4.1 Regression Suite', () => {
     assert.throws(() => validatePathSafety('C:\\Users\\HP\\.aws\\credentials'), /sensitive|blocked/i);
     assert.throws(() => validatePathSafety('C:\\Users\\HP\\.codex\\auth.json'), /sensitive|blocked/i);
     assert.throws(() => validatePathSafety('C:\\Users\\HP\\.npmrc'), /sensitive|blocked/i);
+    assert.throws(() => validatePathSafety('C:\\Users\\HP\\SECRET~1\\keys.txt'), /8\.3 short-name/i);
   });
 
   it('AUD-021: select_file_dialog returns ok=false when confirmation requested but dialog did not close', async () => {
