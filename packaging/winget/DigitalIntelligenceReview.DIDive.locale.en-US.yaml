@@ -1,0 +1,34 @@
+# Created for WinGet Package Manager Community Repository (winget-pkgs)
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+
+PackageIdentifier: DigitalIntelligenceReview.DIDive
+PackageVersion: 0.2.0-preview.8
+PackageLocale: en-US
+Publisher: Digital Intelligence Review
+PublisherUrl: https://digitalintelligence.review
+PublisherSupportUrl: https://github.com/Yusufchy/di-dive/issues
+Author: Yusuf Chowdhury
+PackageName: DI Dive
+PackageUrl: https://digitalintelligence.review/didive
+License: MIT
+LicenseUrl: https://github.com/Yusufchy/di-dive/blob/main/LICENSE
+Copyright: Copyright (c) Digital Intelligence Review
+ShortDescription: Open-source local desktop automation MCP server & AI command deck for Windows.
+Description: >-
+  DI Dive (di-drive) is a zero-dependency local desktop automation MCP 2025-11-25 server
+  combining native Win64 UI Automation, Chrome CDP federation, Smart Paste, #32770 file
+  dialog handling, bilingual voice control, and CaMeL-inspired safety guards for Claude Code,
+  OpenAI Codex, Google Antigravity, Gemini CLI, DeepSeek Harness, Windsurf, and VS Code.
+Moniker: di-dive
+Tags:
+  - mcp
+  - model-context-protocol
+  - desktop-automation
+  - windows-uia
+  - chrome-cdp
+  - ai-agent
+  - voice
+  - open-source
+ReleaseNotesUrl: https://github.com/Yusufchy/di-dive/releases/tag/v0.2.0-preview.8
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0

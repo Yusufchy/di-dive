@@ -1,5 +1,5 @@
 /**
- * Persistent Win64 Native Daemon Supervisor (`di-drive-native.exe`).
+ * Persistent Cross-Platform Native Daemon Supervisor (`di-drive-native.exe` on win32, `di-drive-macos` on darwin).
  * Zero external dependencies — pure Node.js (>= 18).
  *
  * Wire protocol (UTF-8 newline-delimited JSON over stdio):
@@ -15,7 +15,6 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { spawn } = require('node:child_process');
 const readline = require('node:readline');
-const { ensureNativeBuilt } = require('../native/windows/build');
 
 const DEFAULT_CALL_TIMEOUT_MS = 15000;
 const MAX_CALL_TIMEOUT_MS = 60000;
@@ -23,14 +22,41 @@ const READY_TIMEOUT_MS = 15000;
 const MAX_RESTART_ATTEMPTS = 5;
 const HOT_RELOAD_CHECK_INTERVAL_MS = 3000;
 
+function resolveNativePlatformBuilder(platform = process.platform) {
+  if (platform === 'win32') {
+    return {
+      platform: 'win32',
+      binaryName: 'di-drive-native.exe',
+      hashFileName: 'di-drive-native.sha256',
+      ensureBuilt: (opts) => require('../native/windows/build').ensureNativeBuilt(opts)
+    };
+  }
+  if (platform === 'darwin') {
+    return {
+      platform: 'darwin',
+      binaryName: 'di-drive-macos',
+      hashFileName: 'di-drive-macos.sha256',
+      ensureBuilt: (opts) => require('../native/macos/build').ensureMacNativeBuilt(opts)
+    };
+  }
+  throw new Error(
+    `Unsupported native desktop platform "${platform}". DI Drive native daemon supports win32 and darwin.`
+  );
+}
+
 class NativeBridge extends EventEmitter {
-  constructor({ exePath = null, stateDir = null, autoRestart = true, quietBuild = true, autoHotReload = true } = {}) {
+  constructor({ exePath = null, stateDir = null, autoRestart = true, quietBuild = true, autoHotReload = true, platform = process.platform } = {}) {
     super();
     this.exePath = exePath;
     this.stateDir = stateDir ? path.resolve(stateDir) : null;
     this.autoRestart = autoRestart;
     this.quietBuild = quietBuild;
     this.autoHotReload = autoHotReload;
+    this.platform = platform;
+    this._platformInfo = null;
+    try {
+      this._platformInfo = resolveNativePlatformBuilder(platform);
+    } catch (_unsupported) {}
 
     this._proc = null;
     this._rl = null;
@@ -46,10 +72,21 @@ class NativeBridge extends EventEmitter {
     this._lastHashCheckMs = 0;
   }
 
+  _getBinaryName() {
+    if (this._platformInfo) return this._platformInfo.binaryName;
+    if (this.exePath) return path.basename(this.exePath);
+    return 'di-drive-native';
+  }
+
+  _getHashFileName() {
+    if (this._platformInfo) return this._platformInfo.hashFileName;
+    return this.platform === 'darwin' ? 'di-drive-macos.sha256' : 'di-drive-native.sha256';
+  }
+
   _readBinaryHashFile() {
     if (!this.exePath) return null;
     try {
-      const hashFile = path.join(path.dirname(this.exePath), 'di-drive-native.sha256');
+      const hashFile = path.join(path.dirname(this.exePath), this._getHashFileName());
       if (fs.existsSync(hashFile)) {
         return fs.readFileSync(hashFile, 'utf8').trim();
       }
@@ -108,15 +145,22 @@ class NativeBridge extends EventEmitter {
   _spawnAndAwaitReady() {
     return new Promise((resolve, reject) => {
       let binaryPath = this.exePath;
+      if (!binaryPath && this.platform === 'darwin' && process.env.DI_DRIVE_NATIVE_MACOS && fs.existsSync(process.env.DI_DRIVE_NATIVE_MACOS)) {
+        binaryPath = process.env.DI_DRIVE_NATIVE_MACOS;
+        this.exePath = binaryPath;
+      }
       if (!binaryPath) {
         try {
-          binaryPath = ensureNativeBuilt({ quiet: this.quietBuild });
+          const builder = this._platformInfo || resolveNativePlatformBuilder(this.platform);
+          this._platformInfo = builder;
+          binaryPath = builder.ensureBuilt({ quiet: this.quietBuild });
           this.exePath = binaryPath;
         } catch (err) {
           reject(err);
           return;
         }
       }
+      const binaryName = this._getBinaryName();
 
       const childEnv = { ...process.env };
       if (this.stateDir) {
@@ -138,7 +182,7 @@ class NativeBridge extends EventEmitter {
       const readyTimer = setTimeout(() => {
         if (!settled) {
           settled = true;
-          reject(new Error(`di-drive-native.exe timed out waiting for ready event (${READY_TIMEOUT_MS}ms). ${stderrBuf}`.trim()));
+          reject(new Error(`${binaryName} timed out waiting for ready event (${READY_TIMEOUT_MS}ms). ${stderrBuf}`.trim()));
           this._killChild(proc);
         }
       }, READY_TIMEOUT_MS);
@@ -216,7 +260,7 @@ class NativeBridge extends EventEmitter {
         }
         this._ready = false;
 
-        const exitErr = new Error(`di-drive-native.exe exited (code=${code}, signal=${signal || 'none'}).`);
+        const exitErr = new Error(`${binaryName} exited (code=${code}, signal=${signal || 'none'}).`);
         if (!settled) {
           settled = true;
           reject(exitErr);
@@ -350,6 +394,7 @@ class NativeBridge extends EventEmitter {
 
 module.exports = {
   NativeBridge,
+  resolveNativePlatformBuilder,
   DEFAULT_CALL_TIMEOUT_MS,
   MAX_CALL_TIMEOUT_MS
 };

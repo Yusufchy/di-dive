@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>DI Dive</string>
+  <key>CFBundleExecutable</key>
+  <string>DI Dive</string>
+  <key>CFBundleIconFile</key>
+  <string>DIDive.icns</string>
+  <key>CFBundleIdentifier</key>
+  <string>review.digitalintelligence.didive</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>DI Dive</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.2.0-preview.8</string>
+  <key>CFBundleVersion</key>
+  <string>0.2.0</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>review.digitalintelligence.didive.uri</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>didive</string>
+      </array>
+    </dict>
+  </array>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.developer-tools</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+  <key>NSHumanReadableCopyright</key>
+  <string>Copyright © Digital Intelligence Review. MIT License.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>DI Dive uses the microphone for optional bilingual voice commands (English and Bengali) when you activate Voice Live.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>DI Dive sends Apple Events when you ask it to control desktop applications or configure connected AI coding hosts.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>DI Dive uses ScreenCaptureKit to capture active window frames for visual grounding when accessibility metadata is insufficient.</string>
+  <key>NSAccessibilityUsageDescription</key>
+  <string>DI Dive uses macOS Accessibility APIs (AXUIElement) to inspect UI elements and perform user-authorized desktop actions.</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
+  <key>SUFeedURL</key>
+  <string>https://github.com/Yusufchy/di-dive/releases/latest/download/appcast.xml</string>
+  <key>SUEnableAutomaticChecks</key>
+  <true/>
+  <key>SUScheduledCheckInterval</key>
+  <integer>86400</integer>
+  <key>SUPublicEDKey</key>
+  <string>REPLACE_WITH_SPARKLE_ED25519_PUBLIC_KEY</string>
+</dict>
+</plist>

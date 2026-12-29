@@ -28,6 +28,7 @@ const {
   HUB_PORT,
   getHubToken
 } = require('./config');
+const security = require('./security');
 const {
   AUTONOMY_MODES,
   VALID_AUTONOMY_MODES,
@@ -38,7 +39,7 @@ const {
   validatePathSafety,
   redactSecrets,
   redactSecretString
-} = require('./security');
+} = security;
 const { LocalTelemetry } = require('./telemetry');
 const { TOOLS, normalizeParams } = require('./tools');
 const { NativeBridge } = require('./native-bridge');
@@ -46,6 +47,7 @@ const {
   probeChromeHubs,
   adviseBrowserHandoff,
   isBrowserWindow,
+  normalizeChromeToolArgs,
   callChromeTool,
   fetchChromeTelemetry
 } = require('./chrome-federation');
@@ -93,15 +95,19 @@ const TOOLS_REQUIRING_WINDOW_CHECK = new Set([
   'desktop_scroll',
   'desktop_screenshot',
   'desktop_vision_locate',
+  'desktop_ocr_region',
+  'desktop_capture_system_audio',
   'desktop_clipboard',
+  'desktop_smart_paste',
+  'desktop_select_file',
   'desktop_batch_actions'
 ]);
 
 const DEFAULT_INSTRUCTIONS =
-  `Controls the local Windows desktop via DI Drive v${VERSION} (22 native tools, MCP 2025-11-25). ` +
+  `Controls the local Windows desktop via DI Drive v${VERSION} (${TOOLS.length} native tools, MCP 2025-11-25). ` +
   'Follow the 4-Tier execution ladder: ' +
   '(Tier 0) Delegate Chrome/browser tasks via desktop_browser_handoff when VionixAI Chrome hubs (:17380-:17410) are online; ' +
-  '(Tier 1) Inspect apps via desktop_ui_tree + desktop_find_elements and prefer background-safe desktop_invoke / desktop_set_value; ' +
+  '(Tier 1) Inspect apps via desktop_ui_tree + desktop_find_elements and prefer background-safe desktop_invoke / desktop_set_value / desktop_smart_paste / desktop_select_file; ' +
   '(Tier 2) Use desktop_screenshot(deltaOnly=true) + desktop_vision_locate (Gemini 4 Neon / Helium) only for non-UIA canvases; ' +
   '(Tier 3) Show Skydive guidance with desktop_annotate and honor Break-Glass safety (Ctrl+Alt+Shift+P, Double-Esc, Sensitive Window Auto-Pause).';
 
@@ -215,6 +221,7 @@ class DiDriveHub {
     this._companionDockPath = path.join(this.stateDir, 'companion-dock.json');
     this._companionDockState = this._loadCompanionDockPref();
     this._activeWindowCache = { ts: 0, win: null };
+    this._lastTaintState = null;
     this.startedAt = Date.now();
 
     this.telemetry =
@@ -1139,6 +1146,14 @@ class DiDriveHub {
         return `DI Dive · Filling ${short(params.name || params.ref || 'field')}`;
       case 'desktop_type':
         return `DI Dive · Writing (${String(params.text || '').length} chars)`;
+      case 'desktop_smart_paste':
+        return `DI Dive · Smart paste (${String(params.text || '').length} chars)`;
+      case 'desktop_select_file':
+        return `DI Dive · Selecting file ${short(path.basename(String(params.filePath || 'file')))}`;
+      case 'desktop_capture_system_audio':
+        return `DI Dive · Capturing audio (${Math.max(1, Math.min(60, Math.round(Number(params.durationSec) || 10)))}s)`;
+      case 'desktop_ocr_region':
+        return 'DI Dive · Local OCR';
       case 'desktop_hotkey':
         return `DI Dive · Shortcut ${short(params.keys || params.chord || '')}`;
       case 'desktop_scroll':
@@ -1209,6 +1224,14 @@ class DiDriveHub {
         throw new Error(`[Safety Block] ${risk.reason}`);
       }
 
+      // Gate 2b: Lightweight CaMeL taint policy (when exported by ./security)
+      if (typeof security.evaluateCamelPolicy === 'function') {
+        const camelRes = security.evaluateCamelPolicy(name, params, this._lastTaintState);
+        if (camelRes && (camelRes.allowed === false || camelRes.blocked === true)) {
+          throw new Error(`[CaMeL Security Block] ${camelRes.reason || `Action "${name}" blocked by CaMeL taint policy.`}`);
+        }
+      }
+
       // Gate 3: Sensitive Window Auto-Pause before reading sensitive content, capturing vision/screen, or mutating desktop state
       if (TOOLS_REQUIRING_WINDOW_CHECK.has(name)) {
         await this._enforceSensitiveWindowGuard(name, params, windowCtx);
@@ -1223,10 +1246,17 @@ class DiDriveHub {
       const processName = (resWin && resWin.processName) || windowCtx.processName || '';
       const durationMs = Date.now() - started;
 
+      const auditReason =
+        name === 'desktop_request_confirm' && result && typeof result === 'object'
+          ? `confirm:${result.approved ? 'approved' : 'denied'} physical=${Boolean(result.physicalInputVerified)} syntheticRejected=${Number(result.syntheticRejectedCount) || 0} (${result.reason || 'completed'})`
+          : params.confirmHighRisk
+            ? 'allowed (confirmed)'
+            : 'allowed';
+
       this._recordAuditEntry({
         tool: name,
         allowed: true,
-        reason: params.confirmHighRisk ? 'allowed (confirmed)' : 'allowed',
+        reason: auditReason,
         targetWindow,
         processName,
         outboundNetwork: name === 'desktop_vision_locate',
@@ -1399,6 +1429,37 @@ class DiDriveHub {
           throw new Error(`[Sensitive Window Auto-Pause] ${winSafety.reason}`);
         }
         const browserWin = isBrowserWindow(res?.window);
+        const uiaTextSample =
+          typeof res?.formattedTree === 'string' && res.formattedTree
+            ? res.formattedTree
+            : Array.isArray(res?.elements)
+              ? res.elements.map((e) => `${e?.name || ''} ${e?.value || ''}`).join(' ')
+              : '';
+        const uiaIpi = detectPromptInjectionSignals(uiaTextSample);
+        if (uiaIpi.suspicious) {
+          const uiaOrigin = String(res?.window?.title || res?.window?.processName || 'desktop_ui_tree');
+          const prov =
+            typeof security.createProvenanceRecord === 'function'
+              ? security.createProvenanceRecord(
+                  security.PROVENANCE?.UNTRUSTED_UIA || 'UNTRUSTED_UIA',
+                  uiaTextSample
+                )
+              : {
+                  source: security.PROVENANCE?.UNTRUSTED_UIA || 'UNTRUSTED_UIA',
+                  tainted: true,
+                  ipi: { ...uiaIpi, detected: true },
+                  ts: Date.now()
+                };
+          this._lastTaintState = {
+            ...prov,
+            tainted: true,
+            origin: uiaOrigin,
+            sourceTool: 'desktop_ui_tree',
+            signals: uiaIpi.signals,
+            matchedRule: uiaIpi.signals[0] || 'ipi_detected',
+            timestampMs: prov.ts
+          };
+        }
         const elementCount = Array.isArray(res?.elements) ? res.elements.length : Number(res?.elementCount || 0);
         const sparseUia = elementCount <= 6;
         const escalationHint = sparseUia
@@ -1411,6 +1472,7 @@ class DiDriveHub {
           windowSafety: winSafety,
           isBrowserWindow: browserWin,
           sparseUia,
+          ...(uiaIpi.suspicious ? { injectionCheck: uiaIpi } : {}),
           ...(escalationHint ? { escalationHint } : {})
         };
       }
@@ -1458,10 +1520,48 @@ class DiDriveHub {
         const res = await this.native.call('clipboard', { action, text: params.text || '' }, timeoutMs);
         if (action !== 'set') {
           const analysis = detectPromptInjectionSignals(res?.text || '');
+          if (analysis.suspicious) {
+            const prov =
+              typeof security.createProvenanceRecord === 'function'
+                ? security.createProvenanceRecord(
+                    security.PROVENANCE?.UNTRUSTED_CLIPBOARD || 'UNTRUSTED_CLIPBOARD',
+                    res?.text || ''
+                  )
+                : {
+                    source: security.PROVENANCE?.UNTRUSTED_CLIPBOARD || 'UNTRUSTED_CLIPBOARD',
+                    tainted: true,
+                    ipi: { ...analysis, detected: true },
+                    ts: Date.now()
+                  };
+            this._lastTaintState = {
+              ...prov,
+              tainted: true,
+              origin: 'windows-clipboard',
+              sourceTool: 'desktop_clipboard',
+              signals: analysis.signals,
+              matchedRule: analysis.signals[0] || 'ipi_detected',
+              timestampMs: prov.ts
+            };
+          }
           return { ...res, injectionCheck: analysis };
         }
         return res;
       }
+
+      case 'desktop_smart_paste':
+        return this._handleSmartPaste(params, timeoutMs, opts);
+
+      case 'desktop_select_file':
+        return this._handleSelectFile(params, timeoutMs, opts);
+
+      case 'desktop_capture_system_audio':
+        return this._handleCaptureSystemAudio(params, opts);
+
+      case 'desktop_ocr_region':
+        return this._handleOcrRegion(params, timeoutMs, opts);
+
+      case 'desktop_request_confirm':
+        return this._handleRequestConfirm(params, timeoutMs, opts);
 
       case 'desktop_wait_for':
         return this._handleWaitFor(params, opts);
@@ -1476,11 +1576,28 @@ class DiDriveHub {
         const handoffAction = String(params.action || 'advise').toLowerCase();
         if (handoffAction === 'call') {
           const toolName = params.toolName;
-          const args = params.arguments || {};
-          const call = (name, input, port = params.port || null) => callChromeTool({
-            toolName:name, args:input, preferredBrand:params.preferredBrand || null,
-            preferredPort:port, timeoutMs:params.timeoutMs || 30000
-          });
+          const args = normalizeChromeToolArgs(toolName, params.arguments || {});
+          const call = async (name, input, port = params.port || null) => {
+            const normalizedInput = normalizeChromeToolArgs(name, input);
+            try {
+              return await callChromeTool({
+                toolName: name,
+                args: normalizedInput,
+                preferredBrand: params.preferredBrand || null,
+                preferredPort: port,
+                timeoutMs: params.timeoutMs || 30000
+              });
+            } catch (err) {
+              const msg = String(err?.message || err);
+              if (/parameter|required|missing|invalid.*arg|schema|expected/i.test(msg)) {
+                const hint = this._buildChromeParamHint(name, msg);
+                const enriched = new Error(`${msg} [Hint: ${hint.suggestion}]`);
+                enriched.hint = hint;
+                throw enriched;
+              }
+              throw err;
+            }
+          };
           let pointerMoved = false;
           const cache = this._visibleBrowserTargets || (this._visibleBrowserTargets = new Map());
           const now = Date.now();
@@ -1774,6 +1891,526 @@ class DiDriveHub {
     };
   }
 
+  _emitBatchStepProgress(payload = {}) {
+    const clean = {
+      ts: new Date().toISOString(),
+      step: payload.step,
+      totalSteps: payload.totalSteps,
+      action: String(payload.action || ''),
+      tool: String(payload.tool || payload.action || ''),
+      status: String(payload.status || 'running'),
+      ...(typeof payload.verified === 'boolean' ? { verified: payload.verified } : {}),
+      ...(typeof payload.retried === 'boolean' ? { retried: payload.retried } : {}),
+      ...(payload.error ? { error: redactSecretString(String(payload.error)).slice(0, 180) } : {})
+    };
+    if (this._eventClients.size > 0) {
+      const frame = `event: batch_step_progress\ndata: ${JSON.stringify(clean)}\n\n`;
+      for (const client of Array.from(this._eventClients)) {
+        try {
+          client.res.write(frame);
+        } catch (_e) {
+          this._removeEventClient(client);
+        }
+      }
+    }
+    this.emitActivity({
+      type: 'batch_step_progress',
+      tool: clean.tool,
+      stepIndex: clean.step,
+      totalSteps: clean.totalSteps,
+      narration: `Step ${clean.step}/${clean.totalSteps}: ${clean.action} (${clean.status})`,
+      ok: clean.status !== 'failed' && clean.status !== 'verify_failed'
+    });
+  }
+
+  _buildChromeParamHint(toolName, errorMsg = '') {
+    const name = String(toolName || '').trim().toLowerCase();
+    if (name === 'chrome_evaluate') {
+      return {
+        toolName: 'chrome_evaluate',
+        expectedParams: ['expression'],
+        acceptedAliases: ['code', 'script', 'js'],
+        suggestion: 'Pass { expression: "..." } (DI Dive auto-normalizes code/script/js -> expression).'
+      };
+    }
+    if (name === 'chrome_open_url') {
+      return {
+        toolName: 'chrome_open_url',
+        expectedParams: ['url'],
+        acceptedAliases: ['href', 'uri'],
+        suggestion: 'Pass { url: "https://..." } (DI Dive auto-normalizes href/uri -> url).'
+      };
+    }
+    if (name === 'chrome_click' || name === 'chrome_type' || name === 'chrome_fill_form') {
+      return {
+        toolName: name,
+        expectedParams: name === 'chrome_type' ? ['selector or ref', 'text'] : ['selector or ref'],
+        acceptedAliases: name === 'chrome_type' ? { css: 'selector', value: 'text' } : { css: 'selector' },
+        suggestion:
+          name === 'chrome_type'
+            ? 'Pass { selector: "...", text: "..." } or { ref: "...", text: "..." } (css->selector and value->text are auto-normalized).'
+            : 'Pass { selector: "..." } or { ref: "..." } (css->selector is auto-normalized).'
+      };
+    }
+    return {
+      toolName: name || String(toolName || ''),
+      error: redactSecretString(String(errorMsg || '')).slice(0, 180),
+      suggestion: 'Check required parameter names for the target chrome_* MCP tool and retry with explicit schema keys.'
+    };
+  }
+
+  async _handleSmartPaste(params = {}, timeoutMs = 30000, opts = {}) {
+    const text = params.text;
+    if (typeof text !== 'string' || text.length === 0) {
+      throw new Error('Parameter "text" must be a non-empty string for desktop_smart_paste.');
+    }
+
+    const restoreClipboard = params.restoreClipboard !== false;
+    let previousClipboard = '';
+    let hadPreviousRead = false;
+    let clipboardRestored = false;
+
+    if (restoreClipboard) {
+      try {
+        const prev = await this.native.call('clipboard', { action: 'get' }, Math.min(4000, timeoutMs));
+        if (prev && typeof prev.text === 'string') {
+          previousClipboard = prev.text;
+          hadPreviousRead = true;
+        }
+      } catch (_e) {
+        hadPreviousRead = false;
+      }
+    }
+
+    try {
+      opts.signal?.throwIfAborted();
+      this._loadSafetyStateFromDisk();
+      if (this.killSwitchLatched || this.paused) {
+        throw new Error(`desktop_smart_paste aborted: DI Drive is paused or OFF (${this.pauseReason || 'kill_switch'}).`);
+      }
+
+      if (params.hwnd || params.titleContains || params.processName) {
+        const focusReq = { action: 'focus' };
+        if (params.hwnd !== undefined && params.hwnd !== null) focusReq.hwnd = params.hwnd;
+        if (params.titleContains) focusReq.titleContains = params.titleContains;
+        if (params.processName) focusReq.processName = params.processName;
+        await this.native.call('focus_window', focusReq, Math.min(5000, timeoutMs));
+        await new Promise((r) => setTimeout(r, 50));
+        await this._enforceSensitiveWindowGuard('desktop_smart_paste', {});
+      }
+
+      const hasCoords = Number.isFinite(Number(params.x)) && Number.isFinite(Number(params.y));
+      if (params.ref || hasCoords) {
+        const clickReq = params.ref
+          ? { ref: params.ref, smooth: true }
+          : { x: Number(params.x), y: Number(params.y), smooth: true };
+        await this.native.call('click', clickReq, Math.min(5000, timeoutMs));
+        await new Promise((r) => setTimeout(r, 40));
+      }
+
+      if (params.clearFirst) {
+        await this.native.call('hotkey', { keys: 'Ctrl+A' }, Math.min(4000, timeoutMs));
+        await new Promise((r) => setTimeout(r, 25));
+        await this.native.call('hotkey', { keys: 'Backspace' }, Math.min(4000, timeoutMs));
+        await new Promise((r) => setTimeout(r, 25));
+      }
+
+      opts.signal?.throwIfAborted();
+      this._loadSafetyStateFromDisk();
+      if (this.killSwitchLatched || this.paused) {
+        throw new Error(`desktop_smart_paste aborted before paste: DI Drive is paused or OFF (${this.pauseReason || 'kill_switch'}).`);
+      }
+
+      await this.native.call('clipboard', { action: 'set', text }, Math.min(5000, timeoutMs));
+      await new Promise((r) => setTimeout(r, 60));
+      await this.native.call('hotkey', { keys: 'Ctrl+V' }, Math.min(5000, timeoutMs));
+      await new Promise((r) => setTimeout(r, 120));
+
+      if (params.submit === true) {
+        await this.native.call('hotkey', { keys: 'Enter' }, Math.min(4000, timeoutMs));
+      }
+    } finally {
+      if (restoreClipboard && hadPreviousRead) {
+        try {
+          await this.native.call('clipboard', { action: 'set', text: previousClipboard }, 4000);
+          clipboardRestored = true;
+        } catch (_restoreErr) {
+          clipboardRestored = false;
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      pasted: true,
+      length: text.length,
+      clearedFirst: Boolean(params.clearFirst),
+      submitted: params.submit === true,
+      clipboardBackedUp: hadPreviousRead,
+      clipboardRestored
+    };
+  }
+
+  async _handleSelectFile(params = {}, timeoutMs = 30000, opts = {}) {
+    const rawFilePath = String(params.filePath || params.path || '').trim();
+    if (!rawFilePath) {
+      throw new Error('Parameter "filePath" is required for desktop_select_file.');
+    }
+
+    let resolvedPath;
+    if (typeof security.checkPathSafety === 'function') {
+      const check = security.checkPathSafety(rawFilePath);
+      if (check && typeof check === 'object' && (check.safe === false || check.blocked === true)) {
+        throw new Error(`[Security Block] ${check.reason || `Blocked access to sensitive local path "${path.basename(rawFilePath)}".`}`);
+      }
+      resolvedPath = typeof check === 'string' ? check : validatePathSafety(rawFilePath);
+    } else {
+      resolvedPath = validatePathSafety(rawFilePath);
+    }
+
+    if (!fs.existsSync(resolvedPath)) {
+      throw new Error(`File not found: "${resolvedPath}".`);
+    }
+    const stat = fs.statSync(resolvedPath);
+    if (!stat.isFile()) {
+      throw new Error(`Path is not a file: "${resolvedPath}".`);
+    }
+
+    const confirm = params.confirm !== false;
+    opts.signal?.throwIfAborted();
+    const res = await this.native.call(
+      'select_file_dialog',
+      {
+        filePath: resolvedPath,
+        dialogTitleContains: params.dialogTitleContains ? String(params.dialogTitleContains) : '',
+        confirm
+      },
+      timeoutMs
+    );
+
+    return {
+      ok: true,
+      filePath: resolvedPath,
+      confirm,
+      ...(res && typeof res === 'object' ? res : {})
+    };
+  }
+
+  _pruneOldLoopbackWavs(voiceDir, maxAgeMs = 15 * 60 * 1000) {
+    let prunedCount = 0;
+    try {
+      if (!fs.existsSync(voiceDir)) return 0;
+      const now = Date.now();
+      for (const entry of fs.readdirSync(voiceDir)) {
+        if (!/^loopback_.*\.wav$/i.test(entry)) continue;
+        const fullPath = path.join(voiceDir, entry);
+        try {
+          const st = fs.statSync(fullPath);
+          if (st.isFile() && now - st.mtimeMs > maxAgeMs) {
+            fs.unlinkSync(fullPath);
+            prunedCount += 1;
+          }
+        } catch (_e) {}
+      }
+    } catch (_e) {}
+    return prunedCount;
+  }
+
+  async _handleCaptureSystemAudio(params = {}, opts = {}) {
+    this._loadSafetyStateFromDisk();
+    if (this.killSwitchLatched) {
+      throw new Error(`[HARD KILL SWITCH OFF] desktop_capture_system_audio blocked (${this.pauseReason || 'user_kill_switch'}).`);
+    }
+    if (this.paused) {
+      throw new Error(`DI Drive is currently PAUSED (${this.pauseReason || 'manual_pause'}). desktop_capture_system_audio blocked.`);
+    }
+    const risk = checkActionRisk('desktop_capture_system_audio', params, this.autonomyMode);
+    if (!risk.allowed) {
+      throw new Error(`[Safety Block] ${risk.reason}`);
+    }
+
+    const rawDuration = params.durationSec === undefined || params.durationSec === null ? 10 : Number(params.durationSec);
+    const durationSec = Number.isFinite(rawDuration)
+      ? Math.max(1, Math.min(60, Math.round(rawDuration)))
+      : 10;
+
+    const voiceDir = path.join(this.stateDir, 'voice');
+    fs.mkdirSync(voiceDir, { recursive: true });
+    const prunedFiles = this._pruneOldLoopbackWavs(voiceDir, 15 * 60 * 1000);
+    const outputPath = path.join(voiceDir, `loopback_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.wav`);
+    const callTimeoutMs = (durationSec + 10) * 1000;
+
+    opts.signal?.throwIfAborted();
+    const res = await this.native.call(
+      'capture_system_audio',
+      {
+        durationSec,
+        outputPath
+      },
+      callTimeoutMs
+    );
+
+    const capturedPath = String(res?.wavPath || res?.audioPath || res?.filePath || res?.path || outputPath);
+    let bytes = Number.isFinite(Number(res?.bytes))
+      ? Number(res.bytes)
+      : Number.isFinite(Number(res?.sizeBytes))
+        ? Number(res.sizeBytes)
+        : 0;
+    if (!bytes) {
+      try {
+        if (fs.existsSync(capturedPath)) bytes = fs.statSync(capturedPath).size;
+      } catch (_e) {}
+    }
+
+    return {
+      ok: res?.ok !== false,
+      wavPath: redactSecretString(capturedPath),
+      durationSec: Number.isFinite(Number(res?.durationSec)) ? Number(res.durationSec) : durationSec,
+      ...(Number.isFinite(Number(res?.durationMs)) ? { durationMs: Number(res.durationMs) } : {}),
+      ...(Number.isFinite(Number(res?.sampleRate)) ? { sampleRate: Number(res.sampleRate) } : {}),
+      ...(Number.isFinite(Number(res?.channels)) ? { channels: Number(res.channels) } : {}),
+      bytes,
+      prunedFiles,
+      ...(res?.reason ? { reason: redactSecretString(String(res.reason)).slice(0, 160) } : {}),
+      ...(res?.error ? { error: redactSecretString(String(res.error)).slice(0, 240) } : {})
+    };
+  }
+
+  async _handleOcrRegion(params = {}, timeoutMs = 30000, opts = {}) {
+    const req = {};
+    if (params.hwnd !== undefined && params.hwnd !== null) req.hwnd = params.hwnd;
+    if (params.titleContains) req.titleContains = String(params.titleContains);
+    if (params.processName) req.processName = String(params.processName);
+    if (params.region && typeof params.region === 'object') req.region = params.region;
+    if (params.language) req.language = String(params.language);
+    if (params.backgroundCapture !== undefined) req.backgroundCapture = Boolean(params.backgroundCapture);
+
+    opts.signal?.throwIfAborted();
+    const res = await this.native.call('ocr_region', req, timeoutMs);
+
+    const winSafety = checkWindowSafety(res?.window);
+    if (winSafety.blocked) {
+      this.paused = true;
+      this.pauseReason = `sensitive_window:${winSafety.matchedPattern}`;
+      this._recordBlockedWindow(winSafety, 'desktop_ocr_region');
+      this._syncNativeSafety('pause', this.pauseReason).catch(() => {});
+      throw new Error(`[Sensitive Window Auto-Pause] ${winSafety.reason}`);
+    }
+
+    const rawText = typeof res?.text === 'string'
+      ? res.text
+      : Array.isArray(res?.lines)
+        ? res.lines.map((l) => (typeof l === 'string' ? l : String(l?.text || ''))).join('\n')
+        : '';
+    const ocrOrigin = String(
+      res?.window?.title ||
+      res?.window?.processName ||
+      params.titleContains ||
+      params.processName ||
+      'desktop_ocr_region'
+    );
+
+    const spotlight =
+      typeof security.spotlightUntrustedText === 'function'
+        ? security.spotlightUntrustedText(rawText, {
+            origin: ocrOrigin,
+            sourceType: 'DESKTOP_OCR'
+          })
+        : {
+            framed: rawText,
+            provenance: {
+              untrusted: true,
+              origin: ocrOrigin,
+              sourceType: 'DESKTOP_OCR',
+              ...detectPromptInjectionSignals(rawText)
+            }
+          };
+
+    const provenanceRecord =
+      typeof security.createProvenanceRecord === 'function'
+        ? security.createProvenanceRecord(
+            security.PROVENANCE?.UNTRUSTED_UIA || 'UNTRUSTED_UIA',
+            rawText
+          )
+        : {
+            source: security.PROVENANCE?.UNTRUSTED_UIA || 'UNTRUSTED_UIA',
+            tainted: Boolean(spotlight.provenance?.suspicious),
+            ipi: {
+              ...(spotlight.provenance || {}),
+              detected: Boolean(spotlight.provenance?.suspicious)
+            },
+            ts: Date.now()
+          };
+
+    if (provenanceRecord.tainted || provenanceRecord.ipi?.detected || provenanceRecord.ipi?.suspicious) {
+      this._lastTaintState = {
+        ...provenanceRecord,
+        tainted: true,
+        origin: ocrOrigin,
+        sourceTool: 'desktop_ocr_region',
+        signals: provenanceRecord.ipi?.signals || [],
+        matchedRule: provenanceRecord.ipi?.signals?.[0] || 'ipi_detected',
+        timestampMs: provenanceRecord.ts
+      };
+    }
+
+    const out = {
+      ...(res && typeof res === 'object' ? res : {}),
+      ok: res?.ok !== false,
+      text: spotlight.framed,
+      rawTextLength: rawText.length,
+      spotlighted: true,
+      provenance: {
+        ...spotlight.provenance,
+        source: provenanceRecord.source,
+        tainted: Boolean(provenanceRecord.tainted)
+      },
+      windowSafety: winSafety,
+      ...(provenanceRecord.tainted ? { injectionCheck: provenanceRecord.ipi } : {})
+    };
+    if (Array.isArray(res?.lines)) {
+      out.lineCount = res.lines.length;
+      delete out.lines;
+    }
+    return out;
+  }
+
+  async _handleRequestConfirm(params = {}, timeoutMs = 30000, opts = {}) {
+    const title = String(params.title || '').trim();
+    const detail = String(params.detail || '').trim();
+    if (!title) {
+      throw new Error('Parameter "title" is required for desktop_request_confirm.');
+    }
+    if (!detail) {
+      throw new Error('Parameter "detail" is required for desktop_request_confirm.');
+    }
+    const riskTier = String(params.riskTier || 'tier_c').toLowerCase();
+    if (riskTier !== 'tier_b' && riskTier !== 'tier_c') {
+      throw new Error('Parameter "riskTier" must be "tier_b" or "tier_c".');
+    }
+    const rawTimeout = params.timeoutMs === undefined || params.timeoutMs === null ? 15000 : Number(params.timeoutMs);
+    const confirmTimeoutMs = Number.isFinite(rawTimeout)
+      ? Math.max(3000, Math.min(60000, Math.round(rawTimeout)))
+      : 15000;
+    const dryRun = Boolean(params.dryRun);
+
+    opts.signal?.throwIfAborted();
+    const res = await this.native.call(
+      'request_confirm',
+      {
+        title,
+        detail,
+        riskTier,
+        timeoutMs: confirmTimeoutMs,
+        dryRun
+      },
+      Math.max(timeoutMs, confirmTimeoutMs + 5000)
+    );
+
+    const approved = Boolean(res?.approved === true);
+    const physicalInputVerified = Boolean(res?.physicalInputVerified === true);
+    const syntheticRejectedCount = Math.max(0, Math.round(Number(res?.syntheticRejectedCount) || 0));
+    const reason = redactSecretString(
+      String(res?.reason || (approved ? 'approved' : dryRun ? 'dry_run' : 'denied'))
+    ).slice(0, 200);
+
+    return {
+      ok: res?.ok !== false,
+      approved,
+      physicalInputVerified,
+      syntheticRejectedCount,
+      reason
+    };
+  }
+
+  _isIrreversibleStep(mappedTool, stepParams = {}, stepRisk = null) {
+    if (stepRisk?.riskTier === 'tier_c' || stepRisk?.riskLevel === 'high') return true;
+    if (mappedTool === 'desktop_focus_window' && String(stepParams.action || '').toLowerCase() === 'close') return true;
+    if (mappedTool === 'desktop_launch_app') return true;
+    if (mappedTool === 'desktop_smart_paste' && stepParams.submit === true) return true;
+    if (mappedTool === 'desktop_hotkey' && /\b(?:del|delete|f4|win\+r|win\+x)\b/i.test(String(stepParams.keys || ''))) return true;
+    return false;
+  }
+
+  async _verifyBatchStepPostCondition(verifyAfter, hadPreShotBaseline, opts = {}) {
+    const maxWait = Math.max(100, Math.min(30000, Number(verifyAfter.timeoutMs) || 2000));
+    const interval = Math.min(150, Math.max(50, Math.floor(maxWait / 3)));
+    const checks = [];
+
+    if (verifyAfter.windowTitle || verifyAfter.processName) {
+      checks.push(async (remainingMs) => {
+        const started = Date.now();
+        while (Date.now() - started < Math.max(100, remainingMs)) {
+          opts.signal?.throwIfAborted();
+          const list = await this.native.call(
+            'list_windows',
+            { filter: verifyAfter.windowTitle || verifyAfter.processName },
+            3000
+          );
+          const match = (list?.windows || []).find((w) => {
+            const okT =
+              !verifyAfter.windowTitle ||
+              String(w.title || '').toLowerCase().includes(String(verifyAfter.windowTitle).toLowerCase());
+            const okP =
+              !verifyAfter.processName ||
+              String(w.processName || '').toLowerCase().includes(String(verifyAfter.processName).toLowerCase());
+            return okT && okP;
+          });
+          if (match) return true;
+          await new Promise((r) => setTimeout(r, Math.min(interval, Math.max(25, remainingMs - (Date.now() - started)))));
+        }
+        return false;
+      });
+    }
+
+    if (verifyAfter.elementExists) {
+      checks.push(async (remainingMs) => {
+        const started = Date.now();
+        while (Date.now() - started < Math.max(100, remainingMs)) {
+          opts.signal?.throwIfAborted();
+          const found = await this.native.call(
+            'find_elements',
+            {
+              query: String(verifyAfter.elementExists),
+              role: verifyAfter.role ? String(verifyAfter.role) : '',
+              refresh: true
+            },
+            3000
+          );
+          if (found && found.count > 0) return true;
+          await new Promise((r) => setTimeout(r, Math.min(interval, Math.max(25, remainingMs - (Date.now() - started)))));
+        }
+        return false;
+      });
+    }
+
+    if (verifyAfter.screenChanged === true) {
+      checks.push(async (remainingMs) => {
+        const minTiles = Math.max(1, Number(verifyAfter.minChangedTiles) || 1);
+        if (!hadPreShotBaseline) {
+          await this.native.call('screenshot', { maxWidth: 640, format: 'jpeg', quality: 60 }, 5000);
+        }
+        const started = Date.now();
+        while (Date.now() - started < Math.max(100, remainingMs)) {
+          opts.signal?.throwIfAborted();
+          const shot = await this.native.call('screenshot', { maxWidth: 640, format: 'jpeg', quality: 60 }, 5000);
+          if (shot?.delta?.hadPreviousFrame && shot.delta.changedTiles >= minTiles) return true;
+          await new Promise((r) => setTimeout(r, Math.min(interval, Math.max(25, remainingMs - (Date.now() - started)))));
+        }
+        return false;
+      });
+    }
+
+    if (checks.length === 0) return { matched: true };
+    const startedAll = Date.now();
+    for (const check of checks) {
+      const remaining = Math.max(100, maxWait - (Date.now() - startedAll));
+      const ok = await check(remaining);
+      if (!ok) return { matched: false };
+    }
+    return { matched: true };
+  }
+
   async _handleBatchActions(params, timeoutMs, opts = {}) {
     const steps = Array.isArray(params.steps) ? params.steps : [];
     if (steps.length === 0) {
@@ -1784,6 +2421,31 @@ class DiDriveHub {
     const results = [];
     let lastMatchedRef = null;
     let lastMatchedHwnd = null;
+
+    const toolMap = {
+      focus: 'desktop_focus_window',
+      focus_window: 'desktop_focus_window',
+      launch: 'desktop_launch_app',
+      launch_app: 'desktop_launch_app',
+      ui_tree: 'desktop_ui_tree',
+      find_elements: 'desktop_find_elements',
+      invoke: 'desktop_invoke',
+      set_value: 'desktop_set_value',
+      click: 'desktop_click',
+      move: 'desktop_move',
+      drag: 'desktop_drag',
+      type: 'desktop_type',
+      type_text: 'desktop_type',
+      smart_paste: 'desktop_smart_paste',
+      select_file: 'desktop_select_file',
+      hotkey: 'desktop_hotkey',
+      scroll: 'desktop_scroll',
+      screenshot: 'desktop_screenshot',
+      annotate: 'desktop_annotate',
+      clipboard: 'desktop_clipboard',
+      wait: 'desktop_wait_for',
+      wait_for: 'desktop_wait_for'
+    };
 
     for (let i = 0; i < steps.length; i++) {
       this._loadSafetyStateFromDisk();
@@ -1803,6 +2465,13 @@ class DiDriveHub {
       if (!rawAction.startsWith('desktop_')) {
         delete stepParams.action;
       }
+      const verifyAfter =
+        step.verifyAfter && typeof step.verifyAfter === 'object'
+          ? step.verifyAfter
+          : stepParams.verifyAfter && typeof stepParams.verifyAfter === 'object'
+            ? stepParams.verifyAfter
+            : null;
+      delete stepParams.verifyAfter;
       const usePrevRef = Boolean(step.usePreviousRef || stepParams.usePreviousRef);
       delete stepParams.usePreviousRef;
       delete stepParams.tool;
@@ -1812,36 +2481,27 @@ class DiDriveHub {
         stepParams.confirmHighRisk = true;
       }
 
+      const mappedTool = rawAction.startsWith('desktop_') ? rawAction : toolMap[rawAction] || null;
+      this._emitBatchStepProgress({
+        step: i + 1,
+        totalSteps: steps.length,
+        action: rawAction,
+        tool: mappedTool || rawAction,
+        status: 'running'
+      });
+
       try {
         let stepRes;
-        if (rawAction === 'sleep' || rawAction === 'delay') {
-          const ms = Math.max(0, Math.min(15000, Number(step.ms ?? stepParams.ms ?? 250)));
-          await sleep(ms);
-          stepRes = { sleptMs: ms };
-        } else {
-          const toolMap = {
-            focus: 'desktop_focus_window',
-            focus_window: 'desktop_focus_window',
-            launch: 'desktop_launch_app',
-            launch_app: 'desktop_launch_app',
-            ui_tree: 'desktop_ui_tree',
-            find_elements: 'desktop_find_elements',
-            invoke: 'desktop_invoke',
-            set_value: 'desktop_set_value',
-            click: 'desktop_click',
-            move: 'desktop_move',
-            drag: 'desktop_drag',
-            type: 'desktop_type',
-            type_text: 'desktop_type',
-            hotkey: 'desktop_hotkey',
-            scroll: 'desktop_scroll',
-            screenshot: 'desktop_screenshot',
-            annotate: 'desktop_annotate',
-            clipboard: 'desktop_clipboard',
-            wait: 'desktop_wait_for',
-            wait_for: 'desktop_wait_for'
-          };
-          const mappedTool = rawAction.startsWith('desktop_') ? rawAction : toolMap[rawAction];
+        let stepRisk = null;
+        let normalizedStepParams = stepParams;
+        let hadPreShotBaseline = false;
+
+        const runSingleStep = async () => {
+          if (rawAction === 'sleep' || rawAction === 'delay') {
+            const ms = Math.max(0, Math.min(15000, Number(step.ms ?? stepParams.ms ?? 250)));
+            await sleep(ms);
+            return { sleptMs: ms };
+          }
           if (!mappedTool) {
             throw new Error(`Unsupported batch step action: "${rawAction}"`);
           }
@@ -1873,27 +2533,89 @@ class DiDriveHub {
               lastMatchedRef = firstMatch.ref;
             }
           }
-          const normalizedStepParams = normalizeParams(mappedTool, stepParams);
-          const stepRisk = checkActionRisk(mappedTool, normalizedStepParams, this.autonomyMode);
+          normalizedStepParams = normalizeParams(mappedTool, stepParams);
+          stepRisk = checkActionRisk(mappedTool, normalizedStepParams, this.autonomyMode);
           if (!stepRisk.allowed) {
             throw new Error(`[Safety Block] ${stepRisk.reason}`);
+          }
+          if (typeof security.evaluateCamelPolicy === 'function') {
+            const camelRes = security.evaluateCamelPolicy(mappedTool, normalizedStepParams, this._lastTaintState);
+            if (camelRes && (camelRes.allowed === false || camelRes.blocked === true)) {
+              throw new Error(`[CaMeL Security Block] ${camelRes.reason || `Action "${mappedTool}" blocked by CaMeL taint policy.`}`);
+            }
           }
           if (TOOLS_REQUIRING_WINDOW_CHECK.has(mappedTool)) {
             await this._enforceSensitiveWindowGuard(mappedTool, normalizedStepParams);
           }
+          if (verifyAfter && verifyAfter.screenChanged === true && this.native.isReady) {
+            try {
+              await this.native.call('screenshot', { maxWidth: 640, format: 'jpeg', quality: 60 }, 5000);
+              hadPreShotBaseline = true;
+            } catch (_e) {}
+          }
           opts.signal?.throwIfAborted();
           this._emitAutoLiveBanner(mappedTool, normalizedStepParams);
-          stepRes = await this._dispatchTool(mappedTool, normalizedStepParams, timeoutMs, opts);
-          if (stepRes?.match?.ref) lastMatchedRef = stepRes.match.ref;
-          else if (stepRes?.matches?.[0]?.ref) lastMatchedRef = stepRes.matches[0].ref;
-          if (stepRes?.match?.hwnd) lastMatchedHwnd = stepRes.match.hwnd;
-          else if (stepRes?.window?.hwnd) lastMatchedHwnd = stepRes.window.hwnd;
+          const out = await this._dispatchTool(mappedTool, normalizedStepParams, timeoutMs, opts);
+          if (out?.match?.ref) lastMatchedRef = out.match.ref;
+          else if (out?.matches?.[0]?.ref) lastMatchedRef = out.matches[0].ref;
+          if (out?.match?.hwnd) lastMatchedHwnd = out.match.hwnd;
+          else if (out?.window?.hwnd) lastMatchedHwnd = out.window.hwnd;
+          return out;
+        };
+
+        stepRes = await runSingleStep();
+
+        if (verifyAfter) {
+          let check = await this._verifyBatchStepPostCondition(verifyAfter, hadPreShotBaseline, opts);
+          let retried = false;
+          const irreversible = this._isIrreversibleStep(mappedTool, normalizedStepParams, stepRisk);
+          if (!check.matched && verifyAfter.retryOnce === true && !irreversible) {
+            retried = true;
+            this._emitBatchStepProgress({
+              step: i + 1,
+              totalSteps: steps.length,
+              action: rawAction,
+              tool: mappedTool || rawAction,
+              status: 'retrying',
+              retried: true
+            });
+            hadPreShotBaseline = false;
+            stepRes = await runSingleStep();
+            check = await this._verifyBatchStepPostCondition(verifyAfter, hadPreShotBaseline, opts);
+          }
+          const verified = Boolean(check.matched);
+          this._emitBatchStepProgress({
+            step: i + 1,
+            totalSteps: steps.length,
+            action: rawAction,
+            tool: mappedTool || rawAction,
+            status: verified ? 'verified' : 'verify_failed',
+            verified,
+            retried
+          });
+          results.push({ step: i + 1, action: rawAction, ok: true, result: stepRes, verified, retried });
+        } else {
+          this._emitBatchStepProgress({
+            step: i + 1,
+            totalSteps: steps.length,
+            action: rawAction,
+            tool: mappedTool || rawAction,
+            status: 'done'
+          });
+          results.push({ step: i + 1, action: rawAction, ok: true, result: stepRes });
         }
-        results.push({ step: i + 1, action: rawAction, ok: true, result: stepRes });
       } catch (err) {
         const msg = err?.message || String(err);
+        this._emitBatchStepProgress({
+          step: i + 1,
+          totalSteps: steps.length,
+          action: rawAction,
+          tool: mappedTool || rawAction,
+          status: 'failed',
+          error: msg
+        });
         results.push({ step: i + 1, action: rawAction, ok: false, error: msg });
-        const isSecurityError = /Sensitive Window Auto-Pause|Safety Block|PAUSED/i.test(msg);
+        const isSecurityError = /Sensitive Window Auto-Pause|Safety Block|CaMeL Security Block|PAUSED/i.test(msg);
         if (!continueOnError || isSecurityError) {
           throw new Error(`Batch failed at step #${i + 1} (${rawAction}): ${msg}`);
         }

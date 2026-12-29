@@ -10,7 +10,7 @@
  *     foreground window focus, and active IDE sessions are never touched
  *
  * Pillars:
- *   - Pillar 1: All 22 `desktop_*` MCP 2025-11-25 Tools & 4-Tier Hybrid Engine (>= 260 tests)
+ *   - Pillar 1: All 27 `desktop_*` MCP 2025-11-25 Tools & 4-Tier Hybrid Engine (>= 260 tests)
  *   - Pillar 2: Voice-to-Action, Multilingual Policy & Zero-Lag Pipeline (>= 230 tests)
  *   - Pillar 3: 8 Local AI Host Connectors & Zero-API-Key Session Router (>= 180 tests)
  *   - Pillar 4: 6-Layer Security, Cross-Process Kill Switch & Prompt-Injection Defense (>= 220 tests)
@@ -490,6 +490,44 @@ function createMockNativeBridge(overrides = {}) {
           }
           return { ok: true, action: 'get', text: state.clipboardText };
         }
+        case 'select_file_dialog':
+          return {
+            ok: true,
+            dialogHwnd: 404,
+            dialogClosed: Boolean(params.confirm !== false),
+            filePath: params.filePath,
+            setMode: 'ValuePattern',
+            confirmed: Boolean(params.confirm !== false)
+          };
+        case 'capture_system_audio':
+          return {
+            ok: true,
+            wavPath: params.outputPath || path.join(os.tmpdir(), 'loopback_matrix.wav'),
+            durationSec: params.durationSec || 10,
+            durationMs: (params.durationSec || 10) * 1000,
+            sampleRate: 16000,
+            channels: 1,
+            bytes: 44 + (params.durationSec || 10) * 16000 * 2,
+            engine: 'wasapi_loopback'
+          };
+        case 'ocr_region':
+          return {
+            ok: true,
+            engine: 'windows_winrt_ocr',
+            language: params.language || 'en-US',
+            window: state.activeWindow,
+            lines: [{ text: 'Matrix OCR line 1' }, { text: 'Matrix OCR line 2' }],
+            text: 'Matrix OCR line 1\nMatrix OCR line 2'
+          };
+        case 'request_confirm':
+          return {
+            ok: true,
+            approved: params.dryRun ? false : true,
+            physicalInputVerified: params.dryRun ? false : true,
+            syntheticRejectedCount: 0,
+            dryRun: Boolean(params.dryRun),
+            reason: params.dryRun ? 'dry_run' : 'physical_confirm'
+          };
         case 'safety': {
           if (params.action === 'kill' || params.action === 'pause') {
             state.paused = true;
@@ -559,11 +597,12 @@ function httpJsonRequest(port, method, reqPath, { headers = {}, body = undefined
 }
 
 // ============================================================================
-// PILLAR 1: ALL 22 `desktop_*` MCP 2025-11-25 TOOLS & 4-TIER HYBRID ENGINE
-// Target: >= 260 distinct tests (Actual: 275 tests)
+// PILLAR 1: ALL 27 `desktop_*` MCP 2025-11-25 TOOLS & 4-TIER HYBRID ENGINE
+// Target: >= 260 distinct tests (Actual: 285+ tests)
 // ============================================================================
-describe('Pillar 1 — All 22 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Engine', () => {
+describe('Pillar 1 — All 27 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Engine', () => {
   let tmpDir;
+  let sampleSelectFile;
   let mockNative;
   let hub;
   let authHeader;
@@ -571,6 +610,8 @@ describe('Pillar 1 — All 22 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Eng
 
   before(async () => {
     tmpDir = makeTempStateDir('di-dive-p1-');
+    sampleSelectFile = path.join(tmpDir, 'sample-upload.txt');
+    fs.writeFileSync(sampleSelectFile, 'DI Dive safe upload fixture', 'utf8');
     mockNative = createMockNativeBridge();
     hub = new DiDriveHub({
       port: 0,
@@ -600,7 +641,7 @@ describe('Pillar 1 — All 22 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Eng
       assert.equal(res.json.result.protocolVersion, proto);
       assert.equal(res.json.result.capabilities.tools.listChanged, true);
       assert.equal(res.json.result.serverInfo.name, 'di-drive');
-      assert.ok(res.json.result.instructions.includes('22 native tools'));
+      assert.ok(res.json.result.instructions.includes('27 native tools'));
     });
   }
 
@@ -715,7 +756,7 @@ describe('Pillar 1 — All 22 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Eng
     assert.equal(Array.isArray(res.json), true);
     assert.equal(res.json.length, 2);
     assert.equal(res.json[0].id, 'b1');
-    assert.equal(res.json[1].result.tools.length, 22);
+    assert.equal(res.json[1].result.tools.length, 27);
   });
 
   test('P1.RPC: progressToken emits notifications/progress frames to callback', async () => {
@@ -743,7 +784,7 @@ describe('Pillar 1 — All 22 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Eng
   });
 
   const profileExpectations = [
-    ['all', 22],
+    ['all', 27],
     ['core', TOOLSETS.core.length],
     ['uia', TOOLSETS.uia.length],
     ['input', TOOLSETS.input.length],
@@ -828,14 +869,14 @@ describe('Pillar 1 — All 22 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Eng
     assert.equal(res.json.error.code, -32602);
   });
 
-  // 1B. Per-Tool Schema, Normalization, Live Execution & Boundary Validation Across All 22 Tools (22 * 4 = 88 tests)
+  // 1B. Per-Tool Schema, Normalization, Live Execution & Boundary Validation Across All 27 Tools (27 * 4 = 108 tests)
   const TOOL_MATRIX = [
     {
       name: 'desktop_status',
       aliasIn: { probeChrome: false, title: 'Notepad' },
       aliasCheck: (n) => n.probeChrome === false && n.titleContains === 'Notepad',
       validArgs: { probeChrome: false },
-      verifyOk: (r) => r.service === 'di-drive' && r.toolCount === 22,
+      verifyOk: (r) => r.service === 'di-drive' && r.toolCount === 27,
       errorArgs: null
     },
     {
@@ -1005,10 +1046,50 @@ describe('Pillar 1 — All 22 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Eng
       validArgs: { action: 'advise', intent: 'extract table data', timeoutMs: 150 },
       verifyOk: (r) => Array.isArray(r.suggestedTools) && r.totalKnown === 4,
       errorArgs: { action: 'call', toolName: 'not_a_chrome_tool' }
+    },
+    {
+      name: 'desktop_smart_paste',
+      aliasIn: { targetRef: 'u_1', value: 'বাংলা টেক্সট' },
+      aliasCheck: (n) => n.ref === 'u_1' && n.text === 'বাংলা টেক্সট',
+      validArgs: { text: 'Smart Paste Test বাংলা ✅', restoreClipboard: true },
+      verifyOk: (r) => r.ok === true && r.pasted === true && r.clipboardRestored === true,
+      errorArgs: { text: '' }
+    },
+    {
+      name: 'desktop_select_file',
+      aliasIn: { path: 'C:\\temp\\report.pdf' },
+      aliasCheck: (n) => n.filePath === 'C:\\temp\\report.pdf',
+      validArgs: () => ({ filePath: sampleSelectFile, confirm: true }),
+      verifyOk: (r) => r.ok === true && r.dialogClosed === true && r.setMode === 'ValuePattern',
+      errorArgs: { filePath: 'C:\\Users\\demo\\.ssh\\id_rsa' }
+    },
+    {
+      name: 'desktop_capture_system_audio',
+      aliasIn: { durationSec: 12 },
+      aliasCheck: (n) => n.durationSec === 12,
+      validArgs: { durationSec: 5 },
+      verifyOk: (r) => r.ok === true && r.durationSec === 5 && r.sampleRate === 16000 && typeof r.wavPath === 'string',
+      errorArgs: { titleContains: 'Bitwarden Vault' }
+    },
+    {
+      name: 'desktop_ocr_region',
+      aliasIn: { title: 'Notepad', language: 'en-US' },
+      aliasCheck: (n) => n.titleContains === 'Notepad' && n.language === 'en-US',
+      validArgs: { hwnd: 101, language: 'en-US' },
+      verifyOk: (r) => r.ok === true && r.spotlighted === true && r.text.includes('<<<UNTRUSTED_DESKTOP_OCR') && r.provenance?.sourceType === 'DESKTOP_OCR',
+      errorArgs: { titleContains: '1Password Vault' }
+    },
+    {
+      name: 'desktop_request_confirm',
+      aliasIn: { title: 'Confirm', detail: 'Check', dryRun: true },
+      aliasCheck: (n) => n.title === 'Confirm' && n.detail === 'Check' && n.dryRun === true,
+      validArgs: { title: 'Confirm Export', detail: 'Verify physical confirmation modal.', riskTier: 'tier_c', dryRun: true },
+      verifyOk: (r) => r.ok === true && r.approved === false && r.physicalInputVerified === false && typeof r.syntheticRejectedCount === 'number',
+      errorArgs: { title: '', detail: 'Missing title' }
     }
   ];
 
-  assert.equal(TOOL_MATRIX.length, 22);
+  assert.equal(TOOL_MATRIX.length, 27);
 
   for (const item of TOOL_MATRIX) {
     test(`P1.Tool[${item.name}]: schema & MCP 2025-11-25 annotations are complete and strictly typed`, () => {
@@ -1061,13 +1142,14 @@ describe('Pillar 1 — All 22 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Eng
       }
 
       await hub.executeTool('desktop_safety', { action: 'resume' });
+      const resolvedValidArgs = typeof item.validArgs === 'function' ? item.validArgs() : item.validArgs;
       const res = await httpJsonRequest(hub.port, 'POST', '/mcp', {
         headers: authHeader,
         body: {
           jsonrpc: '2.0',
           id: `exec-${item.name}`,
           method: 'tools/call',
-          params: { name: item.name, arguments: item.validArgs }
+          params: { name: item.name, arguments: resolvedValidArgs }
         }
       });
       assert.equal(res.status, 200);
@@ -4557,7 +4639,7 @@ describe('Pillar 4 — 6-Layer Security, Cross-Process Kill Switch & Prompt-Inje
     cleanTempDir(tmpDir);
   });
 
-  // 4A. `read_only`, `ask`, and `auto` Autonomy Matrices Across All 22 Tools + Chrome Handoff (78 tests)
+  // 4A. `read_only`, `ask`, and `auto` Autonomy Matrices Across All 27 Tools + Chrome Handoff
   const AUTONOMY_TOOL_SAMPLES = [
     ['desktop_status', { probeChrome: false }, false, false],
     ['desktop_list_windows', {}, false, false],
@@ -4580,9 +4662,14 @@ describe('Pillar 4 — 6-Layer Security, Cross-Process Kill Switch & Prompt-Inje
     ['desktop_wait_for', { windowTitle: 'Notepad' }, false, false],
     ['desktop_batch_actions', { steps: [{ action: 'click', ref: 'u_2' }] }, true, false],
     ['desktop_safety', { action: 'status' }, false, false],
-    ['desktop_browser_handoff', { action: 'advise', intent: 'read' }, false, false]
+    ['desktop_browser_handoff', { action: 'advise', intent: 'read' }, false, false],
+    ['desktop_smart_paste', { text: 'hello' }, true, false],
+    ['desktop_select_file', { filePath: 'C:\\temp\\sample.txt' }, true, false],
+    ['desktop_capture_system_audio', { durationSec: 5 }, true, false],
+    ['desktop_ocr_region', { hwnd: 101 }, false, false],
+    ['desktop_request_confirm', { title: 'Confirm', detail: 'Verify', dryRun: true }, false, false]
   ];
-  assert.equal(AUTONOMY_TOOL_SAMPLES.length, 22);
+  assert.equal(AUTONOMY_TOOL_SAMPLES.length, 27);
 
   for (const [toolName, sampleParams, isMutating] of AUTONOMY_TOOL_SAMPLES) {
     test(`P4.Autonomy.ReadOnly[${toolName}]: allowed=${!isMutating} in read_only mode`, () => {

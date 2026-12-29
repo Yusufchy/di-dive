@@ -10,17 +10,18 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0284c7.svg" alt="MIT License" /></a>
   <a href="package.json"><img src="https://img.shields.io/badge/Node.js-%3E%3D18%20%C2%B7%200%20Deps-16a34a.svg" alt="Node.js >= 18, Zero Dependencies" /></a>
   <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/MCP-2025--11--25-4f46e5.svg" alt="MCP 2025-11-25" /></a>
-  <a href="test/thousand-audit-matrix.test.js"><img src="https://img.shields.io/badge/Tests-1%2C207%20Passing-15803d.svg" alt="1,207 Automated Tests Passing" /></a>
+  <a href="test/thousand-audit-matrix.test.js"><img src="https://img.shields.io/badge/Tests-1%2C274%20Passing-15803d.svg" alt="1,274 Automated Tests Passing" /></a>
+  <a href="https://github.com/Yusufchy/di-dive/releases/latest"><img src="https://img.shields.io/badge/1--Click%20Installers-Windows%20%26%20macOS-0284c7.svg" alt="1-Click Installers for Windows and macOS" /></a>
 </p>
 
 <p align="center">
-  <a href="https://digitalintelligence.review/didive"><strong>Interactive Simulator &amp; Docs (digitalintelligence.review/didive)</strong></a>
+  <a href="https://github.com/Yusufchy/di-dive/releases/latest"><strong>Download 1-Click Installer (Windows .exe &amp; macOS .dmg)</strong></a>
   &nbsp;&middot;&nbsp;
-  <a href="https://digitalintelligence.review"><strong>Digital Intelligence Review (digitalintelligence.review)</strong></a>
+  <a href="https://digitalintelligence.review/didive"><strong>Interactive Simulator &amp; Docs (digitalintelligence.review/didive)</strong></a>
   &nbsp;&middot;&nbsp;
   <a href="#a-to-z-install--usage-guide"><strong>60-Second Install</strong></a>
   &nbsp;&middot;&nbsp;
-  <a href="#22-native-desktop-mcp-2025-11-25-tools"><strong>22 MCP Tools</strong></a>
+  <a href="#27-native-desktop-mcp-2025-11-25-tools"><strong>27 MCP Tools</strong></a>
   &nbsp;&middot;&nbsp;
   <a href="#frequently-asked-questions"><strong>FAQ</strong></a>
 </p>
@@ -90,8 +91,21 @@ Explore the interactive tier walkthrough live at **[digitalintelligence.review/d
 
 ## A-to-Z Install & Usage Guide
 
-### 1. Prerequisites
-- **Windows 10 or Windows 11 (x64)** (compiles `di-drive-native.exe` with built-in `.NET Framework 4.x csc.exe` — no Visual Studio or C++ SDK download)
+### Option A: 1-Click Installers (Windows 10/11 & macOS — Recommended)
+
+Download directly from **[GitHub Releases](https://github.com/Yusufchy/di-dive/releases/latest)** or **[digitalintelligence.review/didive](https://digitalintelligence.review/didive)**:
+
+| Platform | 1-Click Download | Package Manager | Native Engine |
+| :--- | :--- | :--- | :--- |
+| **Windows 10 / 11 (x64)** | [`DI-Dive-Setup.exe` (Zero-UAC User-Scope)](https://github.com/Yusufchy/di-dive/releases/latest) | `winget install DigitalIntelligenceReview.DIDive` | Win64 UIA · WASAPI Loopback · WinRT Local OCR · Chrome CDP |
+| **macOS 13+ (Universal2)** | [`DI-Dive-Universal.dmg` (Apple Silicon + Intel)](https://github.com/Yusufchy/di-dive/releases/latest) | `brew install --cask di-dive` | `AXUIElement` · `ScreenCaptureKit` · `CGEvent` · Apple Vision OCR |
+
+> **First-Time Preview Note:** Preview builds publish directly from `.github/workflows/release-cross-platform.yml` on `windows-latest` and `macos-14` runners. Code-signing via Azure Trusted Signing and Apple Notarization activates automatically once signing certificates are configured in repository secrets.
+
+### Option B: Developer Source Install (60 Seconds)
+
+#### 1. Prerequisites
+- **Windows 10 or Windows 11 (x64)** (compiles `di-drive-native.exe` with built-in `.NET Framework 4.x csc.exe` — no Visual Studio or C++ SDK download) or **macOS 13+** (`swiftc`)
 - **Node.js `>= 18.0.0`** (`0` external runtime npm packages)
 
 ### 2. Clone, Build & Register Detected AI Hosts
@@ -187,7 +201,7 @@ startup_timeout_sec = 30
 
 ---
 
-## 22 Native Desktop MCP 2025-11-25 Tools
+## 27 Native Desktop MCP 2025-11-25 Tools
 
 | # | Tool | Tier | Mode | Capability |
 | ---: | :--- | :---: | :---: | :--- |
@@ -212,7 +226,12 @@ startup_timeout_sec = 30
 | 19 | `desktop_wait_for` | Tier 1/2 | Read | Bounded wait for a window title, UIA node, or tile-delta screen change. |
 | 20 | `desktop_batch_actions` | Tier 1 | Write | Atomic multi-step desktop chains in one MCP round-trip. |
 | 21 | `desktop_safety` | Core | Control | Pause/resume actuation, set autonomy mode (`auto`/`ask`/`read_only`), or reset kill switch. |
-| 22 | `desktop_browser_handoff` | Tier 0 | R/W | Probe and invoke the 4 federated Chrome CDP/WebMCP hubs (`:17380–:17410`). |
+| 22 | `desktop_browser_handoff` | Tier 0 | R/W | Probe and invoke the 4 federated Chrome CDP/WebMCP hubs (`:17380–:17410`) with auto parameter normalization & dynamic DPI coordinate mapping. |
+| 23 | `desktop_smart_paste` | Tier 1.5 | Write | Atomic Unicode rich-editor paste (Facebook Lexical, WhatsApp, Gmail, VS Code) with automatic previous-clipboard backup & restore. |
+| 24 | `desktop_select_file` | Tier 1.5 | Write | Native Win32 `#32770` Open/Save file dialog automation with sensitive-path hard block. |
+| 25 | `desktop_capture_system_audio` | Tier 1.5 | Write | Opt-in bounded (`1–60s`) WASAPI Loopback `16 kHz` mono WAV capture for voice notes & system audio (sensitive-window blocked). |
+| 26 | `desktop_ocr_region` | Tier 1.5 | Read | Offline CPU-only Windows WinRT Local OCR (`Windows.Media.Ocr`) / macOS Vision OCR with Spotlighting & CaMeL taint scanning (`$0` cloud cost). |
+| 27 | `desktop_request_confirm` | Core | Read | Non-bypassable `WS_EX_TOPMOST` physical-input-only Confirm HUD gate rejecting synthetic `LLMHF_INJECTED` / `LLKHF_INJECTED` input. |
 
 ---
 

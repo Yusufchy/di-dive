@@ -76,7 +76,12 @@ const EXPECTED_TOOL_NAMES = [
   'desktop_wait_for',
   'desktop_batch_actions',
   'desktop_safety',
-  'desktop_browser_handoff'
+  'desktop_browser_handoff',
+  'desktop_smart_paste',
+  'desktop_select_file',
+  'desktop_capture_system_audio',
+  'desktop_ocr_region',
+  'desktop_request_confirm'
 ];
 
 function makeMockNativeBridge(overrides = {}) {
@@ -189,6 +194,35 @@ function makeMockNativeBridge(overrides = {}) {
         return { sent: true, keys: params.keys };
       case 'annotate':
         return params.clear ? { cleared: true } : { annotated: true, shapeCount: 1 };
+      case 'capture_system_audio':
+        return {
+          ok: true,
+          wavPath: params.outputPath || path.join(os.tmpdir(), 'loopback_mock.wav'),
+          durationSec: params.durationSec || 10,
+          durationMs: (params.durationSec || 10) * 1000,
+          sampleRate: 16000,
+          channels: 1,
+          bytes: 44 + (params.durationSec || 10) * 16000 * 2,
+          engine: 'wasapi_loopback'
+        };
+      case 'ocr_region':
+        return {
+          ok: true,
+          engine: 'windows_winrt_ocr',
+          language: params.language || 'en-US',
+          window: activeWindow,
+          lines: [{ text: 'Benign OCR heading' }, { text: 'Save changes' }],
+          text: 'Benign OCR heading\nSave changes'
+        };
+      case 'request_confirm':
+        return {
+          ok: true,
+          approved: params.dryRun ? false : true,
+          physicalInputVerified: params.dryRun ? false : true,
+          syntheticRejectedCount: 0,
+          dryRun: Boolean(params.dryRun),
+          reason: params.dryRun ? 'dry_run' : 'physical_confirm'
+        };
       default:
         return { ok: true, method, params };
     }
@@ -197,9 +231,9 @@ function makeMockNativeBridge(overrides = {}) {
 }
 
 // ============================================================================
-// 1. Package & 22-Tool MCP 2025-11-25 Catalog
+// 1. Package & 27-Tool MCP 2025-11-25 Catalog
 // ============================================================================
-describe('Package & 22-Tool MCP 2025-11-25 Catalog', () => {
+describe('Package & 27-Tool MCP 2025-11-25 Catalog', () => {
   it('package.json enforces zero runtime dependencies and valid metadata', () => {
     assert.equal(PKG.name, 'di-drive');
     assert.equal(PKG.dependencies, undefined, 'DI Drive must have zero external npm dependencies');
@@ -207,10 +241,10 @@ describe('Package & 22-Tool MCP 2025-11-25 Catalog', () => {
     assert.ok(PKG.engines && PKG.engines.node && PKG.engines.node.includes('18'));
   });
 
-  it('exposes exactly 22 unique desktop_* tools matching ARCHITECTURE.md with valid MCP 2025-11-25 annotations', () => {
-    assert.equal(TOOLS.length, 22);
+  it('exposes exactly 27 unique desktop_* tools matching ARCHITECTURE.md with valid MCP 2025-11-25 annotations', () => {
+    assert.equal(TOOLS.length, 27);
     const names = TOOLS.map((t) => t.name);
-    assert.equal(new Set(names).size, 22, 'All tool names must be unique');
+    assert.equal(new Set(names).size, 27, 'All tool names must be unique');
     assert.deepEqual(names, EXPECTED_TOOL_NAMES);
 
     for (const tool of TOOLS) {
@@ -229,8 +263,8 @@ describe('Package & 22-Tool MCP 2025-11-25 Catalog', () => {
   });
 
   it('filters toolset profiles accurately via getToolsForProfile', () => {
-    assert.equal(getToolsForProfile('all').length, 22);
-    assert.equal(getToolsForProfile().length, 22);
+    assert.equal(getToolsForProfile('all').length, 27);
+    assert.equal(getToolsForProfile().length, 27);
 
     const core = getToolsForProfile('core');
     assert.equal(core.length, TOOLSETS.core.length);
@@ -274,7 +308,7 @@ describe('MCP 2025-11-25 Protocol Dispatcher', () => {
     toolsetProfile: 'all',
     executeTool: async (name, params) => {
       executed.push({ name, params });
-      if (name === 'desktop_status') return { ok: true, paused: false, toolCount: 22 };
+      if (name === 'desktop_status') return { ok: true, paused: false, toolCount: 27 };
       if (name === 'desktop_list_windows') return { count: 1, windows: [{ hwnd: 1, title: 'Editor' }] };
       if (name === '_hub_telemetry') return { totalCalls: 5, uiaEfficiencyPct: 100 };
       if (name === '_hub_chrome_federation') return { onlineCount: 1, hubs: [] };
@@ -316,7 +350,7 @@ describe('MCP 2025-11-25 Protocol Dispatcher', () => {
     }
   });
 
-  it('handles initialize, ping, and tools/list with 22 tools', async () => {
+  it('handles initialize, ping, and tools/list with 27 tools', async () => {
     const init = await dispatcher.handleRequest({
       jsonrpc: '2.0',
       id: 1,
@@ -334,7 +368,7 @@ describe('MCP 2025-11-25 Protocol Dispatcher', () => {
     assert.deepEqual(ping.result, {});
 
     const list = await dispatcher.handleRequest({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
-    assert.equal(list.result.tools.length, 22);
+    assert.equal(list.result.tools.length, 27);
   });
 
   it('serves all 6 didrive:// resources + MCP App ui://di-dive/companion.html and all 5 playbooks/prompts', async () => {
@@ -800,7 +834,7 @@ describe('Selective Vision Fallback (Gemini 4 Neon & Gemini Helium)', () => {
 // 5. Real-Time Voice Live (`src/voice-live.js`)
 // ============================================================================
 describe('Real-Time Voice Live (Gemini Live 1)', () => {
-  it('createVoiceSessionConfig targets gemini-live-1, exposes 22 desktop functionDeclarations, and never leaks raw API keys', () => {
+  it('createVoiceSessionConfig targets gemini-live-1, exposes 27 desktop functionDeclarations, and never leaks raw API keys', () => {
     assert.equal(DEFAULT_LIVE_MODEL, 'gemini-live-1');
 
     const prevKey = process.env.GEMINI_API_KEY;
@@ -812,8 +846,8 @@ describe('Real-Time Voice Live (Gemini Live 1)', () => {
       assert.equal(cfg.modelResource, 'models/gemini-live-1');
       assert.deepEqual(cfg.responseModalities, ['AUDIO']);
       assert.equal(cfg.apiKeyConfigured, true);
-      assert.equal(cfg.functionDeclarations.length, 22);
-      assert.equal(buildDesktopToolDeclarations(TOOLS).length, 22);
+      assert.equal(cfg.functionDeclarations.length, 27);
+      assert.equal(buildDesktopToolDeclarations(TOOLS).length, 27);
       assert.ok(cfg.functionDeclarations.some((d) => d.name === 'desktop_ui_tree'));
       assert.ok(cfg.functionDeclarations.some((d) => d.name === 'desktop_safety'));
 
@@ -963,7 +997,7 @@ describe('Hub HTTP Security & HUD Serving', () => {
     const body = await res.json();
     assert.equal(body.ok, true);
     assert.equal(body.service, 'di-drive');
-    assert.equal(body.toolCount, 22);
+    assert.equal(body.toolCount, 27);
     assert.ok(body.securityTransparency, '/health must expose securityTransparency disclosure');
     assert.equal(body.securityTransparency.bindAddress, '127.0.0.1');
     assert.equal(body.securityTransparency.defaultModeEnv, 'DI_DRIVE_AUTONOMY_MODE');
@@ -1016,7 +1050,7 @@ describe('Hub HTTP Security & HUD Serving', () => {
     });
     assert.equal(validMcp.status, 200);
     const data = await validMcp.json();
-    assert.equal(data.result.tools.length, 22);
+    assert.equal(data.result.tools.length, 27);
   });
 
   it('GET /hud injects Bearer token on loopback, blocks foreign Origin & DNS-rebinding Host, and meets WCAG >=24px buttons', async () => {
@@ -2016,14 +2050,14 @@ describe('Hybrid PC Agent Runner, Guided Demo & Desktop Shortcut', () => {
       const cancelJson = await cancelRes.json();
       assert.equal(cancelJson.ok, true);
 
-      // Verify HUD upgrades: all 22 desktop_* tools in toolSelect, cancel button, live voice bar, 3-state chrome badge, Bengali TTS zero-hang guard
+      // Verify HUD upgrades: all 27 desktop_* tools in toolSelect, cancel button, live voice bar, 3-state chrome badge, Bengali TTS zero-hang guard
       const hudHtml = await (await fetch(`${hub2.url}/hud`)).text();
       assert.ok(hudHtml.includes('id="btnCancelRun"'));
       assert.ok(hudHtml.includes('id="voiceLiveBar"'));
       assert.ok(hudHtml.includes('bridge-only'));
       assert.ok(hudHtml.includes('!matchedVoice && shortPrefix !== \'en\''));
       const toolOpts = [...hudHtml.matchAll(/<option value="(desktop_[a-z_]+)">/g)].map((m) => m[1]);
-      assert.equal(new Set(toolOpts).size, 22, `Expected all 22 desktop_* tools in HUD toolSelect, got ${new Set(toolOpts).size}`);
+      assert.equal(new Set(toolOpts).size, 27, `Expected all 27 desktop_* tools in HUD toolSelect, got ${new Set(toolOpts).size}`);
     } finally {
       if (hub2) await hub2.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -983,6 +983,7 @@
           <span class="dot" aria-hidden="true"></span>
           <span id="statusText">Connecting</span>
         </div>
+        <a href="https://digitalintelligence.review/didive" target="_blank" rel="noopener noreferrer" class="meta-chip" style="text-decoration:none;color:var(--text-secondary)" title="Official DI Dive Docs &amp; Updates — digitalintelligence.review/didive">digitalintelligence.review/didive ↗</a>
       </div>
 
       <div class="topbar-controls">
@@ -1135,11 +1136,16 @@
                 <option value="desktop_hotkey">desktop_hotkey</option>
                 <option value="desktop_scroll">desktop_scroll</option>
                 <option value="desktop_clipboard">desktop_clipboard</option>
+                <option value="desktop_smart_paste">desktop_smart_paste</option>
+                <option value="desktop_select_file">desktop_select_file</option>
               </optgroup>
               <optgroup label="Vision, Overlay &amp; Safety">
                 <option value="desktop_screenshot">desktop_screenshot</option>
                 <option value="desktop_vision_locate">desktop_vision_locate</option>
+                <option value="desktop_ocr_region">desktop_ocr_region</option>
                 <option value="desktop_annotate">desktop_annotate</option>
+                <option value="desktop_capture_system_audio">desktop_capture_system_audio</option>
+                <option value="desktop_request_confirm">desktop_request_confirm</option>
                 <option value="desktop_safety">desktop_safety</option>
               </optgroup>
             </select>
@@ -1244,7 +1250,7 @@
           <div class="row-wrap" style="justify-content: space-between;">
             <div>
               <div style="font-weight: 500; font-size: 12.5px;" id="voiceApiState">Checking voice config…</div>
-              <div style="font-size: 11.5px; color: var(--text-muted);" id="voiceToolsCount">Tools: 22</div>
+              <div style="font-size: 11.5px; color: var(--text-muted);" id="voiceToolsCount">Tools: 27</div>
             </div>
             <div class="row-wrap">
               <span class="meta-chip" id="voiceModelBadge">gemini-live-1</span>
@@ -1322,8 +1328,13 @@
           <button type="button" id="btnRunDemo" class="subtle-btn" title="Run Complete PC Demo">
             Run Complete PC Demo
           </button>
+        </div></section><section class="glass-panel settings-card" aria-labelledby="aboutDiDiveHeading"><h3 id="aboutDiDiveHeading">Official DI Dive Docs &amp; Updates</h3><p>Published by Digital Intelligence Review. Get 1-click Windows &amp; macOS installers, release notes, and MCP documentation.</p><div class="utility-group">
+          <a href="https://digitalintelligence.review/didive" target="_blank" rel="noopener noreferrer" class="subtle-btn" style="text-decoration:none;display:inline-flex;align-items:center">digitalintelligence.review/didive ↗</a>
+          <a href="https://github.com/Yusufchy/di-dive/releases/latest" target="_blank" rel="noopener noreferrer" class="subtle-btn" style="text-decoration:none;display:inline-flex;align-items:center">1-Click Installers (Win / Mac) ↗</a>
+          <a href="https://github.com/Yusufchy/di-dive" target="_blank" rel="noopener noreferrer" class="subtle-btn" style="text-decoration:none;display:inline-flex;align-items:center">GitHub Source ↗</a>
         </div></section></section></main><output id="shortAction" role="status" style="position:fixed;bottom:10px;left:50%;transform:translateX(-50%);z-index:9999;background:#12243b;color:#e7f7ff;padding:7px 16px;border-radius:18px;font-size:13px;pointer-events:none;white-space:nowrap" hidden></output><footer class="footer-hint">
       <span id="localVersion">Local DI Dive</span>
+      <a href="https://digitalintelligence.review/didive" target="_blank" rel="noopener noreferrer" style="color:var(--text-secondary);text-decoration:none">digitalintelligence.review/didive ↗</a>
       <span>Stop anytime: <kbd>Ctrl+Alt+Shift+P</kbd> or <kbd>Double-Esc</kbd></span>
     </footer></div>
   <script>
@@ -3739,7 +3750,10 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
         desktop_clipboard: { action: 'get' },
         desktop_screenshot: { annotateSom: true, deltaOnly: false, maxWidth: 1280 },
         desktop_vision_locate: { target: 'Search button', fast: true },
+        desktop_ocr_region: { language: 'en-US' },
         desktop_annotate: { banner: 'DI Dive Overlay', durationMs: 2200 },
+        desktop_capture_system_audio: { durationSec: 10 },
+        desktop_request_confirm: { title: 'Confirm Action', detail: 'Preview physical confirm modal.', riskTier: 'tier_c', timeoutMs: 15000, dryRun: true },
         desktop_safety: { action: 'status' }
       };
 

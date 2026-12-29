@@ -26,6 +26,46 @@ const AUTONOMY_MODES = Object.freeze({
 
 const VALID_AUTONOMY_MODES = Object.freeze(['auto', 'ask', 'read_only']);
 
+const RISK_TIERS = Object.freeze({
+  TIER_A: 'tier_a',
+  TIER_B: 'tier_b',
+  TIER_C: 'tier_c'
+});
+
+const PROVENANCE = Object.freeze({
+  TRUSTED_USER: 'TRUSTED_USER',
+  UNTRUSTED_UIA: 'UNTRUSTED_UIA',
+  UNTRUSTED_WEB: 'UNTRUSTED_WEB',
+  UNTRUSTED_CLIPBOARD: 'UNTRUSTED_CLIPBOARD'
+});
+
+const BATCH_STEP_TOOL_MAP = Object.freeze({
+  focus: 'desktop_focus_window',
+  focus_window: 'desktop_focus_window',
+  launch: 'desktop_launch_app',
+  launch_app: 'desktop_launch_app',
+  ui_tree: 'desktop_ui_tree',
+  find_elements: 'desktop_find_elements',
+  invoke: 'desktop_invoke',
+  set_value: 'desktop_set_value',
+  click: 'desktop_click',
+  move: 'desktop_move',
+  drag: 'desktop_drag',
+  type: 'desktop_type',
+  type_text: 'desktop_type',
+  smart_paste: 'desktop_smart_paste',
+  select_file: 'desktop_select_file',
+  hotkey: 'desktop_hotkey',
+  scroll: 'desktop_scroll',
+  screenshot: 'desktop_screenshot',
+  annotate: 'desktop_annotate',
+  clipboard: 'desktop_clipboard',
+  sleep: 'desktop_wait_for',
+  delay: 'desktop_wait_for',
+  wait: 'desktop_wait_for',
+  wait_for: 'desktop_wait_for'
+});
+
 const SENSITIVE_WINDOW_PATTERNS = Object.freeze([
   // Password managers
   { id: '1password', category: 'password_manager', re: /\b1password\b/i },
@@ -100,6 +140,8 @@ const READ_ONLY_TOOLS = new Set([
   'desktop_find_elements',
   'desktop_screenshot',
   'desktop_vision_locate',
+  'desktop_ocr_region',
+  'desktop_request_confirm',
   'desktop_annotate',
   'desktop_wait_for',
   'desktop_safety',
@@ -223,7 +265,45 @@ const READ_ONLY_CHROME_TOOL_NAMES = new Set([
   'chrome_memory_audit'
 ]);
 
+function isSensitivePath(rawPath) {
+  if (rawPath === undefined || rawPath === null) return false;
+  const str = String(rawPath).trim();
+  if (!str) return false;
+  try {
+    validatePathSafety(str);
+    return false;
+  } catch (_e) {
+    return true;
+  }
+}
+
+function mapBatchStep(step, parentConfirmHighRisk = false) {
+  const s = step && typeof step === 'object' ? step : {};
+  const stepType = String(s.tool || s.action || s.type || '').toLowerCase();
+  const mappedTool = stepType.startsWith('desktop_')
+    ? stepType
+    : BATCH_STEP_TOOL_MAP[stepType] || 'desktop_click';
+  const stepParams = { ...(s.params || s) };
+  delete stepParams.tool;
+  delete stepParams.type;
+  delete stepParams.params;
+  if (!stepType.startsWith('desktop_')) {
+    delete stepParams.action;
+  }
+  if (mappedTool === 'desktop_focus_window' && s.windowAction) {
+    stepParams.action = s.windowAction;
+  }
+  if (mappedTool === 'desktop_clipboard' && s.clipboardAction) {
+    stepParams.action = s.clipboardAction;
+  }
+  stepParams.confirmHighRisk = s.confirmHighRisk ?? stepParams.confirmHighRisk ?? parentConfirmHighRisk;
+  return { stepType, mappedTool, stepParams };
+}
+
 function isWriteTool(toolName, params = {}) {
+  if (toolName === 'desktop_smart_paste' || toolName === 'desktop_select_file') {
+    return true;
+  }
   if (toolName === 'desktop_clipboard') {
     return String(params.action || 'get').toLowerCase() === 'set';
   }
@@ -239,26 +319,150 @@ function isWriteTool(toolName, params = {}) {
   return !READ_ONLY_TOOLS.has(toolName);
 }
 
+function classifyActionTierInternal(toolName, params = {}, depth = 0) {
+  const p = params && typeof params === 'object' ? params : {};
+  if (depth > 8) {
+    return RISK_TIERS.TIER_C;
+  }
+  if (p.irreversible === true) {
+    return RISK_TIERS.TIER_C;
+  }
+  if (p.filePath && isSensitivePath(p.filePath)) {
+    return RISK_TIERS.TIER_C;
+  }
+  if (toolName === 'desktop_safety') {
+    return RISK_TIERS.TIER_A;
+  }
+  if (toolName === 'desktop_focus_window') {
+    return String(p.action || 'focus').toLowerCase() === 'close'
+      ? RISK_TIERS.TIER_C
+      : RISK_TIERS.TIER_A;
+  }
+  if (toolName === 'desktop_ocr_region' || toolName === 'desktop_request_confirm') {
+    return RISK_TIERS.TIER_A;
+  }
+  if (toolName === 'desktop_capture_system_audio') {
+    return RISK_TIERS.TIER_B;
+  }
+  if (toolName === 'desktop_scroll' || toolName === 'desktop_wait_for' || toolName === 'desktop_annotate') {
+    return RISK_TIERS.TIER_A;
+  }
+  if (toolName === 'desktop_clipboard') {
+    return String(p.action || 'get').toLowerCase() === 'set'
+      ? RISK_TIERS.TIER_B
+      : RISK_TIERS.TIER_A;
+  }
+  if (toolName === 'desktop_browser_handoff') {
+    if (String(p.action || 'advise').toLowerCase() !== 'call') {
+      return RISK_TIERS.TIER_A;
+    }
+    const chromeTool = String(p.toolName || '').trim();
+    const chromeArgs = p.arguments && typeof p.arguments === 'object' ? p.arguments : {};
+    if (chromeArgs.irreversible === true || (chromeArgs.filePath && isSensitivePath(chromeArgs.filePath))) {
+      return RISK_TIERS.TIER_C;
+    }
+    return READ_ONLY_CHROME_TOOL_NAMES.has(chromeTool)
+      ? RISK_TIERS.TIER_A
+      : RISK_TIERS.TIER_B;
+  }
+  if (READ_ONLY_TOOLS.has(toolName)) {
+    return RISK_TIERS.TIER_A;
+  }
+  if (toolName === 'desktop_hotkey') {
+    const chord = normalizeChord(p.keys || p.chord || '');
+    for (const pat of HIGH_RISK_HOTKEY_PATTERNS) {
+      if (pat.re.test(chord)) {
+        return RISK_TIERS.TIER_C;
+      }
+    }
+    return RISK_TIERS.TIER_B;
+  }
+  if (toolName === 'desktop_launch_app') {
+    const target = String(p.target || p.command || '').trim();
+    const args = String(p.arguments || p.args || '').trim();
+    const combined = `${target} ${args}`.trim();
+    if (target && isSensitivePath(target)) {
+      return RISK_TIERS.TIER_C;
+    }
+    for (const pat of DANGEROUS_LAUNCH_PATTERNS) {
+      if (pat.re.test(combined) || pat.re.test(target)) {
+        return RISK_TIERS.TIER_C;
+      }
+    }
+    return RISK_TIERS.TIER_B;
+  }
+  if (toolName === 'desktop_select_file') {
+    return RISK_TIERS.TIER_B;
+  }
+  if (toolName === 'desktop_batch_actions' && Array.isArray(p.steps)) {
+    for (const step of p.steps) {
+      const { mappedTool, stepParams } = mapBatchStep(step, false);
+      if (classifyActionTierInternal(mappedTool, stepParams, depth + 1) === RISK_TIERS.TIER_C) {
+        return RISK_TIERS.TIER_C;
+      }
+    }
+    return RISK_TIERS.TIER_B;
+  }
+  return RISK_TIERS.TIER_B;
+}
+
+/**
+ * Classifies a desktop or federated Chrome MCP tool call into a 3-tier risk bucket:
+ *   - `tier_a`: read-only tools and safe non-destructive navigation.
+ *   - `tier_b`: reversible scoped writes.
+ *   - `tier_c`: irreversible or high-risk actions (closes, risky launches, sensitive paths, destructive chords).
+ */
+function classifyActionTier(toolName, params = {}) {
+  return classifyActionTierInternal(toolName, params, 0);
+}
+
 /**
  * Evaluates whether a tool call is permitted under the active autonomy mode (`auto`, `ask`, `read_only`)
- * and high-risk action policies (destructive hotkeys, dangerous binary launches, closing windows).
+ * and high-risk action policies (destructive hotkeys, dangerous binary launches, closing windows, sensitive paths).
  */
-function checkActionRisk(toolName, params = {}, mode = AUTONOMY_MODES.AUTO) {
+function checkActionRisk(toolName, params = {}, mode = AUTONOMY_MODES.AUTO, options = {}) {
   const activeMode = VALID_AUTONOMY_MODES.includes(String(mode || '').toLowerCase())
     ? String(mode).toLowerCase()
     : AUTONOMY_MODES.AUTO;
-  const confirmHighRisk = Boolean(params && params.confirmHighRisk === true);
-  const write = isWriteTool(toolName, params);
+  const safeParams = params && typeof params === 'object' ? params : {};
+  const opts = options && typeof options === 'object' ? options : {};
+  const confirmHighRisk = Boolean(safeParams.confirmHighRisk === true);
+  const write = isWriteTool(toolName, safeParams);
+  const riskTier = classifyActionTier(toolName, safeParams);
 
   if (toolName === 'desktop_safety') {
     return {
       allowed: true,
       blocked: false,
       riskLevel: 'low',
+      riskTier,
       requiresConfirmation: false,
       mode: activeMode,
       reason: null
     };
+  }
+
+  // Hard-block sensitive file paths for desktop_select_file even with confirmHighRisk: true.
+  if (toolName === 'desktop_select_file') {
+    const filePath = safeParams.filePath !== undefined && safeParams.filePath !== null
+      ? String(safeParams.filePath).trim()
+      : '';
+    if (filePath) {
+      try {
+        validatePathSafety(filePath);
+      } catch (err) {
+        return {
+          allowed: false,
+          blocked: true,
+          hardBlocked: true,
+          riskLevel: 'high',
+          riskTier: RISK_TIERS.TIER_C,
+          requiresConfirmation: true,
+          mode: activeMode,
+          reason: err.message
+        };
+      }
+    }
   }
 
   if (activeMode === AUTONOMY_MODES.READ_ONLY && write) {
@@ -266,6 +470,7 @@ function checkActionRisk(toolName, params = {}, mode = AUTONOMY_MODES.AUTO) {
       allowed: false,
       blocked: true,
       riskLevel: 'high',
+      riskTier,
       requiresConfirmation: true,
       mode: activeMode,
       reason: `Blocked write tool "${toolName}" because autonomy mode is "read_only". Switch mode via desktop_safety(action="set_mode", mode="auto"|"ask").`
@@ -274,17 +479,19 @@ function checkActionRisk(toolName, params = {}, mode = AUTONOMY_MODES.AUTO) {
 
   let highRiskReason = null;
 
-  if (toolName === 'desktop_hotkey') {
-    const chord = normalizeChord(params.keys || params.chord || '');
+  if (safeParams.irreversible === true) {
+    highRiskReason = `Irreversible action "${toolName}" (irreversible: true) requires confirmHighRisk: true.`;
+  } else if (toolName === 'desktop_hotkey') {
+    const chord = normalizeChord(safeParams.keys || safeParams.chord || '');
     for (const pat of HIGH_RISK_HOTKEY_PATTERNS) {
       if (pat.re.test(chord)) {
-        highRiskReason = `High-risk hotkey "${params.keys || params.chord}" (${pat.id}) requires confirmHighRisk: true.`;
+        highRiskReason = `High-risk hotkey "${safeParams.keys || safeParams.chord}" (${pat.id}) requires confirmHighRisk: true.`;
         break;
       }
     }
   } else if (toolName === 'desktop_launch_app') {
-    const target = String(params.target || params.command || '').trim();
-    const args = String(params.arguments || params.args || '').trim();
+    const target = String(safeParams.target || safeParams.command || '').trim();
+    const args = String(safeParams.arguments || safeParams.args || '').trim();
     const combined = `${target} ${args}`.trim();
     for (const pat of DANGEROUS_LAUNCH_PATTERNS) {
       if (pat.re.test(combined) || pat.re.test(target)) {
@@ -293,55 +500,13 @@ function checkActionRisk(toolName, params = {}, mode = AUTONOMY_MODES.AUTO) {
       }
     }
   } else if (toolName === 'desktop_focus_window') {
-    if (String(params.action || 'focus').toLowerCase() === 'close') {
+    if (String(safeParams.action || 'focus').toLowerCase() === 'close') {
       highRiskReason = 'Closing a desktop window (action="close") requires confirmHighRisk: true.';
     }
-  } else if (toolName === 'desktop_batch_actions' && Array.isArray(params.steps)) {
-    const stepToolMap = {
-      focus: 'desktop_focus_window',
-      focus_window: 'desktop_focus_window',
-      launch: 'desktop_launch_app',
-      launch_app: 'desktop_launch_app',
-      ui_tree: 'desktop_ui_tree',
-      find_elements: 'desktop_find_elements',
-      invoke: 'desktop_invoke',
-      set_value: 'desktop_set_value',
-      click: 'desktop_click',
-      move: 'desktop_move',
-      drag: 'desktop_drag',
-      type: 'desktop_type',
-      type_text: 'desktop_type',
-      hotkey: 'desktop_hotkey',
-      scroll: 'desktop_scroll',
-      screenshot: 'desktop_screenshot',
-      annotate: 'desktop_annotate',
-      clipboard: 'desktop_clipboard',
-      sleep: 'desktop_wait_for',
-      delay: 'desktop_wait_for',
-      wait: 'desktop_wait_for',
-      wait_for: 'desktop_wait_for'
-    };
-    for (let i = 0; i < params.steps.length; i++) {
-      const step = params.steps[i] || {};
-      const stepType = String(step.tool || step.action || step.type || '').toLowerCase();
-      const mappedTool = stepType.startsWith('desktop_')
-        ? stepType
-        : stepToolMap[stepType] || 'desktop_click';
-      const stepParams = { ...(step.params || step) };
-      delete stepParams.tool;
-      delete stepParams.type;
-      delete stepParams.params;
-      if (!stepType.startsWith('desktop_')) {
-        delete stepParams.action;
-      }
-      if (mappedTool === 'desktop_focus_window' && step.windowAction) {
-        stepParams.action = step.windowAction;
-      }
-      if (mappedTool === 'desktop_clipboard' && step.clipboardAction) {
-        stepParams.action = step.clipboardAction;
-      }
-      stepParams.confirmHighRisk = step.confirmHighRisk ?? stepParams.confirmHighRisk ?? confirmHighRisk;
-      const sub = checkActionRisk(mappedTool, stepParams, activeMode);
+  } else if (toolName === 'desktop_batch_actions' && Array.isArray(safeParams.steps)) {
+    for (let i = 0; i < safeParams.steps.length; i++) {
+      const { stepType, mappedTool, stepParams } = mapBatchStep(safeParams.steps[i], confirmHighRisk);
+      const sub = checkActionRisk(mappedTool, stepParams, activeMode, opts);
       if (!sub.allowed) {
         return {
           ...sub,
@@ -357,6 +522,7 @@ function checkActionRisk(toolName, params = {}, mode = AUTONOMY_MODES.AUTO) {
         allowed: true,
         blocked: false,
         riskLevel: 'high',
+        riskTier,
         requiresConfirmation: true,
         confirmed: true,
         mode: activeMode,
@@ -367,6 +533,7 @@ function checkActionRisk(toolName, params = {}, mode = AUTONOMY_MODES.AUTO) {
       allowed: false,
       blocked: true,
       riskLevel: 'high',
+      riskTier,
       requiresConfirmation: true,
       mode: activeMode,
       reason: highRiskReason
@@ -374,11 +541,23 @@ function checkActionRisk(toolName, params = {}, mode = AUTONOMY_MODES.AUTO) {
   }
 
   if (activeMode === AUTONOMY_MODES.ASK && write) {
+    if (opts.allowSafeNavInAsk === true && riskTier === RISK_TIERS.TIER_A) {
+      return {
+        allowed: true,
+        blocked: false,
+        riskLevel: 'low',
+        riskTier,
+        requiresConfirmation: false,
+        mode: activeMode,
+        reason: null
+      };
+    }
     if (confirmHighRisk) {
       return {
         allowed: true,
         blocked: false,
         riskLevel: 'medium',
+        riskTier,
         requiresConfirmation: true,
         confirmed: true,
         mode: activeMode,
@@ -389,6 +568,7 @@ function checkActionRisk(toolName, params = {}, mode = AUTONOMY_MODES.AUTO) {
       allowed: false,
       blocked: true,
       riskLevel: 'medium',
+      riskTier,
       requiresConfirmation: true,
       mode: activeMode,
       reason: `Autonomy mode is "ask": write action "${toolName}" requires explicit confirmation (pass confirmHighRisk: true).`
@@ -399,6 +579,7 @@ function checkActionRisk(toolName, params = {}, mode = AUTONOMY_MODES.AUTO) {
     allowed: true,
     blocked: false,
     riskLevel: write ? 'medium' : 'low',
+    riskTier,
     requiresConfirmation: false,
     mode: activeMode,
     reason: null
@@ -429,6 +610,55 @@ function detectPromptInjectionSignals(text) {
     signals,
     zeroWidthCount
   };
+}
+
+/**
+ * Lightweight CaMeL provenance record builder: scans observation text for IPI signals
+ * and stamps source + taint status with timestamp.
+ */
+function createProvenanceRecord(source, text) {
+  const raw = detectPromptInjectionSignals(text);
+  const ipi = {
+    ...raw,
+    detected: raw.suspicious
+  };
+  return {
+    source: String(source || PROVENANCE.UNTRUSTED_UIA),
+    tainted: Boolean(ipi.detected),
+    ipi,
+    ts: Date.now()
+  };
+}
+
+/**
+ * Lightweight CaMeL runtime taint enforcement: blocks Tier-C actions, app launches,
+ * and `chrome_evaluate` handoffs while the session is tainted unless `trustedUserApproval === true`.
+ */
+function evaluateCamelPolicy(toolName, params = {}, taintState = null) {
+  if (!taintState?.tainted) {
+    return { allowed: true, blocked: false };
+  }
+  const safeParams = params && typeof params === 'object' ? params : {};
+  const riskTier = classifyActionTier(toolName, safeParams);
+  const isBatchLaunch = toolName === 'desktop_batch_actions' && Array.isArray(safeParams.steps) &&
+    safeParams.steps.some((step) => mapBatchStep(step, false).mappedTool === 'desktop_launch_app');
+  const isChromeEvaluate = toolName === 'desktop_browser_handoff' &&
+    String(safeParams.toolName || '').trim() === 'chrome_evaluate';
+  const requiresTrustedApproval =
+    riskTier === RISK_TIERS.TIER_C ||
+    toolName === 'desktop_launch_app' ||
+    isBatchLaunch ||
+    isChromeEvaluate;
+
+  if (requiresTrustedApproval && safeParams.trustedUserApproval !== true) {
+    return {
+      allowed: false,
+      blocked: true,
+      reason: `[CaMeL Taint Block] Blocked "${toolName}" (riskTier=${riskTier}) while tainted by "${taintState.source}" without trustedUserApproval: true.`,
+      taintOrigin: taintState.source
+    };
+  }
+  return { allowed: true, blocked: false };
 }
 
 /**
@@ -518,15 +748,20 @@ function hardenTokenFileAcl(tokenFile) {
 module.exports = {
   AUTONOMY_MODES,
   VALID_AUTONOMY_MODES,
+  RISK_TIERS,
+  PROVENANCE,
   SENSITIVE_WINDOW_PATTERNS,
   SENSITIVE_PATH_PATTERNS,
   HIGH_RISK_HOTKEY_PATTERNS,
   DANGEROUS_LAUNCH_PATTERNS,
   READ_ONLY_TOOLS,
   checkWindowSafety,
+  classifyActionTier,
   checkActionRisk,
   isWriteTool,
   detectPromptInjectionSignals,
+  createProvenanceRecord,
+  evaluateCamelPolicy,
   spotlightUntrustedText,
   validatePathSafety,
   redactSecrets,

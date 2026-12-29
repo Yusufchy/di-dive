@@ -836,11 +836,82 @@ function shouldRotateConversation(health, requestedModel) {
   return false;
 }
 
-function archiveConversation(daemon, conversationId, callService = callConversationService) {
+const DEFAULT_ARCHIVE_MIN_IDLE_MS = 86400000;
+
+/**
+ * Fail-closed guard preventing accidental archiving of pinned, running, canonical,
+ * or recently active conversations unless `options.force === true`.
+ */
+function evaluateArchiveSafety(conversation, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  if (opts.force === true) {
+    return { safe: true, allowed: true, blocked: false, reason: null, forced: true };
+  }
+  if (!conversation || typeof conversation !== 'object') {
+    return { safe: false, allowed: false, blocked: true, reason: 'archive_metadata_unavailable' };
+  }
+  const convId = String(conversation.id || conversation.conversationId || '').trim();
+  if (conversation.annotations?.pinned === true) {
+    return { safe: false, allowed: false, blocked: true, reason: 'pinned_conversation_protected' };
+  }
+  if (conversation.state?.runState === 'RUN_STATE_RUNNING') {
+    return { safe: false, allowed: false, blocked: true, reason: 'running_conversation_protected' };
+  }
+  if (opts.canonicalPinnedId && convId && convId === String(opts.canonicalPinnedId).trim()) {
+    return { safe: false, allowed: false, blocked: true, reason: 'canonical_pinned_session_protected' };
+  }
+  const minIdleMs = opts.minIdleMs !== undefined && opts.minIdleMs !== null && Number.isFinite(Number(opts.minIdleMs)) && Number(opts.minIdleMs) >= 0
+    ? Number(opts.minIdleMs)
+    : DEFAULT_ARCHIVE_MIN_IDLE_MS;
+  const nowMs = opts.nowMs !== undefined && Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+  const rawUpdateTime = conversation.state?.updateTime;
+  if (rawUpdateTime !== undefined && rawUpdateTime !== null && String(rawUpdateTime).trim() !== '') {
+    const updatedMs = typeof rawUpdateTime === 'number' ? rawUpdateTime : Date.parse(String(rawUpdateTime));
+    if (Number.isFinite(updatedMs) && (nowMs - updatedMs) < minIdleMs) {
+      return { safe: false, allowed: false, blocked: true, reason: 'recently_active_conversation_protected' };
+    }
+  }
+  return { safe: true, allowed: true, blocked: false, reason: null };
+}
+
+async function archiveConversation(daemon, conversationId, options = {}) {
   const cleanId = String(conversationId || '').trim();
   if (!UUID_RE.test(cleanId)) {
-    return Promise.resolve({ ok: false, notFound: false, error: 'invalid_conversation_id' });
+    return { ok: false, notFound: false, error: 'invalid_conversation_id' };
   }
+  const isLegacyCallServiceFn = typeof options === 'function';
+  const opts = isLegacyCallServiceFn ? {} : (options && typeof options === 'object' ? options : {});
+  const callService = isLegacyCallServiceFn
+    ? options
+    : (typeof opts.callService === 'function' ? opts.callService : callConversationService);
+
+  if (opts.force !== true) {
+    const meta = await callService(daemon, 'GetConversation', { conversationId: cleanId }, 3500);
+    if (!meta || !meta.ok) {
+      return {
+        ok: false,
+        blocked: true,
+        notFound: Boolean(meta?.notFound),
+        reason: `archive_metadata_unavailable${meta?.error ? `: ${meta.error}` : ''}`
+      };
+    }
+    const rawConv = meta.data?.conversation
+      || (meta.data && (meta.data.id || meta.data.conversationId || meta.data.annotations || meta.data.state)
+        ? meta.data
+        : null);
+    const conversation = rawConv
+      ? { ...rawConv, id: rawConv.id || rawConv.conversationId || cleanId }
+      : null;
+    const safety = evaluateArchiveSafety(conversation, opts);
+    if (safety.blocked) {
+      return {
+        ok: false,
+        blocked: true,
+        reason: safety.reason
+      };
+    }
+  }
+
   return callService(
     daemon,
     'UpdateConversation',
@@ -1013,6 +1084,7 @@ module.exports = {
   claimSessionCreation,
   clearCreationMarker,
   callConversationService,
+  evaluateArchiveSafety,
   archiveConversation,
   resolveDedicatedConversationId,
   getConversationHealth,

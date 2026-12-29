@@ -80,7 +80,20 @@ namespace DiDriveNative
         public const uint KEYEVENTF_UNICODE = 0x0004;
         public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
 
+        public const int WH_KEYBOARD_LL = 13;
+        public const int WH_MOUSE_LL = 14;
+        public const uint LLMHF_INJECTED = 0x00000001;
+        public const uint LLMHF_LOWER_IL_INJECTED = 0x00000002;
+        public const uint LLKHF_INJECTED = 0x00000010;
+        public const int WM_KEYDOWN = 0x0100;
+        public const int WM_SYSKEYDOWN = 0x0104;
+        public const int WM_LBUTTONDOWN = 0x0201;
+        public const int WM_LBUTTONUP = 0x0202;
+        public const int WM_RBUTTONDOWN = 0x0204;
+        public const int WM_MBUTTONDOWN = 0x0207;
+
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        public delegate IntPtr LowLevelHookProc(int nCode, IntPtr wParam, IntPtr lParam);
 
         [StructLayout(LayoutKind.Sequential)]
         public struct RECT
@@ -159,6 +172,26 @@ namespace DiDriveNative
             public ushort wParamH;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MSLLHOOKSTRUCT
+        {
+            public POINT pt;
+            public uint mouseData;
+            public uint flags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct KBDLLHOOKSTRUCT
+        {
+            public uint vkCode;
+            public uint scanCode;
+            public uint flags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
         [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
         [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
@@ -174,6 +207,9 @@ namespace DiDriveNative
         [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
         [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+        [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
@@ -193,6 +229,526 @@ namespace DiDriveNative
         [DllImport("gdi32.dll", ExactSpelling = true)] public static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObject);
         [DllImport("gdi32.dll", ExactSpelling = true, SetLastError = true)] public static extern bool DeleteObject(IntPtr hObject);
         [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)] public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelHookProc lpfn, IntPtr hMod, uint dwThreadId);
+        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] public static extern bool UnhookWindowsHookEx(IntPtr hhk);
+        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)] public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)] public static extern IntPtr GetModuleHandle(string lpModuleName);
+    }
+
+    // --- Pure COM P/Invoke for Native WASAPI Loopback System Audio Capture ---
+    internal static class WasapiInterop
+    {
+        public const int eRender = 0;
+        public const int eConsole = 0;
+        public const uint CLSCTX_ALL = 23;
+        public const int AUDCLNT_SHAREMODE_SHARED = 0;
+        public const uint AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
+        public const uint AUDCLNT_BUFFERFLAGS_SILENT = 0x00000002;
+        public const int AUDCLNT_S_BUFFER_EMPTY = 0x08890001;
+
+        public const ushort WAVE_FORMAT_PCM = 1;
+        public const ushort WAVE_FORMAT_IEEE_FLOAT = 3;
+        public const ushort WAVE_FORMAT_EXTENSIBLE = 0xFFFE;
+
+        public static readonly Guid CLSID_MMDeviceEnumerator = new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E");
+        public static readonly Guid IID_IAudioClient = new Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2");
+        public static readonly Guid IID_IAudioCaptureClient = new Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317");
+        public static readonly Guid KSDATAFORMAT_SUBTYPE_PCM = new Guid("00000001-0000-0010-8000-00AA00389B71");
+        public static readonly Guid KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = new Guid("00000003-0000-0010-8000-00AA00389B71");
+
+        [ComImport]
+        [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        public interface IMMDeviceEnumerator
+        {
+            [PreserveSig] int EnumAudioEndpoints(int dataFlow, uint dwStateMask, out IntPtr ppDevices);
+            [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
+            [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string pwstrId, out IMMDevice ppDevice);
+            [PreserveSig] int RegisterEndpointNotificationCallback(IntPtr pClient);
+            [PreserveSig] int UnregisterEndpointNotificationCallback(IntPtr pClient);
+        }
+
+        [ComImport]
+        [Guid("D666063F-1587-4E43-81F1-B948E807363F")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        public interface IMMDevice
+        {
+            [PreserveSig] int Activate(ref Guid iid, uint dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+            [PreserveSig] int OpenPropertyStore(uint stgmAccess, out IntPtr ppProperties);
+            [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string ppstrId);
+            [PreserveSig] int GetState(out uint pdwState);
+        }
+
+        [ComImport]
+        [Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        public interface IAudioClient
+        {
+            [PreserveSig] int Initialize(int shareMode, uint streamFlags, long hnsBufferDuration, long hnsPeriodicity, IntPtr pFormat, IntPtr AudioSessionGuid);
+            [PreserveSig] int GetBufferSize(out uint pNumBufferFrames);
+            [PreserveSig] int GetStreamLatency(out long phnsLatency);
+            [PreserveSig] int GetCurrentPadding(out uint pNumPaddingFrames);
+            [PreserveSig] int IsFormatSupported(int shareMode, IntPtr pFormat, out IntPtr ppClosestMatch);
+            [PreserveSig] int GetMixFormat(out IntPtr ppDeviceFormat);
+            [PreserveSig] int GetDevicePeriod(out long phnsDefaultDevicePeriod, out long phnsMinimumDevicePeriod);
+            [PreserveSig] int Start();
+            [PreserveSig] int Stop();
+            [PreserveSig] int Reset();
+            [PreserveSig] int SetEventHandle(IntPtr eventHandle);
+            [PreserveSig] int GetService(ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppv);
+        }
+
+        [ComImport]
+        [Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        public interface IAudioCaptureClient
+        {
+            [PreserveSig] int GetBuffer(out IntPtr ppData, out uint pNumFramesToRead, out uint pdwFlags, out ulong pu64DevicePosition, out ulong pu64QPCPosition);
+            [PreserveSig] int ReleaseBuffer(uint numFramesRead);
+            [PreserveSig] int GetNextPacketSize(out uint pNumFramesInNextPacket);
+        }
+    }
+
+    // --- Non-Bypassable Physical Confirm HUD Gate (Rejects LLMHF_INJECTED / LLKHF_INJECTED) ---
+    internal sealed class ConfirmHudForm : Form
+    {
+        private readonly string _titleText;
+        private readonly string _detailText;
+        private readonly string _riskTier;
+        private readonly int _timeoutMs;
+        private readonly Func<bool> _isSafetyTripped;
+
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private readonly System.Windows.Forms.Timer _pollTimer = new System.Windows.Forms.Timer();
+        private readonly Label _lblCountdown;
+        private readonly Label _lblWarning;
+        private readonly Button _btnApprove;
+        private readonly Button _btnCancel;
+
+        private IntPtr _mouseHook = IntPtr.Zero;
+        private IntPtr _kbHook = IntPtr.Zero;
+        private NativeWin32.LowLevelHookProc _mouseProc;
+        private NativeWin32.LowLevelHookProc _kbProc;
+        private bool _hooksInstalled = false;
+
+        private bool _lastEventWasSynthetic = false;
+        private bool _lastMouseWasPhysical = false;
+        private long _lastPhysicalClickTicks = -100000;
+        private bool _lastKeyWasPhysical = false;
+        private long _lastPhysicalApproveKeyTicks = -100000;
+
+        public bool Approved { get; private set; }
+        public bool PhysicalInputVerified { get; private set; }
+        public int SyntheticRejectedCount { get; private set; }
+        public string ResultReason { get; private set; }
+        public long ElapsedMs { get; private set; }
+
+        public ConfirmHudForm(string title, string detail, string riskTier, int timeoutMs, Func<bool> isSafetyTripped)
+        {
+            _titleText = string.IsNullOrWhiteSpace(title) ? "Confirm sensitive action" : title.Trim();
+            _detailText = string.IsNullOrWhiteSpace(detail) ? "A privileged action requires your physical approval." : detail.Trim();
+            _riskTier = string.IsNullOrWhiteSpace(riskTier) ? "tier_c" : riskTier.Trim().ToLowerInvariant();
+            _timeoutMs = Math.Max(3000, Math.Min(60000, timeoutMs));
+            _isSafetyTripped = isSafetyTripped;
+            ResultReason = "cancelled";
+
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            ShowInTaskbar = true;
+            BackColor = Color.FromArgb(255, 14, 21, 35);
+            ForeColor = Color.FromArgb(255, 241, 245, 249);
+            DoubleBuffered = true;
+            KeyPreview = true;
+            Width = 468;
+
+            Color badgeBorder = Color.FromArgb(255, 239, 68, 68);
+            Color badgeFill = Color.FromArgb(255, 59, 18, 25);
+            Color badgeText = Color.FromArgb(255, 252, 165, 165);
+            if (_riskTier == "tier_b" || _riskTier == "medium")
+            {
+                badgeBorder = Color.FromArgb(255, 245, 158, 11);
+                badgeFill = Color.FromArgb(255, 58, 38, 7);
+                badgeText = Color.FromArgb(255, 253, 230, 138);
+            }
+            else if (_riskTier == "tier_a" || _riskTier == "low")
+            {
+                badgeBorder = Color.FromArgb(255, 34, 211, 238);
+                badgeFill = Color.FromArgb(255, 8, 51, 68);
+                badgeText = Color.FromArgb(255, 103, 232, 249);
+            }
+
+            Label lblHeader = new Label
+            {
+                Text = "DI Dive — Physical Approval Required",
+                Font = new Font("Segoe UI", 9.5f, System.Drawing.FontStyle.Bold),
+                ForeColor = Color.FromArgb(255, 34, 211, 238),
+                BackColor = Color.FromArgb(255, 20, 29, 47),
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Location = new System.Drawing.Point(16, 10),
+                Size = new System.Drawing.Size(320, 24)
+            };
+            Controls.Add(lblHeader);
+
+            Label lblBadge = new Label
+            {
+                Text = _riskTier.Replace("_", " ").ToUpperInvariant(),
+                Font = new Font("Segoe UI", 8f, System.Drawing.FontStyle.Bold),
+                ForeColor = badgeText,
+                BackColor = badgeFill,
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Location = new System.Drawing.Point(Width - 96, 11),
+                Size = new System.Drawing.Size(80, 22)
+            };
+            lblBadge.Paint += delegate(object sender, PaintEventArgs pe)
+            {
+                using (Pen bp = new Pen(badgeBorder, 1f))
+                {
+                    pe.Graphics.DrawRectangle(bp, 0, 0, lblBadge.Width - 1, lblBadge.Height - 1);
+                }
+            };
+            Controls.Add(lblBadge);
+
+            Label lblTitle = new Label
+            {
+                Text = _titleText,
+                Font = new Font("Segoe UI", 11.5f, System.Drawing.FontStyle.Bold),
+                ForeColor = Color.White,
+                BackColor = BackColor,
+                AutoSize = false,
+                Location = new System.Drawing.Point(18, 52),
+                Size = new System.Drawing.Size(Width - 36, 42)
+            };
+            Controls.Add(lblTitle);
+
+            Label lblDetail = new Label
+            {
+                Text = _detailText,
+                Font = new Font("Segoe UI", 9.25f, System.Drawing.FontStyle.Regular),
+                ForeColor = Color.FromArgb(255, 203, 213, 225),
+                BackColor = BackColor,
+                AutoSize = false,
+                Location = new System.Drawing.Point(18, 96),
+                Size = new System.Drawing.Size(Width - 36, 78)
+            };
+            Controls.Add(lblDetail);
+
+            _lblWarning = new Label
+            {
+                Text = "Physical input guard active — synthetic clicks/keys blocked.",
+                Font = new Font("Segoe UI", 8.25f, System.Drawing.FontStyle.Regular),
+                ForeColor = Color.FromArgb(255, 148, 163, 184),
+                BackColor = BackColor,
+                AutoSize = false,
+                Location = new System.Drawing.Point(18, 178),
+                Size = new System.Drawing.Size(Width - 36, 20)
+            };
+            Controls.Add(_lblWarning);
+
+            _lblCountdown = new Label
+            {
+                Text = string.Format("Auto-cancel in {0}s", (_timeoutMs + 999) / 1000),
+                Font = new Font("Segoe UI", 8.25f, System.Drawing.FontStyle.Regular),
+                ForeColor = Color.FromArgb(255, 148, 163, 184),
+                BackColor = BackColor,
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Location = new System.Drawing.Point(18, 214),
+                Size = new System.Drawing.Size(180, 32)
+            };
+            Controls.Add(_lblCountdown);
+
+            _btnCancel = new Button
+            {
+                Text = "Cancel (Esc)",
+                Font = new Font("Segoe UI", 9.25f, System.Drawing.FontStyle.Bold),
+                ForeColor = Color.FromArgb(255, 226, 232, 240),
+                BackColor = Color.FromArgb(255, 30, 41, 59),
+                FlatStyle = FlatStyle.Flat,
+                Location = new System.Drawing.Point(Width - 252, 212),
+                Size = new System.Drawing.Size(106, 36),
+                TabIndex = 1,
+                Cursor = Cursors.Hand
+            };
+            _btnCancel.FlatAppearance.BorderColor = Color.FromArgb(255, 71, 85, 105);
+            _btnCancel.FlatAppearance.BorderSize = 1;
+            _btnCancel.Click += delegate
+            {
+                bool verified = IsRecentPhysicalApprovalInput();
+                Approved = false;
+                PhysicalInputVerified = verified;
+                ResultReason = "user_cancelled";
+                ElapsedMs = _clock.ElapsedMilliseconds;
+                Close();
+            };
+            Controls.Add(_btnCancel);
+
+            _btnApprove = new Button
+            {
+                Text = "Approve (Enter)",
+                Font = new Font("Segoe UI", 9.25f, System.Drawing.FontStyle.Bold),
+                ForeColor = Color.White,
+                BackColor = Color.FromArgb(255, 8, 145, 178),
+                FlatStyle = FlatStyle.Flat,
+                Location = new System.Drawing.Point(Width - 138, 212),
+                Size = new System.Drawing.Size(120, 36),
+                TabIndex = 0,
+                Cursor = Cursors.Hand
+            };
+            _btnApprove.FlatAppearance.BorderColor = Color.FromArgb(255, 34, 211, 238);
+            _btnApprove.FlatAppearance.BorderSize = 1;
+            _btnApprove.Click += delegate
+            {
+                AttemptApprove();
+            };
+            Controls.Add(_btnApprove);
+
+            Height = 264;
+            AcceptButton = _btnApprove;
+            CancelButton = _btnCancel;
+
+            Rectangle wa = Screen.FromPoint(System.Windows.Forms.Cursor.Position).WorkingArea;
+            Location = new System.Drawing.Point(wa.Left + (wa.Width - Width) / 2, wa.Top + (wa.Height - Height) / 2);
+
+            _pollTimer.Interval = 150;
+            _pollTimer.Tick += delegate
+            {
+                long elapsed = _clock.ElapsedMilliseconds;
+                if (_isSafetyTripped != null && _isSafetyTripped())
+                {
+                    Approved = false;
+                    PhysicalInputVerified = false;
+                    ResultReason = "kill_switch_tripped";
+                    ElapsedMs = elapsed;
+                    Close();
+                    return;
+                }
+                if (elapsed >= _timeoutMs)
+                {
+                    Approved = false;
+                    PhysicalInputVerified = false;
+                    ResultReason = "timeout";
+                    ElapsedMs = elapsed;
+                    Close();
+                    return;
+                }
+                int remSec = (int)Math.Ceiling((_timeoutMs - elapsed) / 1000.0);
+                _lblCountdown.Text = string.Format("Auto-cancel in {0}s", Math.Max(0, remSec));
+            };
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= NativeWin32.WS_EX_TOPMOST;
+                return cp;
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            using (SolidBrush hdr = new SolidBrush(Color.FromArgb(255, 20, 29, 47)))
+            {
+                g.FillRectangle(hdr, 0, 0, Width, 42);
+            }
+            using (Pen sep = new Pen(Color.FromArgb(255, 30, 41, 59), 1f))
+            {
+                g.DrawLine(sep, 0, 42, Width, 42);
+            }
+            using (Pen border = new Pen(Color.FromArgb(255, 34, 211, 238), 2f))
+            {
+                g.DrawRectangle(border, 1, 1, Width - 2, Height - 2);
+            }
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            InstallHooks();
+            _pollTimer.Start();
+            NativeWin32.SetWindowPos(Handle, new IntPtr(-1), Left, Top, Width, Height, 0x0040);
+            Activate();
+            BringToFront();
+            _btnCancel.Focus();
+            _btnApprove.Focus();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            _pollTimer.Stop();
+            UninstallHooks();
+            ElapsedMs = _clock.ElapsedMilliseconds;
+            base.OnFormClosed(e);
+        }
+
+        private void FlashSyntheticWarning(string detail)
+        {
+            if (IsDisposed) return;
+            _lblWarning.ForeColor = Color.FromArgb(255, 251, 191, 36);
+            _lblWarning.Text = string.Format("Blocked synthetic input ({0}) — use real mouse/key!", SyntheticRejectedCount);
+        }
+
+        private bool IsRecentPhysicalApprovalInput()
+        {
+            if (!_hooksInstalled) return false;
+            if (_lastEventWasSynthetic) return false;
+            long now = _clock.ElapsedMilliseconds;
+            bool mouseOk = _lastMouseWasPhysical && (now - _lastPhysicalClickTicks) >= 0 && (now - _lastPhysicalClickTicks) <= 1500;
+            bool keyOk = _lastKeyWasPhysical && (now - _lastPhysicalApproveKeyTicks) >= 0 && (now - _lastPhysicalApproveKeyTicks) <= 1500;
+            return mouseOk || keyOk;
+        }
+
+        private void AttemptApprove()
+        {
+            if (!_hooksInstalled)
+            {
+                Approved = false;
+                PhysicalInputVerified = false;
+                ResultReason = "hook_install_failed";
+                ElapsedMs = _clock.ElapsedMilliseconds;
+                Close();
+                return;
+            }
+            if (!IsRecentPhysicalApprovalInput())
+            {
+                SyntheticRejectedCount++;
+                _lastEventWasSynthetic = true;
+                FlashSyntheticWarning("unverified_approve");
+                return;
+            }
+            Approved = true;
+            PhysicalInputVerified = true;
+            ResultReason = "physical_approved";
+            ElapsedMs = _clock.ElapsedMilliseconds;
+            Close();
+        }
+
+        public void InstallHooks()
+        {
+            if (_hooksInstalled) return;
+            _mouseProc = new NativeWin32.LowLevelHookProc(MouseHookCallback);
+            _kbProc = new NativeWin32.LowLevelHookProc(KeyboardHookCallback);
+
+            IntPtr hMod = IntPtr.Zero;
+            try
+            {
+                using (Process curProcess = Process.GetCurrentProcess())
+                using (ProcessModule curModule = curProcess.MainModule)
+                {
+                    if (curModule != null) hMod = NativeWin32.GetModuleHandle(curModule.ModuleName);
+                }
+            }
+            catch { }
+
+            _mouseHook = NativeWin32.SetWindowsHookEx(NativeWin32.WH_MOUSE_LL, _mouseProc, hMod, 0);
+            _kbHook = NativeWin32.SetWindowsHookEx(NativeWin32.WH_KEYBOARD_LL, _kbProc, hMod, 0);
+            if (_mouseHook == IntPtr.Zero)
+            {
+                _mouseHook = NativeWin32.SetWindowsHookEx(NativeWin32.WH_MOUSE_LL, _mouseProc, IntPtr.Zero, 0);
+            }
+            if (_kbHook == IntPtr.Zero)
+            {
+                _kbHook = NativeWin32.SetWindowsHookEx(NativeWin32.WH_KEYBOARD_LL, _kbProc, IntPtr.Zero, 0);
+            }
+            _hooksInstalled = (_mouseHook != IntPtr.Zero && _kbHook != IntPtr.Zero);
+            if (!_hooksInstalled)
+            {
+                UninstallHooks();
+                _lblWarning.ForeColor = Color.FromArgb(255, 248, 113, 113);
+                _lblWarning.Text = "Input guard hook failed — approval disabled.";
+            }
+        }
+
+        public void UninstallHooks()
+        {
+            if (_mouseHook != IntPtr.Zero)
+            {
+                try { NativeWin32.UnhookWindowsHookEx(_mouseHook); } catch { }
+                _mouseHook = IntPtr.Zero;
+            }
+            if (_kbHook != IntPtr.Zero)
+            {
+                try { NativeWin32.UnhookWindowsHookEx(_kbHook); } catch { }
+                _kbHook = IntPtr.Zero;
+            }
+            _hooksInstalled = false;
+        }
+
+        private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0 && lParam != IntPtr.Zero)
+            {
+                int msg = wParam.ToInt32();
+                if (msg == NativeWin32.WM_LBUTTONDOWN || msg == NativeWin32.WM_LBUTTONUP ||
+                    msg == NativeWin32.WM_RBUTTONDOWN || msg == NativeWin32.WM_MBUTTONDOWN)
+                {
+                    NativeWin32.MSLLHOOKSTRUCT ms = (NativeWin32.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(NativeWin32.MSLLHOOKSTRUCT));
+                    bool injected = (ms.flags & (NativeWin32.LLMHF_INJECTED | NativeWin32.LLMHF_LOWER_IL_INJECTED)) != 0;
+                    if (injected)
+                    {
+                        SyntheticRejectedCount++;
+                        _lastMouseWasPhysical = false;
+                        _lastEventWasSynthetic = true;
+                        FlashSyntheticWarning("mouse");
+                        if (Bounds.Contains(ms.pt.X, ms.pt.Y))
+                        {
+                            return new IntPtr(1);
+                        }
+                    }
+                    else
+                    {
+                        _lastMouseWasPhysical = true;
+                        _lastEventWasSynthetic = false;
+                        if (msg == NativeWin32.WM_LBUTTONDOWN || msg == NativeWin32.WM_LBUTTONUP)
+                        {
+                            _lastPhysicalClickTicks = _clock.ElapsedMilliseconds;
+                        }
+                    }
+                }
+            }
+            return NativeWin32.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+        }
+
+        private IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0 && lParam != IntPtr.Zero)
+            {
+                int msg = wParam.ToInt32();
+                if (msg == NativeWin32.WM_KEYDOWN || msg == NativeWin32.WM_SYSKEYDOWN)
+                {
+                    NativeWin32.KBDLLHOOKSTRUCT kb = (NativeWin32.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(NativeWin32.KBDLLHOOKSTRUCT));
+                    bool injected = (kb.flags & NativeWin32.LLKHF_INJECTED) != 0;
+                    uint vk = kb.vkCode;
+                    if (injected)
+                    {
+                        SyntheticRejectedCount++;
+                        _lastKeyWasPhysical = false;
+                        _lastEventWasSynthetic = true;
+                        FlashSyntheticWarning("keyboard");
+                        if (vk == 0x0D || vk == 0x20)
+                        {
+                            return new IntPtr(1);
+                        }
+                    }
+                    else
+                    {
+                        _lastKeyWasPhysical = true;
+                        _lastEventWasSynthetic = false;
+                        if (vk == 0x0D || vk == 0x20)
+                        {
+                            _lastPhysicalApproveKeyTicks = _clock.ElapsedMilliseconds;
+                        }
+                    }
+                }
+            }
+            return NativeWin32.CallNextHookEx(_kbHook, nCode, wParam, lParam);
+        }
     }
 
     internal class RefEntry
@@ -1012,6 +1568,63 @@ namespace DiDriveNative
         private string _attachedTitle = "";
         private string _side = "right";
         private string _mode = "auto";
+        private Mutex _singleDockMutex = null;
+        private bool _ownsSingleDockMutex = false;
+        private bool _skippedDuplicateDock = false;
+
+        private bool TryAcquireSingleDockOwnership()
+        {
+            if (_ownsSingleDockMutex) return true;
+            try
+            {
+                bool createdNew = false;
+                if (_singleDockMutex == null)
+                {
+                    _singleDockMutex = new Mutex(false, "Local\\DiDive_CompanionDock_SingleInstance", out createdNew);
+                }
+                try
+                {
+                    if (_singleDockMutex.WaitOne(0, false))
+                    {
+                        _ownsSingleDockMutex = true;
+                        _skippedDuplicateDock = false;
+                        return true;
+                    }
+                }
+                catch (AbandonedMutexException)
+                {
+                    _ownsSingleDockMutex = true;
+                    _skippedDuplicateDock = false;
+                    return true;
+                }
+            }
+            catch
+            {
+                return true;
+            }
+            return false;
+        }
+
+        private void ReleaseSingleDockOwnership()
+        {
+            if (!_ownsSingleDockMutex || _singleDockMutex == null) return;
+            try { _singleDockMutex.ReleaseMutex(); } catch { }
+            _ownsSingleDockMutex = false;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                ReleaseSingleDockOwnership();
+                if (_singleDockMutex != null)
+                {
+                    try { _singleDockMutex.Close(); } catch { }
+                    _singleDockMutex = null;
+                }
+            }
+            base.Dispose(disposing);
+        }
         private string _voiceState = "idle";
         private string _voiceHint = "";
         private bool _paused = false;
@@ -1218,6 +1831,23 @@ namespace DiDriveNative
             _paused = paused;
             _killSwitch = killSwitch;
             _alwaysVisible = alwaysVisible;
+            if (visible)
+            {
+                if (!TryAcquireSingleDockOwnership())
+                {
+                    _skippedDuplicateDock = true;
+                    visible = false;
+                }
+                else
+                {
+                    _skippedDuplicateDock = false;
+                }
+            }
+            else
+            {
+                _skippedDuplicateDock = false;
+                ReleaseSingleDockOwnership();
+            }
             _enabled = visible;
 
             ApplyLayout();
@@ -1276,6 +1906,8 @@ namespace DiDriveNative
             {
                 { "visible", _enabled && Visible },
                 { "enabled", _enabled },
+                { "skippedDuplicateDock", _skippedDuplicateDock },
+                { "ownsDockMutex", _ownsSingleDockMutex },
                 { "collapsed", _collapsed },
                 { "customPosition", _customPosition },
                 { "host", _targetHost },
@@ -2694,6 +3326,7 @@ namespace DiDriveNative
                 case "find_elements": return HandleFindElements(p);
                 case "invoke": return HandleInvoke(p);
                 case "set_value": return HandleSetValue(p);
+                case "select_file_dialog": return HandleSelectFileDialog(p);
                 case "move": return HandleMove(p);
                 case "click": return HandleClick(p);
                 case "drag": return HandleDrag(p);
@@ -2705,6 +3338,9 @@ namespace DiDriveNative
                 case "clipboard": return HandleClipboard(p);
                 case "safety": return HandleSafety(p);
                 case "dock_companion": return HandleDockCompanion(p);
+                case "capture_system_audio": return HandleCaptureSystemAudio(p);
+                case "request_confirm": return HandleRequestConfirm(p);
+                case "ocr_region": return HandleOcrRegion(p);
                 default: throw new Exception("Unknown native method: " + method);
             }
         }
@@ -2811,6 +3447,33 @@ namespace DiDriveNative
             catch { return false; }
         }
 
+        private static int GetSafeDpiForWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return 96;
+            try
+            {
+                uint dpi = NativeWin32.GetDpiForWindow(hwnd);
+                if (dpi >= 48 && dpi <= 480) return (int)dpi;
+            }
+            catch (EntryPointNotFoundException) { }
+            catch (DllNotFoundException) { }
+            catch { }
+            return 96;
+        }
+
+        private static string GetWindowClassName(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return "";
+            StringBuilder cls = new StringBuilder(256);
+            try
+            {
+                int n = NativeWin32.GetClassName(hwnd, cls, cls.Capacity);
+                if (n > 0) return cls.ToString();
+            }
+            catch { }
+            return "";
+        }
+
         private static Dictionary<string, object> GetWindowInfo(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return null;
@@ -2831,6 +3494,8 @@ namespace DiDriveNative
             NativeWin32.RECT rc;
             NativeWin32.GetWindowRect(hwnd, out rc);
             IntPtr fg = NativeWin32.GetForegroundWindow();
+            int dpi = GetSafeDpiForWindow(hwnd);
+            double dpiScale = Math.Round(dpi / 96.0, 3);
 
             return new Dictionary<string, object>
             {
@@ -2839,6 +3504,8 @@ namespace DiDriveNative
                 { "title", sb.ToString() },
                 { "processName", procName },
                 { "pid", (int)pid },
+                { "dpi", dpi },
+                { "dpiScale", dpiScale },
                 { "isForeground", hwnd == fg },
                 { "isMinimized", NativeWin32.IsIconic(hwnd) },
                 { "isMaximized", NativeWin32.IsZoomed(hwnd) },
@@ -2935,16 +3602,41 @@ namespace DiDriveNative
         private static bool EnsureWindowForeground(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero || !NativeWin32.IsWindow(hwnd)) return false;
-            if (NativeWin32.GetForegroundWindow() == hwnd) return true;
-            if (NativeWin32.IsIconic(hwnd)) NativeWin32.ShowWindow(hwnd, NativeWin32.SW_RESTORE);
-            uint dummy;
-            IntPtr fg = NativeWin32.GetForegroundWindow();
-            uint fgThread = fg != IntPtr.Zero ? NativeWin32.GetWindowThreadProcessId(fg, out dummy) : 0;
-            uint curThread = NativeWin32.GetCurrentThreadId();
-            bool attached = fgThread != 0 && fgThread != curThread && NativeWin32.AttachThreadInput(curThread, fgThread, true);
-            try { NativeWin32.SetForegroundWindow(hwnd); }
-            finally { if (attached) NativeWin32.AttachThreadInput(curThread, fgThread, false); }
-            for (int i = 0; i < 10; i++)
+            if (NativeWin32.IsIconic(hwnd))
+            {
+                NativeWin32.ShowWindow(hwnd, NativeWin32.SW_RESTORE);
+                Thread.Sleep(40);
+            }
+            if (NativeWin32.GetForegroundWindow() == hwnd && !NativeWin32.IsIconic(hwnd)) return true;
+
+            NativeWin32.SetForegroundWindow(hwnd);
+            if (NativeWin32.GetForegroundWindow() != hwnd)
+            {
+                uint dummy;
+                IntPtr fg = NativeWin32.GetForegroundWindow();
+                uint fgThread = fg != IntPtr.Zero ? NativeWin32.GetWindowThreadProcessId(fg, out dummy) : 0;
+                uint targetThread = NativeWin32.GetWindowThreadProcessId(hwnd, out dummy);
+                uint curThread = NativeWin32.GetCurrentThreadId();
+                bool attachedFg = false;
+                bool attachedTarget = false;
+                try
+                {
+                    if (fgThread != 0 && fgThread != curThread)
+                        attachedFg = NativeWin32.AttachThreadInput(curThread, fgThread, true);
+                    if (targetThread != 0 && targetThread != curThread && targetThread != fgThread)
+                        attachedTarget = NativeWin32.AttachThreadInput(curThread, targetThread, true);
+                    if (NativeWin32.IsIconic(hwnd))
+                        NativeWin32.ShowWindow(hwnd, NativeWin32.SW_RESTORE);
+                    NativeWin32.BringWindowToTop(hwnd);
+                    NativeWin32.SetForegroundWindow(hwnd);
+                }
+                finally
+                {
+                    if (attachedTarget) NativeWin32.AttachThreadInput(curThread, targetThread, false);
+                    if (attachedFg) NativeWin32.AttachThreadInput(curThread, fgThread, false);
+                }
+            }
+            for (int i = 0; i < 14; i++)
             {
                 if (NativeWin32.GetForegroundWindow() == hwnd) return true;
                 Thread.Sleep(15);
@@ -3040,6 +3732,11 @@ namespace DiDriveNative
             }
             else
             {
+                if (NativeWin32.IsIconic(hwnd))
+                {
+                    NativeWin32.ShowWindow(hwnd, NativeWin32.SW_RESTORE);
+                    Thread.Sleep(50);
+                }
                 if (!EnsureWindowForeground(hwnd)) throw new Exception("Foreground verification failed; no further input sent.");
             }
 
@@ -3107,6 +3804,174 @@ namespace DiDriveNative
             return "";
         }
 
+        private static string NormalizeInlineText(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            StringBuilder sb = new StringBuilder(s.Length);
+            bool prevSpace = false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char ch = s[i];
+                if (ch == '\r' || ch == '\n' || ch == '\t' || char.IsWhiteSpace(ch))
+                {
+                    if (!prevSpace && sb.Length > 0)
+                    {
+                        sb.Append(' ');
+                        prevSpace = true;
+                    }
+                }
+                else
+                {
+                    sb.Append(ch);
+                    prevSpace = false;
+                }
+            }
+            return sb.ToString().Trim();
+        }
+
+        private static string TruncateText(string s, int maxChars)
+        {
+            if (string.IsNullOrEmpty(s) || maxChars <= 0) return "";
+            return s.Length > maxChars ? s.Substring(0, maxChars) : s;
+        }
+
+        private static string ExtractDeepControlText(AutomationElement el, int maxChars, int maxSubNodes)
+        {
+            if (el == null) return "";
+            if (maxChars <= 0) maxChars = 280;
+            if (maxSubNodes <= 0) maxSubNodes = 20;
+
+            try
+            {
+                string directName = (el.Current.Name ?? "").Trim();
+                if (!string.IsNullOrEmpty(directName)) return directName;
+            }
+            catch { }
+
+            try
+            {
+                object tpObj;
+                if (el.TryGetCurrentPattern(TextPattern.Pattern, out tpObj) && tpObj != null)
+                {
+                    TextPattern tp = (TextPattern)tpObj;
+                    if (tp.DocumentRange != null)
+                    {
+                        string docText = NormalizeInlineText(tp.DocumentRange.GetText(maxChars));
+                        if (!string.IsNullOrEmpty(docText)) return TruncateText(docText, maxChars);
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                object vpObj;
+                if (el.TryGetCurrentPattern(ValuePattern.Pattern, out vpObj) && vpObj != null)
+                {
+                    string valText = NormalizeInlineText(((ValuePattern)vpObj).Current.Value);
+                    if (!string.IsNullOrEmpty(valText)) return TruncateText(valText, maxChars);
+                }
+            }
+            catch { }
+
+            ControlType ct = null;
+            try { ct = el.Current.ControlType; } catch { }
+            bool isContainer = ct == ControlType.DataItem || ct == ControlType.ListItem ||
+                               ct == ControlType.Group || ct == ControlType.Custom;
+            if (!isContainer) return "";
+
+            TreeWalker rawWalker = TreeWalker.RawViewWalker;
+            Stopwatch budget = Stopwatch.StartNew();
+            List<string> parts = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int totalLen = 0;
+            int visited = 0;
+            Stack<KeyValuePair<AutomationElement, int>> st = new Stack<KeyValuePair<AutomationElement, int>>();
+
+            try
+            {
+                List<AutomationElement> rootChildren = new List<AutomationElement>();
+                AutomationElement c = rawWalker.GetFirstChild(el);
+                int cg = 0;
+                while (c != null && cg < maxSubNodes)
+                {
+                    rootChildren.Add(c);
+                    c = rawWalker.GetNextSibling(c);
+                    cg++;
+                }
+                for (int i = rootChildren.Count - 1; i >= 0; i--)
+                {
+                    st.Push(new KeyValuePair<AutomationElement, int>(rootChildren[i], 1));
+                }
+            }
+            catch { }
+
+            while (st.Count > 0 && visited < maxSubNodes && totalLen < maxChars && budget.ElapsedMilliseconds < 15)
+            {
+                KeyValuePair<AutomationElement, int> item = st.Pop();
+                AutomationElement sub = item.Key;
+                int d = item.Value;
+                visited++;
+
+                try
+                {
+                    ControlType sct = sub.Current.ControlType;
+                    if (sct == ControlType.Text || sct == ControlType.Hyperlink || sct == ControlType.Edit)
+                    {
+                        string txt = NormalizeInlineText(sub.Current.Name);
+                        if (string.IsNullOrEmpty(txt))
+                        {
+                            object svp;
+                            if (sub.TryGetCurrentPattern(ValuePattern.Pattern, out svp) && svp != null)
+                            {
+                                txt = NormalizeInlineText(((ValuePattern)svp).Current.Value);
+                            }
+                        }
+                        if (string.IsNullOrEmpty(txt) && sct == ControlType.Text)
+                        {
+                            object stp;
+                            if (sub.TryGetCurrentPattern(TextPattern.Pattern, out stp) && stp != null)
+                            {
+                                TextPattern tpSub = (TextPattern)stp;
+                                if (tpSub.DocumentRange != null)
+                                {
+                                    txt = NormalizeInlineText(tpSub.DocumentRange.GetText(maxChars));
+                                }
+                            }
+                        }
+                        if (!string.IsNullOrEmpty(txt) && seen.Add(txt))
+                        {
+                            int addLen = (parts.Count > 0 ? 3 : 0) + txt.Length;
+                            parts.Add(txt);
+                            totalLen += addLen;
+                            if (totalLen >= maxChars) break;
+                        }
+                    }
+
+                    if (d < 4 && visited < maxSubNodes)
+                    {
+                        List<AutomationElement> kids = new List<AutomationElement>();
+                        AutomationElement k = rawWalker.GetFirstChild(sub);
+                        int kg = 0;
+                        while (k != null && kg < maxSubNodes)
+                        {
+                            kids.Add(k);
+                            k = rawWalker.GetNextSibling(k);
+                            kg++;
+                        }
+                        for (int i = kids.Count - 1; i >= 0; i--)
+                        {
+                            st.Push(new KeyValuePair<AutomationElement, int>(kids[i], d + 1));
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            if (parts.Count == 0) return "";
+            return TruncateText(string.Join(" | ", parts.ToArray()), maxChars);
+        }
+
         private static void ScanWindowUiTree(
             IntPtr hwnd,
             int maxDepth,
@@ -3115,7 +3980,8 @@ namespace DiDriveNative
             Stopwatch sw,
             List<Dictionary<string, object>> elements,
             StringBuilder formatted,
-            Dictionary<string, RefEntry> newCache)
+            Dictionary<string, RefEntry> newCache,
+            ref int deepTextRecovered)
         {
             AutomationElement root = null;
             try
@@ -3151,49 +4017,66 @@ namespace DiDriveNative
                     Rect rect = el.Current.BoundingRectangle;
                     bool validRect = !rect.IsEmpty && !double.IsInfinity(rect.Width) && !double.IsInfinity(rect.Height) && rect.Width >= 2 && rect.Height >= 2;
 
-                    if (validRect && (interactive || (includeTextNodes && ct == ControlType.Text && !string.IsNullOrEmpty(name))))
+                    if (validRect && (interactive || (includeTextNodes && ct == ControlType.Text)))
                     {
-                        refCounter++;
-                        string refId = "u_" + refCounter;
-                        string val = interactive ? TryReadElementValue(el) : "";
-                        int rx = (int)Math.Round(rect.X);
-                        int ry = (int)Math.Round(rect.Y);
-                        int rw = (int)Math.Round(rect.Width);
-                        int rh = (int)Math.Round(rect.Height);
-
-                        RefEntry entry = new RefEntry
+                        bool deepRecovered = false;
+                        if (string.IsNullOrEmpty(name))
                         {
-                            RefId = refId,
-                            Element = el,
-                            X = rx,
-                            Y = ry,
-                            Width = rw,
-                            Height = rh,
-                            Name = name,
-                            ControlType = ctName,
-                            AutomationId = autoId,
-                            Value = val,
-                            Hwnd = hwnd.ToInt64()
-                        };
-                        newCache[refId] = entry;
+                            string recovered = ExtractDeepControlText(el, 280, 20);
+                            if (!string.IsNullOrEmpty(recovered))
+                            {
+                                name = recovered;
+                                deepRecovered = true;
+                                deepTextRecovered++;
+                            }
+                        }
 
-                        elements.Add(new Dictionary<string, object>
+                        if (interactive || !string.IsNullOrEmpty(name))
                         {
-                            { "ref", refId },
-                            { "role", ctName },
-                            { "name", name.Length > 120 ? name.Substring(0, 120) : name },
-                            { "automationId", autoId },
-                            { "value", val },
-                            { "enabled", enabled },
-                            { "interactive", interactive },
-                            { "bounds", new Dictionary<string, object> { { "x", rx }, { "y", ry }, { "width", rw }, { "height", rh } } },
-                            { "center", new Dictionary<string, object> { { "x", rx + rw / 2 }, { "y", ry + rh / 2 } } }
-                        });
+                            refCounter++;
+                            string refId = "u_" + refCounter;
+                            string val = interactive ? TryReadElementValue(el) : "";
+                            int rx = (int)Math.Round(rect.X);
+                            int ry = (int)Math.Round(rect.Y);
+                            int rw = (int)Math.Round(rect.Width);
+                            int rh = (int)Math.Round(rect.Height);
 
-                        string shortName = name.Length > 72 ? name.Substring(0, 72) + "..." : name;
-                        formatted.AppendFormat("[{0}] {1} \"{2}\"", refId, ctName, shortName);
-                        if (!string.IsNullOrEmpty(val)) formatted.AppendFormat(" val=\"{0}\"", val.Length > 40 ? val.Substring(0, 40) : val);
-                        formatted.AppendFormat(" @({0},{1},{2}x{3})\n", rx, ry, rw, rh);
+                            RefEntry entry = new RefEntry
+                            {
+                                RefId = refId,
+                                Element = el,
+                                X = rx,
+                                Y = ry,
+                                Width = rw,
+                                Height = rh,
+                                Name = name,
+                                ControlType = ctName,
+                                AutomationId = autoId,
+                                Value = val,
+                                Hwnd = hwnd.ToInt64()
+                            };
+                            newCache[refId] = entry;
+
+                            int nameCap = deepRecovered ? 280 : 120;
+                            int fmtCap = deepRecovered ? 160 : 72;
+                            elements.Add(new Dictionary<string, object>
+                            {
+                                { "ref", refId },
+                                { "role", ctName },
+                                { "name", name.Length > nameCap ? name.Substring(0, nameCap) : name },
+                                { "automationId", autoId },
+                                { "value", val },
+                                { "enabled", enabled },
+                                { "interactive", interactive },
+                                { "bounds", new Dictionary<string, object> { { "x", rx }, { "y", ry }, { "width", rw }, { "height", rh } } },
+                                { "center", new Dictionary<string, object> { { "x", rx + rw / 2 }, { "y", ry + rh / 2 } } }
+                            });
+
+                            string shortName = name.Length > fmtCap ? name.Substring(0, fmtCap) + "..." : name;
+                            formatted.AppendFormat("[{0}] {1} \"{2}\"", refId, ctName, shortName);
+                            if (!string.IsNullOrEmpty(val)) formatted.AppendFormat(" val=\"{0}\"", val.Length > 40 ? val.Substring(0, 40) : val);
+                            formatted.AppendFormat(" @({0},{1},{2}x{3})\n", rx, ry, rw, rh);
+                        }
                     }
 
                     if (depth < maxDepth)
@@ -3231,7 +4114,8 @@ namespace DiDriveNative
             List<Dictionary<string, object>> elements = new List<Dictionary<string, object>>();
             StringBuilder formatted = new StringBuilder();
             Dictionary<string, RefEntry> newCache = new Dictionary<string, RefEntry>();
-            ScanWindowUiTree(hwnd, maxDepth, maxElements, includeTextNodes, sw, elements, formatted, newCache);
+            int deepTextRecovered = 0;
+            ScanWindowUiTree(hwnd, maxDepth, maxElements, includeTextNodes, sw, elements, formatted, newCache, ref deepTextRecovered);
 
             // Auto-resolve embedded WebView2 / UWP content window (e.g. WhatsApp Desktop) when host frame only exposes chrome buttons
             IntPtr resolvedContentHwnd = IntPtr.Zero;
@@ -3243,14 +4127,16 @@ namespace DiDriveNative
                     List<Dictionary<string, object>> webElements = new List<Dictionary<string, object>>();
                     StringBuilder webFormatted = new StringBuilder();
                     Dictionary<string, RefEntry> webCache = new Dictionary<string, RefEntry>();
+                    int webDeepTextRecovered = 0;
                     try
                     {
-                        ScanWindowUiTree(contentHwnd, Math.Max(maxDepth, 12), maxElements, includeTextNodes, sw, webElements, webFormatted, webCache);
+                        ScanWindowUiTree(contentHwnd, Math.Max(maxDepth, 12), maxElements, includeTextNodes, sw, webElements, webFormatted, webCache, ref webDeepTextRecovered);
                         if (webElements.Count > elements.Count)
                         {
                             elements = webElements;
                             formatted = webFormatted;
                             newCache = webCache;
+                            deepTextRecovered = webDeepTextRecovered;
                             resolvedContentHwnd = contentHwnd;
                         }
                     }
@@ -3269,6 +4155,7 @@ namespace DiDriveNative
             {
                 { "window", GetWindowInfo(hwnd) },
                 { "elementCount", elements.Count },
+                { "deepTextRecovered", deepTextRecovered },
                 { "elapsedMs", sw.ElapsedMilliseconds },
                 { "formattedTree", formatted.ToString() },
                 { "elements", elements }
@@ -3511,6 +4398,239 @@ namespace DiDriveNative
                 { "mode", mode },
                 { "ref", entry.RefId },
                 { "length", value.Length }
+            };
+        }
+
+        private static IntPtr FindFileDialogWindow(string dialogTitleContains)
+        {
+            string titleFilter = (dialogTitleContains ?? "").Trim().ToLowerInvariant();
+            IntPtr fg = NativeWin32.GetForegroundWindow();
+            IntPtr foundFg = IntPtr.Zero;
+            IntPtr foundAny = IntPtr.Zero;
+
+            NativeWin32.EnumWindows(delegate(IntPtr hwnd, IntPtr lParam)
+            {
+                if (!NativeWin32.IsWindowVisible(hwnd)) return true;
+                if (IsWindowCloaked(hwnd)) return true;
+                string cls = GetWindowClassName(hwnd);
+                if (cls != "#32770") return true;
+
+                if (!string.IsNullOrEmpty(titleFilter))
+                {
+                    int len = NativeWin32.GetWindowTextLength(hwnd);
+                    StringBuilder sb = new StringBuilder(Math.Max(1, len + 2));
+                    if (len > 0) NativeWin32.GetWindowText(hwnd, sb, sb.Capacity);
+                    if (!sb.ToString().ToLowerInvariant().Contains(titleFilter)) return true;
+                }
+
+                if (hwnd == fg)
+                {
+                    foundFg = hwnd;
+                    return false;
+                }
+                if (foundAny == IntPtr.Zero) foundAny = hwnd;
+                return true;
+            }, IntPtr.Zero);
+
+            return foundFg != IntPtr.Zero ? foundFg : foundAny;
+        }
+
+        private static AutomationElement FindDialogFileNameEdit(AutomationElement dlgRoot)
+        {
+            if (dlgRoot == null) return null;
+
+            try
+            {
+                AutomationElement editById = dlgRoot.FindFirst(
+                    TreeScope.Descendants,
+                    new AndCondition(
+                        new PropertyCondition(AutomationElement.AutomationIdProperty, "1148"),
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit)));
+                if (editById != null) return editById;
+            }
+            catch { }
+
+            try
+            {
+                AutomationElement anyById = dlgRoot.FindFirst(
+                    TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, "1148"));
+                if (anyById != null)
+                {
+                    try
+                    {
+                        if (anyById.Current.ControlType == ControlType.Edit) return anyById;
+                        AutomationElement childEdit = anyById.FindFirst(
+                            TreeScope.Descendants,
+                            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
+                        if (childEdit != null) return childEdit;
+                    }
+                    catch { }
+                    return anyById;
+                }
+            }
+            catch { }
+
+            try
+            {
+                AutomationElementCollection edits = dlgRoot.FindAll(
+                    TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
+                AutomationElement fallbackEdit = null;
+                foreach (AutomationElement ed in edits)
+                {
+                    try
+                    {
+                        string nm = (ed.Current.Name ?? "").Trim().ToLowerInvariant();
+                        if (nm.Contains("file name")) return ed;
+                        if (fallbackEdit == null && nm.Contains("file")) fallbackEdit = ed;
+                    }
+                    catch { }
+                }
+                if (fallbackEdit != null) return fallbackEdit;
+            }
+            catch { }
+
+            return null;
+        }
+
+        private static AutomationElement FindDialogConfirmButton(AutomationElement dlgRoot)
+        {
+            if (dlgRoot == null) return null;
+
+            try
+            {
+                AutomationElement btnById = dlgRoot.FindFirst(
+                    TreeScope.Descendants,
+                    new AndCondition(
+                        new PropertyCondition(AutomationElement.AutomationIdProperty, "1"),
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button)));
+                if (btnById != null) return btnById;
+            }
+            catch { }
+
+            try
+            {
+                AutomationElementCollection buttons = dlgRoot.FindAll(
+                    TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+                foreach (AutomationElement btn in buttons)
+                {
+                    try
+                    {
+                        string nm = (btn.Current.Name ?? "").Replace("&", "").Trim().ToLowerInvariant();
+                        if (nm == "open" || nm == "save") return btn;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+
+            return null;
+        }
+
+        private static Dictionary<string, object> HandleSelectFileDialog(Dictionary<string, object> p)
+        {
+            EnsureNotPaused();
+            string filePath = GetStr(p, "filePath", GetStr(p, "path", ""));
+            if (string.IsNullOrWhiteSpace(filePath)) throw new Exception("Parameter 'filePath' is required.");
+            string dialogTitleContains = GetStr(p, "dialogTitleContains", GetStr(p, "titleContains", ""));
+            bool confirm = GetBool(p, "confirm", true);
+
+            IntPtr dlgHwnd = FindFileDialogWindow(dialogTitleContains);
+            if (dlgHwnd == IntPtr.Zero)
+            {
+                string extra = string.IsNullOrEmpty(dialogTitleContains) ? "" : (" matching '" + dialogTitleContains + "'");
+                throw new Exception("No visible Win32 #32770 file dialog found" + extra + ".");
+            }
+
+            AutomationElement dlgRoot = null;
+            try
+            {
+                dlgRoot = AutomationElement.FromHandle(dlgHwnd);
+            }
+            catch (Exception ex)
+            {
+                throw new Exception("UI Automation could not attach to file dialog hwnd=" + dlgHwnd.ToInt64() + " (" + ex.Message + ").");
+            }
+            if (dlgRoot == null) throw new Exception("UI Automation returned null for file dialog hwnd=" + dlgHwnd.ToInt64() + ".");
+
+            AutomationElement fileEdit = FindDialogFileNameEdit(dlgRoot);
+            if (fileEdit == null) throw new Exception("Could not locate 'File name:' edit box (AutomationId 1148) in file dialog.");
+
+            string setMode = "ValuePattern";
+            bool setOk = false;
+            try
+            {
+                object patObj;
+                if (fileEdit.TryGetCurrentPattern(ValuePattern.Pattern, out patObj) && patObj != null)
+                {
+                    ValuePattern vp = (ValuePattern)patObj;
+                    if (!vp.Current.IsReadOnly)
+                    {
+                        vp.SetValue(filePath);
+                        setOk = true;
+                    }
+                }
+            }
+            catch { }
+
+            if (!setOk)
+            {
+                setMode = "FocusAndSendInputFallback";
+                EnsureWindowForeground(dlgHwnd);
+                try { fileEdit.SetFocus(); } catch { }
+                Thread.Sleep(30);
+                SendKeyChord("Ctrl+A");
+                Thread.Sleep(25);
+                SendUnicodeText(filePath);
+            }
+
+            bool dialogClosed = !NativeWin32.IsWindow(dlgHwnd) || !NativeWin32.IsWindowVisible(dlgHwnd);
+            if (confirm)
+            {
+                Thread.Sleep(40);
+                AutomationElement confirmBtn = FindDialogConfirmButton(dlgRoot);
+                bool invoked = false;
+                if (confirmBtn != null)
+                {
+                    try
+                    {
+                        object invObj;
+                        if (confirmBtn.TryGetCurrentPattern(InvokePattern.Pattern, out invObj) && invObj != null)
+                        {
+                            ((InvokePattern)invObj).Invoke();
+                            invoked = true;
+                        }
+                    }
+                    catch { }
+                }
+                if (!invoked)
+                {
+                    EnsureWindowForeground(dlgHwnd);
+                    SendKeyChord("Enter");
+                }
+
+                Stopwatch pollSw = Stopwatch.StartNew();
+                while (pollSw.ElapsedMilliseconds < 1500)
+                {
+                    if (!NativeWin32.IsWindow(dlgHwnd) || !NativeWin32.IsWindowVisible(dlgHwnd))
+                    {
+                        dialogClosed = true;
+                        break;
+                    }
+                    Thread.Sleep(50);
+                }
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "ok", true },
+                { "dialogHwnd", dlgHwnd.ToInt64() },
+                { "dialogClosed", dialogClosed },
+                { "filePath", filePath },
+                { "setMode", setMode },
+                { "confirmed", confirm }
             };
         }
 
@@ -4057,18 +5177,24 @@ namespace DiDriveNative
             }
         }
 
-        private static Dictionary<string, object> HandleScreenshot(Dictionary<string, object> p)
+        private static Bitmap CaptureRegionToBitmap(
+            Dictionary<string, object> p,
+            out int originX,
+            out int originY,
+            out int capW,
+            out int capH,
+            out string targetKey,
+            out string captureEngine,
+            out long captureMs)
         {
-            EnsureNotKillSwitched();
-            Stopwatch sw = Stopwatch.StartNew();
-            int originX = NativeWin32.GetSystemMetrics(NativeWin32.SM_XVIRTUALSCREEN);
-            int originY = NativeWin32.GetSystemMetrics(NativeWin32.SM_YVIRTUALSCREEN);
-            int capW = NativeWin32.GetSystemMetrics(NativeWin32.SM_CXVIRTUALSCREEN);
-            int capH = NativeWin32.GetSystemMetrics(NativeWin32.SM_CYVIRTUALSCREEN);
-            string targetKey = "screen";
+            originX = NativeWin32.GetSystemMetrics(NativeWin32.SM_XVIRTUALSCREEN);
+            originY = NativeWin32.GetSystemMetrics(NativeWin32.SM_YVIRTUALSCREEN);
+            capW = NativeWin32.GetSystemMetrics(NativeWin32.SM_CXVIRTUALSCREEN);
+            capH = NativeWin32.GetSystemMetrics(NativeWin32.SM_CYVIRTUALSCREEN);
+            targetKey = "screen";
 
             IntPtr targetHwnd = IntPtr.Zero;
-            if (p.ContainsKey("hwnd") || p.ContainsKey("titleContains") || GetBool(p, "activeWindowOnly", false))
+            if (p.ContainsKey("hwnd") || p.ContainsKey("titleContains") || p.ContainsKey("processName") || GetBool(p, "activeWindowOnly", false))
             {
                 targetHwnd = ResolveTargetHwnd(p);
                 if (targetHwnd != IntPtr.Zero)
@@ -4096,6 +5222,7 @@ namespace DiDriveNative
             }
 
             Bitmap rawBmp = new Bitmap(Math.Max(1, capW), Math.Max(1, capH), PixelFormat.Format24bppRgb);
+            Stopwatch capSw = Stopwatch.StartNew();
             try
             {
                 bool capturedByPrint = false;
@@ -4118,6 +5245,32 @@ namespace DiDriveNative
                         g.CopyFromScreen(originX, originY, 0, 0, new System.Drawing.Size(capW, capH), CopyPixelOperation.SourceCopy);
                     }
                 }
+                capSw.Stop();
+                captureEngine = capturedByPrint ? "gdi_printwindow" : "gdi_bitblt";
+                captureMs = capSw.ElapsedMilliseconds;
+                return rawBmp;
+            }
+            catch
+            {
+                rawBmp.Dispose();
+                throw;
+            }
+        }
+
+        private static Dictionary<string, object> HandleScreenshot(Dictionary<string, object> p)
+        {
+            EnsureNotKillSwitched();
+            Stopwatch sw = Stopwatch.StartNew();
+            int originX;
+            int originY;
+            int capW;
+            int capH;
+            string targetKey;
+            string captureEngine;
+            long captureMs;
+            Bitmap rawBmp = CaptureRegionToBitmap(p, out originX, out originY, out capW, out capH, out targetKey, out captureEngine, out captureMs);
+            try
+            {
 
                 // 8x8 FNV-1a tile delta diff
                 ulong[] curHashes = Compute8x8TileHashes(rawBmp);
@@ -4267,6 +5420,8 @@ namespace DiDriveNative
                     { "originY", originY },
                     { "scaleX", (double)capW / Math.Max(1, outW) },
                     { "scaleY", (double)capH / Math.Max(1, outH) },
+                    { "captureEngine", captureEngine },
+                    { "captureMs", captureMs },
                     { "elapsedMs", sw.ElapsedMilliseconds },
                     { "byteLength", imgBytes.Length },
                     { "copiedToClipboard", copiedToClipboard },
@@ -4451,6 +5606,668 @@ namespace DiDriveNative
             return new Dictionary<string, object> { { "action", action }, { "text", resultText }, { "length", resultText.Length } };
         }
 
+        private static string ResolveStateDir()
+        {
+            string dir = Path.GetDirectoryName(ResolveSafetyStatePath());
+            if (string.IsNullOrWhiteSpace(dir))
+            {
+                dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".di-drive");
+            }
+            return dir;
+        }
+
+        private static void WriteMono16kWav(string path, short[] samples)
+        {
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            int sampleCount = samples != null ? samples.Length : 0;
+            uint dataBytes = (uint)(sampleCount * 2);
+            const uint sampleRate = 16000;
+            const ushort channels = 1;
+            const ushort bitsPerSample = 16;
+            const ushort blockAlign = (ushort)(channels * (bitsPerSample / 8));
+            const uint byteRate = sampleRate * blockAlign;
+
+            using (FileStream fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (BinaryWriter bw = new BinaryWriter(fs))
+            {
+                bw.Write(Encoding.ASCII.GetBytes("RIFF"));
+                bw.Write((uint)(36u + dataBytes));
+                bw.Write(Encoding.ASCII.GetBytes("WAVE"));
+                bw.Write(Encoding.ASCII.GetBytes("fmt "));
+                bw.Write((uint)16u);
+                bw.Write((ushort)1);
+                bw.Write(channels);
+                bw.Write(sampleRate);
+                bw.Write(byteRate);
+                bw.Write(blockAlign);
+                bw.Write(bitsPerSample);
+                bw.Write(Encoding.ASCII.GetBytes("data"));
+                bw.Write(dataBytes);
+                for (int i = 0; i < sampleCount; i++)
+                {
+                    bw.Write(samples[i]);
+                }
+            }
+        }
+
+        private static Dictionary<string, object> HandleCaptureSystemAudio(Dictionary<string, object> p)
+        {
+            EnsureNotPaused();
+            double durationSec = GetDouble(p, "durationSec", 10.0);
+            if (durationSec < 1.0) durationSec = 1.0;
+            if (durationSec > 60.0) durationSec = 60.0;
+            long targetMs = (long)Math.Round(durationSec * 1000.0);
+
+            string outputPath = GetStr(p, "outputPath", "");
+            if (string.IsNullOrWhiteSpace(outputPath))
+            {
+                string stamp = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss_fff");
+                outputPath = Path.Combine(ResolveStateDir(), "voice", "loopback_" + stamp + ".wav");
+            }
+
+            object enumObj = null;
+            WasapiInterop.IMMDeviceEnumerator enumerator = null;
+            WasapiInterop.IMMDevice device = null;
+            object audioClientObj = null;
+            WasapiInterop.IAudioClient audioClient = null;
+            object captureClientObj = null;
+            WasapiInterop.IAudioCaptureClient captureClient = null;
+            IntPtr pFormat = IntPtr.Zero;
+            bool started = false;
+            bool abortedByKillSwitch = false;
+
+            int srcSampleRate = 48000;
+            int srcChannels = 2;
+            int srcBitsPerSample = 32;
+            int srcBlockAlign = 8;
+            bool isFloat = true;
+            bool isPcm = false;
+            List<float> monoSrc = new List<float>();
+
+            try
+            {
+                Type enumType = Type.GetTypeFromCLSID(WasapiInterop.CLSID_MMDeviceEnumerator, true);
+                enumObj = Activator.CreateInstance(enumType);
+                enumerator = (WasapiInterop.IMMDeviceEnumerator)enumObj;
+
+                int hr = enumerator.GetDefaultAudioEndpoint(WasapiInterop.eRender, WasapiInterop.eConsole, out device);
+                if (hr < 0 || device == null)
+                {
+                    throw new Exception(string.Format("WASAPI GetDefaultAudioEndpoint failed (HRESULT 0x{0:X8}).", hr));
+                }
+
+                Guid iidAudioClient = WasapiInterop.IID_IAudioClient;
+                hr = device.Activate(ref iidAudioClient, WasapiInterop.CLSCTX_ALL, IntPtr.Zero, out audioClientObj);
+                if (hr < 0 || audioClientObj == null)
+                {
+                    throw new Exception(string.Format("WASAPI IMMDevice.Activate(IAudioClient) failed (HRESULT 0x{0:X8}).", hr));
+                }
+                audioClient = (WasapiInterop.IAudioClient)audioClientObj;
+
+                hr = audioClient.GetMixFormat(out pFormat);
+                if (hr < 0 || pFormat == IntPtr.Zero)
+                {
+                    throw new Exception(string.Format("WASAPI GetMixFormat failed (HRESULT 0x{0:X8}).", hr));
+                }
+
+                byte[] fmtBytes = new byte[40];
+                Marshal.Copy(pFormat, fmtBytes, 0, 18);
+                ushort wFormatTag = BitConverter.ToUInt16(fmtBytes, 0);
+                srcChannels = BitConverter.ToUInt16(fmtBytes, 2);
+                srcSampleRate = (int)BitConverter.ToUInt32(fmtBytes, 4);
+                srcBlockAlign = BitConverter.ToUInt16(fmtBytes, 12);
+                srcBitsPerSample = BitConverter.ToUInt16(fmtBytes, 14);
+                ushort cbSize = BitConverter.ToUInt16(fmtBytes, 16);
+
+                if (wFormatTag == WasapiInterop.WAVE_FORMAT_IEEE_FLOAT)
+                {
+                    isFloat = true;
+                    isPcm = false;
+                }
+                else if (wFormatTag == WasapiInterop.WAVE_FORMAT_PCM)
+                {
+                    isFloat = false;
+                    isPcm = true;
+                }
+                else if (wFormatTag == WasapiInterop.WAVE_FORMAT_EXTENSIBLE && cbSize >= 22)
+                {
+                    Marshal.Copy(pFormat, fmtBytes, 0, 40);
+                    byte[] subGuidBytes = new byte[16];
+                    Array.Copy(fmtBytes, 24, subGuidBytes, 0, 16);
+                    Guid subFormat = new Guid(subGuidBytes);
+                    if (subFormat == WasapiInterop.KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)
+                    {
+                        isFloat = true;
+                        isPcm = false;
+                    }
+                    else if (subFormat == WasapiInterop.KSDATAFORMAT_SUBTYPE_PCM)
+                    {
+                        isFloat = false;
+                        isPcm = true;
+                    }
+                    else
+                    {
+                        throw new Exception("Unsupported WASAPI extensible mix subformat: " + subFormat.ToString());
+                    }
+                }
+                else
+                {
+                    throw new Exception(string.Format("Unsupported WASAPI mix format tag: 0x{0:X4}", wFormatTag));
+                }
+
+                if (srcChannels <= 0 || srcSampleRate <= 0 || srcBlockAlign <= 0)
+                {
+                    throw new Exception("Invalid WASAPI mix format parameters.");
+                }
+                if (isFloat && srcBitsPerSample != 32)
+                {
+                    throw new Exception("Unsupported IEEE float bit depth: " + srcBitsPerSample);
+                }
+                if (isPcm && srcBitsPerSample != 16 && srcBitsPerSample != 24 && srcBitsPerSample != 32)
+                {
+                    throw new Exception("Unsupported PCM bit depth: " + srcBitsPerSample);
+                }
+
+                long hnsBufferDuration = 10000000L; // 1.0 second buffer
+                hr = audioClient.Initialize(
+                    WasapiInterop.AUDCLNT_SHAREMODE_SHARED,
+                    WasapiInterop.AUDCLNT_STREAMFLAGS_LOOPBACK,
+                    hnsBufferDuration,
+                    0,
+                    pFormat,
+                    IntPtr.Zero);
+                if (hr < 0)
+                {
+                    throw new Exception(string.Format("WASAPI IAudioClient.Initialize(loopback) failed (HRESULT 0x{0:X8}).", hr));
+                }
+
+                Guid iidCapture = WasapiInterop.IID_IAudioCaptureClient;
+                hr = audioClient.GetService(ref iidCapture, out captureClientObj);
+                if (hr < 0 || captureClientObj == null)
+                {
+                    throw new Exception(string.Format("WASAPI GetService(IAudioCaptureClient) failed (HRESULT 0x{0:X8}).", hr));
+                }
+                captureClient = (WasapiInterop.IAudioCaptureClient)captureClientObj;
+
+                hr = audioClient.Start();
+                if (hr < 0)
+                {
+                    throw new Exception(string.Format("WASAPI IAudioClient.Start failed (HRESULT 0x{0:X8}).", hr));
+                }
+                started = true;
+
+                byte[] packetBuf = new byte[srcBlockAlign * 4096];
+                Stopwatch sw = Stopwatch.StartNew();
+                long lastPacketMs = 0;
+                long lastSafetySyncMs = 0;
+
+                while (sw.ElapsedMilliseconds < targetMs)
+                {
+                    long nowMs = sw.ElapsedMilliseconds;
+                    if (nowMs - lastSafetySyncMs >= 50)
+                    {
+                        SyncSharedSafetyState();
+                        lastSafetySyncMs = nowMs;
+                    }
+                    if (_killSwitchLatched || _paused)
+                    {
+                        abortedByKillSwitch = true;
+                        break;
+                    }
+
+                    uint packetLength = 0;
+                    hr = captureClient.GetNextPacketSize(out packetLength);
+                    if (hr < 0)
+                    {
+                        break;
+                    }
+
+                    bool gotFrames = false;
+                    while (packetLength > 0)
+                    {
+                        if (_killSwitchLatched || _paused)
+                        {
+                            abortedByKillSwitch = true;
+                            break;
+                        }
+                        IntPtr dataPtr;
+                        uint numFramesRead;
+                        uint flags;
+                        ulong devPos;
+                        ulong qpcPos;
+                        hr = captureClient.GetBuffer(out dataPtr, out numFramesRead, out flags, out devPos, out qpcPos);
+                        if (hr == WasapiInterop.AUDCLNT_S_BUFFER_EMPTY || hr < 0)
+                        {
+                            break;
+                        }
+                        try
+                        {
+                            if (numFramesRead > 0)
+                            {
+                                gotFrames = true;
+                                if ((flags & WasapiInterop.AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == IntPtr.Zero)
+                                {
+                                    for (uint f = 0; f < numFramesRead; f++) monoSrc.Add(0f);
+                                }
+                                else
+                                {
+                                    int bytesToCopy = (int)(numFramesRead * (uint)srcBlockAlign);
+                                    if (packetBuf.Length < bytesToCopy) packetBuf = new byte[bytesToCopy];
+                                    Marshal.Copy(dataPtr, packetBuf, 0, bytesToCopy);
+
+                                    for (uint f = 0; f < numFramesRead; f++)
+                                    {
+                                        int frameOff = (int)f * srcBlockAlign;
+                                        float sum = 0f;
+                                        for (int ch = 0; ch < srcChannels; ch++)
+                                        {
+                                            float s = 0f;
+                                            if (isFloat)
+                                            {
+                                                s = BitConverter.ToSingle(packetBuf, frameOff + ch * 4);
+                                                if (float.IsNaN(s) || float.IsInfinity(s)) s = 0f;
+                                            }
+                                            else if (srcBitsPerSample == 16)
+                                            {
+                                                s = BitConverter.ToInt16(packetBuf, frameOff + ch * 2) / 32768.0f;
+                                            }
+                                            else if (srcBitsPerSample == 32)
+                                            {
+                                                s = BitConverter.ToInt32(packetBuf, frameOff + ch * 4) / 2147483648.0f;
+                                            }
+                                            else if (srcBitsPerSample == 24)
+                                            {
+                                                int b0 = packetBuf[frameOff + ch * 3];
+                                                int b1 = packetBuf[frameOff + ch * 3 + 1];
+                                                int b2 = (sbyte)packetBuf[frameOff + ch * 3 + 2];
+                                                int v24 = (b2 << 16) | (b1 << 8) | b0;
+                                                s = v24 / 8388608.0f;
+                                            }
+                                            sum += s;
+                                        }
+                                        float mono = sum / srcChannels;
+                                        if (mono > 1.0f) mono = 1.0f;
+                                        else if (mono < -1.0f) mono = -1.0f;
+                                        monoSrc.Add(mono);
+                                    }
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            captureClient.ReleaseBuffer(numFramesRead);
+                        }
+
+                        if (sw.ElapsedMilliseconds >= targetMs) break;
+                        hr = captureClient.GetNextPacketSize(out packetLength);
+                        if (hr < 0) break;
+                    }
+
+                    if (abortedByKillSwitch) break;
+
+                    if (gotFrames)
+                    {
+                        lastPacketMs = sw.ElapsedMilliseconds;
+                    }
+                    else
+                    {
+                        long idleMs = sw.ElapsedMilliseconds - lastPacketMs;
+                        if (idleMs >= 120)
+                        {
+                            int silenceChunkFrames = Math.Max(1, srcSampleRate / 10);
+                            for (int s = 0; s < silenceChunkFrames; s++) monoSrc.Add(0f);
+                            lastPacketMs += 100;
+                        }
+                        Thread.Sleep(10);
+                    }
+                }
+                sw.Stop();
+            }
+            finally
+            {
+                if (started && audioClient != null)
+                {
+                    try { audioClient.Stop(); } catch { }
+                }
+                if (pFormat != IntPtr.Zero)
+                {
+                    Marshal.FreeCoTaskMem(pFormat);
+                }
+                if (captureClient != null)
+                {
+                    try { Marshal.ReleaseComObject(captureClient); } catch { }
+                }
+                if (audioClient != null)
+                {
+                    try { Marshal.ReleaseComObject(audioClient); } catch { }
+                }
+                if (device != null)
+                {
+                    try { Marshal.ReleaseComObject(device); } catch { }
+                }
+                if (enumerator != null)
+                {
+                    try { Marshal.ReleaseComObject(enumerator); } catch { }
+                }
+            }
+
+            const int targetRate = 16000;
+            int outCount = 0;
+            if (monoSrc.Count > 0 && srcSampleRate > 0)
+            {
+                outCount = (int)Math.Round((double)monoSrc.Count * targetRate / srcSampleRate);
+                int maxSamples = (int)Math.Round(durationSec * targetRate);
+                if (!abortedByKillSwitch && outCount > maxSamples) outCount = maxSamples;
+            }
+            short[] pcmOut = new short[outCount];
+            double sumSq = 0.0;
+            double peak = 0.0;
+            for (int i = 0; i < outCount; i++)
+            {
+                double pos = (double)i * srcSampleRate / targetRate;
+                int idx0 = (int)Math.Floor(pos);
+                if (idx0 >= monoSrc.Count) idx0 = monoSrc.Count - 1;
+                int idx1 = idx0 + 1;
+                float frac = (float)(pos - idx0);
+                float s0 = monoSrc[idx0];
+                float s1 = idx1 < monoSrc.Count ? monoSrc[idx1] : s0;
+                float val = s0 + (s1 - s0) * frac;
+                if (val > 1.0f) val = 1.0f;
+                else if (val < -1.0f) val = -1.0f;
+                double absV = Math.Abs(val);
+                if (absV > peak) peak = absV;
+                sumSq += val * val;
+                pcmOut[i] = (short)Math.Round(val * 32767.0f);
+            }
+
+            double rms = outCount > 0 ? Math.Sqrt(sumSq / outCount) : 0.0;
+            double rmsRounded = Math.Round(rms, 6);
+            double peakRounded = Math.Round(peak, 6);
+            bool silent = peak < 0.005;
+
+            WriteMono16kWav(outputPath, pcmOut);
+            long fileBytes = new FileInfo(outputPath).Length;
+            long durationMs = (long)Math.Round(outCount * 1000.0 / targetRate);
+
+            return new Dictionary<string, object>
+            {
+                { "ok", true },
+                { "path", outputPath },
+                { "durationMs", durationMs },
+                { "sampleRate", targetRate },
+                { "channels", 1 },
+                { "bytes", fileBytes },
+                { "rmsLevel", rmsRounded },
+                { "peakLevel", peakRounded },
+                { "silent", silent },
+                { "abortedByKillSwitch", abortedByKillSwitch },
+                { "engine", "wasapi_loopback" }
+            };
+        }
+
+        private static Dictionary<string, object> HandleRequestConfirm(Dictionary<string, object> p)
+        {
+            bool dryRun = GetBool(p, "dryRun", false);
+            if (dryRun)
+            {
+                return new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "approved", false },
+                    { "dryRun", true },
+                    { "physicalInputGuardActive", true },
+                    { "injectedFlags", new Dictionary<string, object>
+                    {
+                        { "mouse", 1 },
+                        { "mouseLowerIl", 2 },
+                        { "keyboard", 16 }
+                    }}
+                };
+            }
+
+            SyncSharedSafetyState();
+            if (_killSwitchLatched)
+            {
+                return new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "approved", false },
+                    { "physicalInputVerified", false },
+                    { "syntheticRejectedCount", 0 },
+                    { "reason", "kill_switch_latched" },
+                    { "elapsedMs", 0L }
+                };
+            }
+
+            string title = GetStr(p, "title", "Confirm Action");
+            string detail = GetStr(p, "detail", "Please verify this action with a physical mouse click or Enter key.");
+            string riskTier = GetStr(p, "riskTier", "tier_c");
+            int timeoutMs = Math.Max(3000, Math.Min(60000, GetInt(p, "timeoutMs", 20000)));
+
+            if (_hotkeyWindow == null || _hotkeyWindow.IsDisposed)
+            {
+                throw new Exception("UI thread is unavailable for physical confirmation modal.");
+            }
+
+            bool approved = false;
+            bool physicalInputVerified = false;
+            int syntheticRejectedCount = 0;
+            string reason = "cancelled";
+            long elapsedMs = 0;
+            Exception uiEx = null;
+
+            _hotkeyWindow.Invoke(new Action(delegate
+            {
+                ConfirmHudForm form = null;
+                try
+                {
+                    form = new ConfirmHudForm(title, detail, riskTier, timeoutMs, delegate
+                    {
+                        SyncSharedSafetyState();
+                        return _killSwitchLatched || _paused;
+                    });
+                    form.ShowDialog();
+                    approved = form.Approved;
+                    physicalInputVerified = form.PhysicalInputVerified;
+                    syntheticRejectedCount = form.SyntheticRejectedCount;
+                    reason = form.ResultReason;
+                    elapsedMs = form.ElapsedMs;
+                }
+                catch (Exception ex)
+                {
+                    uiEx = ex;
+                }
+                finally
+                {
+                    if (form != null)
+                    {
+                        form.UninstallHooks();
+                        form.Dispose();
+                    }
+                }
+            }));
+
+            if (uiEx != null) throw uiEx;
+            return new Dictionary<string, object>
+            {
+                { "ok", true },
+                { "approved", approved },
+                { "physicalInputVerified", physicalInputVerified },
+                { "syntheticRejectedCount", syntheticRejectedCount },
+                { "reason", reason },
+                { "elapsedMs", elapsedMs }
+            };
+        }
+
+        private static Dictionary<string, object> HandleOcrRegion(Dictionary<string, object> p)
+        {
+            EnsureNotKillSwitched();
+            Stopwatch sw = Stopwatch.StartNew();
+            string requestedLanguage = GetStr(p, "language", "").Trim();
+            int timeoutMs = Math.Max(3000, Math.Min(30000, GetInt(p, "timeoutMs", 15000)));
+
+            int originX;
+            int originY;
+            int capW;
+            int capH;
+            string targetKey;
+            string captureEngine;
+            long captureMs;
+            string tempPng = Path.Combine(Path.GetTempPath(), "di_drive_ocr_" + Guid.NewGuid().ToString("N") + ".png");
+
+            try
+            {
+                Bitmap rawBmp = CaptureRegionToBitmap(p, out originX, out originY, out capW, out capH, out targetKey, out captureEngine, out captureMs);
+                try
+                {
+                    rawBmp.Save(tempPng, ImageFormat.Png);
+                }
+                finally
+                {
+                    rawBmp.Dispose();
+                }
+
+                string psScript =
+                    "$ErrorActionPreference = 'Stop'\n" +
+                    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n" +
+                    "Add-Type -AssemblyName System.Runtime.WindowsRuntime\n" +
+                    "$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]\n" +
+                    "function Await($WinRtTask, $ResultType) {\n" +
+                    "  $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)\n" +
+                    "  $netTask = $asTask.Invoke($null, @($WinRtTask))\n" +
+                    "  $netTask.Wait(-1) | Out-Null\n" +
+                    "  $netTask.Result\n" +
+                    "}\n" +
+                    "[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime] | Out-Null\n" +
+                    "[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime] | Out-Null\n" +
+                    "[Windows.Graphics.Imaging.SoftwareBitmap,Windows.Graphics.Imaging,ContentType=WindowsRuntime] | Out-Null\n" +
+                    "[Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime] | Out-Null\n" +
+                    "[Windows.Media.Ocr.OcrResult,Windows.Media.Ocr,ContentType=WindowsRuntime] | Out-Null\n" +
+                    "[Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime] | Out-Null\n" +
+                    "[Windows.Storage.Streams.IRandomAccessStream,Windows.Storage.Streams,ContentType=WindowsRuntime] | Out-Null\n" +
+                    "$imgPath = $env:DI_OCR_PATH\n" +
+                    "$reqLang = $env:DI_OCR_LANG\n" +
+                    "$engine = $null\n" +
+                    "if (-not [string]::IsNullOrWhiteSpace($reqLang)) {\n" +
+                    "  try {\n" +
+                    "    $langObj = [Windows.Globalization.Language]::new($reqLang)\n" +
+                    "    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langObj)\n" +
+                    "  } catch { $engine = $null }\n" +
+                    "}\n" +
+                    "if ($engine -eq $null) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }\n" +
+                    "if ($engine -eq $null) {\n" +
+                    "  $avail = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages\n" +
+                    "  if ($avail -ne $null -and $avail.Count -gt 0) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($avail[0]) }\n" +
+                    "}\n" +
+                    "if ($engine -eq $null) { throw 'No Windows.Media.Ocr language pack is installed.' }\n" +
+                    "$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($imgPath)) ([Windows.Storage.StorageFile])\n" +
+                    "$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])\n" +
+                    "$softBmp = $null\n" +
+                    "try {\n" +
+                    "  $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])\n" +
+                    "  $softBmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])\n" +
+                    "  $ocr = Await ($engine.RecognizeAsync($softBmp)) ([Windows.Media.Ocr.OcrResult])\n" +
+                    "  $lines = @()\n" +
+                    "  foreach ($ln in $ocr.Lines) { $lines += [string]$ln.Text }\n" +
+                    "  $out = @{ text = [string]$ocr.Text; lines = $lines; language = [string]$engine.RecognizerLanguage.LanguageTag }\n" +
+                    "  [Console]::Out.Write(($out | ConvertTo-Json -Compress -Depth 3))\n" +
+                    "} finally {\n" +
+                    "  if ($softBmp -ne $null) { $softBmp.Dispose() }\n" +
+                    "  if ($stream -ne $null) { $stream.Dispose() }\n" +
+                    "}\n";
+
+                string encodedCmd = Convert.ToBase64String(Encoding.Unicode.GetBytes(psScript));
+                ProcessStartInfo psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCmd,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = new UTF8Encoding(false),
+                    StandardErrorEncoding = new UTF8Encoding(false)
+                };
+                psi.EnvironmentVariables["DI_OCR_PATH"] = tempPng;
+                psi.EnvironmentVariables["DI_OCR_LANG"] = requestedLanguage;
+
+                StringBuilder stdoutSb = new StringBuilder();
+                StringBuilder stderrSb = new StringBuilder();
+                using (Process proc = new Process())
+                {
+                    proc.StartInfo = psi;
+                    proc.OutputDataReceived += delegate(object sender, DataReceivedEventArgs ev)
+                    {
+                        if (ev.Data != null) stdoutSb.AppendLine(ev.Data);
+                    };
+                    proc.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs ev)
+                    {
+                        if (ev.Data != null) stderrSb.AppendLine(ev.Data);
+                    };
+                    proc.Start();
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+                    if (!proc.WaitForExit(timeoutMs))
+                    {
+                        try { proc.Kill(); } catch { }
+                        throw new Exception("Windows WinRT OCR timed out after " + timeoutMs + " ms.");
+                    }
+                    proc.WaitForExit();
+                    if (proc.ExitCode != 0)
+                    {
+                        string errText = stderrSb.ToString().Trim();
+                        throw new Exception("Windows WinRT OCR failed (exit " + proc.ExitCode + "): " + (errText.Length > 300 ? errText.Substring(0, 300) : errText));
+                    }
+                }
+
+                string rawJson = stdoutSb.ToString().Trim();
+                if (string.IsNullOrEmpty(rawJson))
+                {
+                    throw new Exception("Windows WinRT OCR returned empty output.");
+                }
+                Dictionary<string, object> parsed = Json.Deserialize<Dictionary<string, object>>(rawJson);
+                string ocrText = GetStr(parsed, "text", "");
+                string usedLanguage = GetStr(parsed, "language", requestedLanguage);
+                List<string> linesList = new List<string>();
+                if (parsed != null && parsed.ContainsKey("lines") && parsed["lines"] != null)
+                {
+                    ArrayList arr = parsed["lines"] as ArrayList;
+                    if (arr != null)
+                    {
+                        foreach (object item in arr)
+                        {
+                            if (item != null) linesList.Add(item.ToString());
+                        }
+                    }
+                    else if (parsed["lines"] is string)
+                    {
+                        string singleLine = parsed["lines"].ToString();
+                        if (!string.IsNullOrEmpty(singleLine)) linesList.Add(singleLine);
+                    }
+                }
+
+                sw.Stop();
+                return new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "text", ocrText },
+                    { "lines", linesList },
+                    { "language", usedLanguage },
+                    { "elapsedMs", sw.ElapsedMilliseconds },
+                    { "engine", "windows_winrt_ocr" }
+                };
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempPng)) File.Delete(tempPng);
+                }
+                catch { }
+            }
+        }
+
         // --- Safe JSON Dictionary Helpers ---
         private static Dictionary<string, object> GetDict(Dictionary<string, object> d, string k)
         {
@@ -4482,6 +6299,16 @@ namespace DiDriveNative
             {
                 long v;
                 if (long.TryParse(d[k].ToString(), out v)) return v;
+            }
+            return def;
+        }
+
+        private static double GetDouble(Dictionary<string, object> d, string k, double def)
+        {
+            if (d != null && d.ContainsKey(k) && d[k] != null)
+            {
+                double v;
+                if (double.TryParse(d[k].ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v)) return v;
             }
             return def;
         }

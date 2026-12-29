@@ -46,6 +46,146 @@ function isReadOnlyChromeTool(toolName) {
   return READ_ONLY_CHROME_TOOLS.has(String(toolName || '').trim());
 }
 
+/**
+ * Normalizes common parameter aliases on chrome_* MCP tool calls and deletes
+ * alias keys so strict JSON Schema validators on VionixAI Chrome hubs pass.
+ */
+function normalizeChromeToolArgs(toolName, rawArgs = {}) {
+  const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? { ...rawArgs } : {};
+  const name = String(toolName || '').trim().toLowerCase();
+
+  if (name === 'chrome_evaluate') {
+    const hasExpr =
+      args.expression !== undefined &&
+      args.expression !== null &&
+      (typeof args.expression !== 'string' || args.expression.trim().length > 0);
+    if (!hasExpr) {
+      for (const alias of ['code', 'script', 'js']) {
+        const val = args[alias];
+        const valid = val !== undefined && val !== null && (typeof val !== 'string' || val.trim().length > 0);
+        if (valid) {
+          args.expression = val;
+          break;
+        }
+      }
+    }
+    delete args.code;
+    delete args.script;
+    delete args.js;
+  } else if (name === 'chrome_open_url') {
+    const hasUrl =
+      args.url !== undefined &&
+      args.url !== null &&
+      (typeof args.url !== 'string' || args.url.trim().length > 0);
+    if (!hasUrl) {
+      for (const alias of ['href', 'uri']) {
+        const val = args[alias];
+        const valid = val !== undefined && val !== null && (typeof val !== 'string' || val.trim().length > 0);
+        if (valid) {
+          args.url = val;
+          break;
+        }
+      }
+    }
+    delete args.href;
+    delete args.uri;
+  } else if (name === 'chrome_click' || name === 'chrome_type' || name === 'chrome_fill_form') {
+    const hasSelector =
+      args.selector !== undefined &&
+      args.selector !== null &&
+      (typeof args.selector !== 'string' || args.selector.trim().length > 0);
+    if (!hasSelector && args.css !== undefined && args.css !== null) {
+      if (typeof args.css !== 'string' || args.css.trim().length > 0) {
+        args.selector = args.css;
+      }
+    }
+    delete args.css;
+
+    if (name === 'chrome_type') {
+      if ((args.text === undefined || args.text === null) && args.value !== undefined && args.value !== null) {
+        args.text = args.value;
+      }
+      delete args.value;
+    } else if (name === 'chrome_fill_form' && Array.isArray(args.fields)) {
+      args.fields = args.fields.map((field) => {
+        if (!field || typeof field !== 'object' || Array.isArray(field)) return field;
+        const copy = { ...field };
+        const hasFieldSelector =
+          copy.selector !== undefined &&
+          copy.selector !== null &&
+          (typeof copy.selector !== 'string' || copy.selector.trim().length > 0);
+        if (!hasFieldSelector && copy.css !== undefined && copy.css !== null) {
+          if (typeof copy.css !== 'string' || copy.css.trim().length > 0) {
+            copy.selector = copy.css;
+          }
+        }
+        delete copy.css;
+        return copy;
+      });
+    }
+  }
+
+  return args;
+}
+
+/**
+ * Dynamically maps a DOM getBoundingClientRect() rectangle into exact physical
+ * screen coordinates, absorbing Chrome bookmarks bars, debugging infobars, and
+ * per-monitor DPI scaling.
+ *
+ * Expects physical outerHeight/windowBounds when available and CSS innerHeight:
+ *   chromeTopOffset = Math.max(0, outerHeight - Math.round(innerHeight * dpr)) - frameBottomBorder
+ */
+function mapDomRectToScreen(domRect, viewportMeta = {}) {
+  const rect = domRect && typeof domRect === 'object' ? domRect : {};
+  const meta = viewportMeta && typeof viewportMeta === 'object' ? viewportMeta : {};
+
+  const rawDpr = Number(meta.dpiScale ?? meta.dpr ?? meta.devicePixelRatio ?? 1);
+  const dpr = Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1;
+
+  const winX = Number(meta.windowX ?? meta.screenX ?? meta.bounds?.x ?? 0);
+  const winY = Number(meta.windowY ?? meta.screenY ?? meta.bounds?.y ?? 0);
+  const safeWinX = Number.isFinite(winX) ? winX : 0;
+  const safeWinY = Number.isFinite(winY) ? winY : 0;
+
+  const outerH = Number(meta.outerHeight ?? meta.windowOuterHeight ?? meta.bounds?.height);
+  const innerH = Number(meta.innerHeight ?? meta.windowInnerHeight);
+  const rawBottomBorder = Number(meta.frameBottomBorder ?? 0);
+  const frameBottomBorder = Number.isFinite(rawBottomBorder) && rawBottomBorder > 0 ? Math.round(rawBottomBorder) : 0;
+
+  let chromeTopOffset = 0;
+  if (meta.chromeTopOffset !== undefined && meta.chromeTopOffset !== null && Number.isFinite(Number(meta.chromeTopOffset))) {
+    chromeTopOffset = Math.max(0, Math.round(Number(meta.chromeTopOffset)));
+  } else if (Number.isFinite(outerH) && Number.isFinite(innerH) && outerH > 0 && innerH > 0) {
+    chromeTopOffset = Math.max(0, Math.max(0, outerH - Math.round(innerH * dpr)) - frameBottomBorder);
+  }
+
+  const outerW = Number(meta.outerWidth ?? meta.windowOuterWidth ?? meta.bounds?.width);
+  const innerW = Number(meta.innerWidth ?? meta.windowInnerWidth);
+  let frameLeftBorder = 0;
+  if (meta.frameLeftBorder !== undefined && meta.frameLeftBorder !== null && Number.isFinite(Number(meta.frameLeftBorder))) {
+    frameLeftBorder = Math.max(0, Math.round(Number(meta.frameLeftBorder)));
+  } else if (meta.chromeLeftOffset !== undefined && meta.chromeLeftOffset !== null && Number.isFinite(Number(meta.chromeLeftOffset))) {
+    frameLeftBorder = Math.max(0, Math.round(Number(meta.chromeLeftOffset)));
+  } else if (Number.isFinite(outerW) && Number.isFinite(innerW) && outerW > 0 && innerW > 0) {
+    frameLeftBorder = Math.max(0, Math.round((outerW - Math.round(innerW * dpr)) / 2));
+  }
+
+  const domX = Number(rect.x ?? rect.left ?? 0);
+  const domY = Number(rect.y ?? rect.top ?? 0);
+  const domW = Number(rect.width ?? 0);
+  const domH = Number(rect.height ?? 0);
+
+  const x = Math.round(safeWinX + frameLeftBorder + (Number.isFinite(domX) ? domX : 0) * dpr);
+  const y = Math.round(safeWinY + chromeTopOffset + (Number.isFinite(domY) ? domY : 0) * dpr);
+  const width = Math.max(0, Math.round((Number.isFinite(domW) ? domW : 0) * dpr));
+  const height = Math.max(0, Math.round((Number.isFinite(domH) ? domH : 0) * dpr));
+  const cx = Math.round(x + width / 2);
+  const cy = Math.round(y + height / 2);
+
+  return { x, y, width, height, cx, cy, chromeTopOffset, dpr };
+}
+
 function resolveHubToken(hub) {
   const tokenPath = hub && hub.tokenPath ? String(hub.tokenPath) : '';
   if (!tokenPath) return null;
@@ -316,6 +456,8 @@ async function callChromeTool({
   const timer = setTimeout(() => controller.abort(), callMs);
   timer.unref?.();
 
+  const normalizedArgs = normalizeChromeToolArgs(name, args);
+
   try {
     const resp = await fetchImpl(`http://127.0.0.1:${selected.port}/mcp`, {
       method: 'POST',
@@ -332,7 +474,7 @@ async function callChromeTool({
         method: 'tools/call',
         params: {
           name,
-          arguments: args && typeof args === 'object' ? args : {}
+          arguments: normalizedArgs
         }
       })
     });
@@ -427,6 +569,8 @@ module.exports = {
   READ_ONLY_CHROME_TOOLS,
   isReadOnlyChromeTool,
   isBrowserWindow,
+  normalizeChromeToolArgs,
+  mapDomRectToScreen,
   resolveHubToken,
   probeChromeHubs,
   adviseBrowserHandoff,

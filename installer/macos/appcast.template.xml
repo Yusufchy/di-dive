@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss
+  version="2.0"
+  xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"
+  xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>DI Dive for macOS Updates</title>
+    <link>https://digitalintelligence.review/didive</link>
+    <description>Sparkle 2 EdDSA-signed update feed for DI Dive Universal2 (Apple Silicon &amp; Intel).</description>
+    <language>en</language>
+    <item>
+      <title>DI Dive {{VERSION}}</title>
+      <link>{{RELEASE_URL}}</link>
+      <pubDate>{{PUB_DATE}}</pubDate>
+      <sparkle:version>{{SHORT_VERSION}}</sparkle:version>
+      <sparkle:shortVersionString>{{VERSION}}</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>{{MIN_MACOS_VERSION}}</sparkle:minimumSystemVersion>
+      <description><![CDATA[{{RELEASE_NOTES_HTML}}]]></description>
+      <enclosure
+        url="{{DMG_URL}}"
+        length="{{DMG_LENGTH}}"
+        type="application/octet-stream"
+        sparkle:edSignature="{{ED_SIGNATURE}}" />
+    </item>
+  </channel>
+</rss>

@@ -1,5 +1,5 @@
 /**
- * Complete 22-Tool MCP 2025-11-25 Catalog for DI Drive (v0.1.0).
+ * Complete 27-Tool MCP 2025-11-25 Catalog for DI Drive (v0.1.0).
  * Zero external dependencies — pure Node.js (>= 18).
  *
  * Matches `docs/ARCHITECTURE.md` exactly with full MCP 2025-11-25 annotations
@@ -524,11 +524,26 @@ const TOOLS = Object.freeze([
           items: {
             type: 'object',
             properties: {
-              action: { type: 'string', description: 'Step action: launch, focus, invoke, set_value, click, move, drag, type, hotkey, scroll, sleep, wait, annotate, screenshot, ui_tree, find_elements, clipboard.' },
+              action: { type: 'string', description: 'Step action: launch, focus, invoke, set_value, click, move, drag, type, smart_paste, select_file, hotkey, scroll, sleep, wait, annotate, screenshot, ui_tree, find_elements, clipboard.' },
               tool: { type: 'string', description: 'Optional explicit desktop_* tool name.' },
               params: { type: 'object', description: 'Optional nested parameters object (flat step fields also accepted).' },
               usePreviousRef: { type: 'boolean', description: 'Reuse the UIA ref matched by the previous wait_for / find_elements step.' },
-              ms: { type: 'integer', description: 'Duration in ms for action="sleep".' }
+              ms: { type: 'integer', description: 'Duration in ms for action="sleep".' },
+              verifyAfter: {
+                type: 'object',
+                description: 'Optional closed-loop post-condition check executed after the step completes.',
+                properties: {
+                  windowTitle: { type: 'string', description: 'Assert a visible window title contains this substring.' },
+                  processName: { type: 'string', description: 'Assert a visible window processName contains this substring.' },
+                  elementExists: { type: 'string', description: 'Assert a UIA element matching this name/value exists.' },
+                  role: { type: 'string', description: 'Optional UIA role filter when checking elementExists.' },
+                  screenChanged: { type: 'boolean', description: 'Assert 8x8 tile delta screenshot detects visual change.' },
+                  minChangedTiles: { type: 'integer', minimum: 1, maximum: 64, description: 'Minimum changed tiles for screenChanged (default 1).' },
+                  timeoutMs: { type: 'integer', minimum: 100, maximum: 30000, description: 'Post-condition timeout in ms (default 2000).' },
+                  retryOnce: { type: 'boolean', description: 'Retry the step once if verification times out (skipped on irreversible actions).' }
+                },
+                additionalProperties: false
+              }
             }
           }
         },
@@ -627,6 +642,163 @@ const TOOLS = Object.freeze([
       },
       additionalProperties: false
     }
+  },
+  {
+    name: 'desktop_smart_paste',
+    description:
+      'Atomic Unicode rich-editor paste (Facebook Lexical, WhatsApp, LinkedIn, Gmail, VS Code): backs up previous Windows clipboard, optionally focuses/clicks target and clears existing text (Ctrl+A + Backspace), writes Unicode text via clipboard + Ctrl+V, optionally submits (Enter only when submit=true), and ALWAYS restores the previous clipboard in finally.',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      required: ['text'],
+      properties: {
+        text: { type: 'string', description: 'Unicode text (including Bengali/emoji/multi-line content) to paste atomically.' },
+        ref: { type: 'string', description: 'Optional cached UIA element ref to click/focus before pasting.' },
+        x: { type: 'integer', description: 'Optional physical X screen pixel coordinate to click before pasting.' },
+        y: { type: 'integer', description: 'Optional physical Y screen pixel coordinate to click before pasting.' },
+        hwnd: { type: 'number', description: 'Optional target window HWND to focus before pasting.' },
+        titleContains: { type: 'string', description: 'Optional target window title substring to focus before pasting.' },
+        processName: { type: 'string', description: 'Optional target window processName substring to focus before pasting.' },
+        clearFirst: { type: 'boolean', description: 'Send Ctrl+A then Backspace before pasting (default false).' },
+        submit: { type: 'boolean', description: 'Send Enter after pasting (default false; only enable when explicitly authorized).' },
+        restoreClipboard: { type: 'boolean', description: 'Backup and restore the previous Windows clipboard contents after paste (default true).' },
+        confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'desktop_select_file',
+    description:
+      'Automate Win32 #32770 Open/Save common file dialogs by setting the full local file path (UIA AutomationId 1148) and optionally clicking Open/Save (AutomationId 1). Strictly screened against sensitive local paths (.ssh, .aws, .env, browser/DI Drive tokens, SAM/SYSTEM).',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      required: ['filePath'],
+      properties: {
+        filePath: { type: 'string', description: 'Absolute path to an existing local non-sensitive file to enter into the #32770 dialog.' },
+        dialogTitleContains: { type: 'string', description: 'Optional case-insensitive substring matching the #32770 dialog title (e.g. "Open", "Save As").' },
+        confirm: { type: 'boolean', description: 'Click the primary Open/Save button after setting the file path (default true).' },
+        confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'desktop_capture_system_audio',
+    description:
+      'Opt-in bounded WASAPI loopback capture of system playback audio (1-60s, default 10s) saved locally to stateDir/voice as loopback_*.wav (auto-pruned after 15 minutes). Auto-pauses on sensitive windows (password managers, UAC, banking/payment).',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        durationSec: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 60,
+          description: 'Bounded loopback recording duration in seconds (1-60, default 10).'
+        },
+        confirmHighRisk: {
+          type: 'boolean',
+          description: 'Required in "ask" autonomy mode.'
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'desktop_ocr_region',
+    description:
+      'Local offline CPU-only Windows WinRT OCR (Windows.Media.Ocr) for a window or physical screen region. Auto-pauses on sensitive windows and wraps extracted text in Spotlighting delimiters with CaMeL IPI provenance taint tracking.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        hwnd: { type: 'number', description: 'Optional target window HWND.' },
+        titleContains: { type: 'string', description: 'Optional target window title substring.' },
+        processName: { type: 'string', description: 'Optional target window processName substring.' },
+        region: {
+          type: 'object',
+          description: 'Explicit physical screen crop region to OCR.',
+          properties: {
+            x: { type: 'integer' },
+            y: { type: 'integer' },
+            width: { type: 'integer' },
+            height: { type: 'integer' }
+          }
+        },
+        language: {
+          type: 'string',
+          description: 'Optional BCP-47 OCR language tag (e.g. "en-US", "bn-BD"). Defaults to user profile language.'
+        },
+        backgroundCapture: {
+          type: 'boolean',
+          description: 'Use Win32 PrintWindow for occluded window capture (default false).'
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'desktop_request_confirm',
+    description:
+      'Display a non-bypassable physical-input-only native confirmation HUD modal (rejects synthetic LLMHF_INJECTED / LLKHF_INJECTED input events) to obtain explicit human sign-off before sensitive actions.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      required: ['title', 'detail'],
+      properties: {
+        title: {
+          type: 'string',
+          description: 'Short modal title describing the requested confirmation.'
+        },
+        detail: {
+          type: 'string',
+          description: 'Human-readable detail explaining the action requiring physical confirmation.'
+        },
+        riskTier: {
+          type: 'string',
+          enum: ['tier_b', 'tier_c'],
+          description: 'Displayed risk tier badge ("tier_b" or "tier_c", default "tier_c").'
+        },
+        timeoutMs: {
+          type: 'integer',
+          minimum: 3000,
+          maximum: 60000,
+          description: 'Timeout in milliseconds before auto-denying (3000-60000, default 15000).'
+        },
+        dryRun: {
+          type: 'boolean',
+          description: 'Validate modal parameters and return immediately without blocking for user input (default false).'
+        }
+      },
+      additionalProperties: false
+    }
   }
 ]);
 
@@ -640,6 +812,9 @@ const TOOLSETS = Object.freeze({
     'desktop_invoke',
     'desktop_set_value',
     'desktop_screenshot',
+    'desktop_ocr_region',
+    'desktop_capture_system_audio',
+    'desktop_request_confirm',
     'desktop_safety'
   ]),
   uia: Object.freeze([
@@ -647,6 +822,7 @@ const TOOLSETS = Object.freeze({
     'desktop_find_elements',
     'desktop_invoke',
     'desktop_set_value',
+    'desktop_ocr_region',
     'desktop_wait_for'
   ]),
   input: Object.freeze([
@@ -654,6 +830,7 @@ const TOOLSETS = Object.freeze({
     'desktop_move',
     'desktop_drag',
     'desktop_type',
+    'desktop_smart_paste',
     'desktop_hotkey',
     'desktop_scroll',
     'desktop_batch_actions'
@@ -661,6 +838,7 @@ const TOOLSETS = Object.freeze({
   vision: Object.freeze([
     'desktop_screenshot',
     'desktop_vision_locate',
+    'desktop_ocr_region',
     'desktop_annotate'
   ]),
   system: Object.freeze([
@@ -668,6 +846,9 @@ const TOOLSETS = Object.freeze({
     'desktop_list_windows',
     'desktop_focus_window',
     'desktop_launch_app',
+    'desktop_select_file',
+    'desktop_capture_system_audio',
+    'desktop_request_confirm',
     'desktop_clipboard',
     'desktop_safety'
   ]),
@@ -731,6 +912,11 @@ function normalizeParams(name, rawArgs = {}) {
     if (!args.target && args.description) args.target = args.description;
   } else if (name === 'desktop_safety') {
     if (!args.action && args.mode) args.action = 'set_mode';
+  } else if (name === 'desktop_smart_paste') {
+    if (args.ref === undefined && args.targetRef !== undefined) args.ref = args.targetRef;
+    if (args.text === undefined && args.value !== undefined) args.text = args.value;
+  } else if (name === 'desktop_select_file') {
+    if (!args.filePath && args.path) args.filePath = args.path;
   }
 
   return args;
