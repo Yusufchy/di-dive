@@ -6,8 +6,8 @@
  *
  * Subcommands:
  *   node scripts/build-sea.js --verify [--json] [--allow-missing-native]
- *   node scripts/build-sea.js --stage [--out-dir <path>] [--include-stt-model] [--json]
- *   node scripts/build-sea.js --stage --compile-sea   (optional; uses `postject` if installed)
+ *   node scripts/build-sea.js --stage [--out-dir <path>] [--bundle-node] [--include-stt-model] [--compile-sea] [--json]
+ *   node scripts/build-sea.js --verify-staged [--out-dir <path>] [--allow-missing-native] [--json]
  */
 
 'use strict';
@@ -40,6 +40,7 @@ const REQUIRED_SOURCE_PATHS = [
 
 const NATIVE_WIN_EXE_REL = 'native/windows/bin/di-drive-native.exe';
 const NATIVE_WIN_HASH_REL = 'native/windows/bin/di-drive-native.sha256';
+const LAUNCHER_WIN_EXE_REL = 'native/windows/bin/DI-Dive.exe';
 
 const REQUIRED_PACKAGING_MANIFESTS = [
   'installer/windows/di-dive-setup.iss',
@@ -75,7 +76,9 @@ const STAGE_DOCS = [
 function parseArgs(argv) {
   const args = {
     verify: false,
+    verifyStaged: false,
     stage: false,
+    bundleNode: false,
     compileSea: false,
     includeSttModel: false,
     allowMissingNative: false,
@@ -85,7 +88,9 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === '--verify') args.verify = true;
+    else if (token === '--verify-staged') args.verifyStaged = true;
     else if (token === '--stage') args.stage = true;
+    else if (token === '--bundle-node') args.bundleNode = true;
     else if (token === '--compile-sea') args.compileSea = true;
     else if (token === '--include-stt-model') args.includeSttModel = true;
     else if (token === '--allow-missing-native') args.allowMissingNative = true;
@@ -101,7 +106,7 @@ function parseArgs(argv) {
       throw new Error(`Unknown argument: ${token}`);
     }
   }
-  if (!args.verify && !args.stage && !args.help) {
+  if (!args.verify && !args.verifyStaged && !args.stage && !args.help) {
     args.verify = true;
   }
   return args;
@@ -233,6 +238,7 @@ set "ACTION=%~1"
 if "%ACTION%"=="" set "ACTION=hud"
 
 set "CORE_EXE=%APP_DIR%\\di-drive-core.exe"
+set "BUNDLED_RUNTIME_NODE=%APP_DIR%\\runtime\\node.exe"
 set "BUNDLED_NODE=%APP_DIR%\\node.exe"
 set "NODE_EXE="
 
@@ -247,7 +253,9 @@ if exist "%CORE_EXE%" (
   exit /b %errorlevel%
 )
 
-if exist "%BUNDLED_NODE%" (
+if exist "%BUNDLED_RUNTIME_NODE%" (
+  set "NODE_EXE=%BUNDLED_RUNTIME_NODE%"
+) else if exist "%BUNDLED_NODE%" (
   set "NODE_EXE=%BUNDLED_NODE%"
 ) else (
   where node.exe >nul 2>nul
@@ -306,6 +314,7 @@ $ErrorActionPreference = 'Stop'
 
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $CoreExe = Join-Path $AppDir 'di-drive-core.exe'
+$BundledRuntimeNode = Join-Path $AppDir 'runtime\\node.exe'
 $BundledNode = Join-Path $AppDir 'node.exe'
 $McpServer = Join-Path $AppDir 'src\\mcp-server.js'
 $InstallScript = Join-Path $AppDir 'scripts\\install.js'
@@ -330,6 +339,9 @@ function Resolve-Runtime {
   if (Test-Path $CoreExe) {
     return @{ Kind = 'sea'; Exe = $CoreExe }
   }
+  if (Test-Path $BundledRuntimeNode) {
+    return @{ Kind = 'node'; Exe = $BundledRuntimeNode }
+  }
   if (Test-Path $BundledNode) {
     return @{ Kind = 'node'; Exe = $BundledNode }
   }
@@ -337,7 +349,7 @@ function Resolve-Runtime {
   if ($null -ne $cmd) {
     return @{ Kind = 'node'; Exe = $cmd.Source }
   }
-  throw 'DI Dive runtime not found (expected di-drive-core.exe, bundled node.exe, or Node.js >= 18 on PATH).'
+  throw 'DI Dive runtime not found (expected di-drive-core.exe, bundled runtime\\node.exe, or Node.js >= 18 on PATH).'
 }
 
 function Test-HubHealth {
@@ -537,7 +549,8 @@ function stageWindowsBundle({
   rootDir = ROOT,
   outDir = DEFAULT_STAGE_DIR,
   includeSttModel = false,
-  compileSea = false
+  compileSea = false,
+  bundleNode = false
 } = {}) {
   const verify = verifyProject({ rootDir, allowMissingNative: process.platform !== 'win32' });
   const fatalErrors = verify.errors.filter((e) => !e.startsWith('Missing packaging manifest:'));
@@ -559,7 +572,7 @@ function stageWindowsBundle({
     excludeRelPaths: includeSttModel ? [] : ['stt-small']
   });
 
-  // Copy Windows native engine & bridge build helper
+  // Copy Windows native engine & bridge build helper (no DiDriveNative.cs source compilation required at runtime)
   const winNativeDest = path.join(outDir, 'native', 'windows');
   fs.mkdirSync(path.join(winNativeDest, 'bin'), { recursive: true });
   fs.copyFileSync(path.join(rootDir, 'native', 'windows', 'build.js'), path.join(winNativeDest, 'build.js'));
@@ -571,6 +584,29 @@ function stageWindowsBundle({
   if (fs.existsSync(nativeHashSrc)) {
     fs.copyFileSync(nativeHashSrc, path.join(winNativeDest, 'bin', 'di-drive-native.sha256'));
   }
+
+  // Copy native GUI launcher DI-Dive.exe (when present) to stage root
+  const launcherExeSrc = path.join(rootDir, LAUNCHER_WIN_EXE_REL);
+  let stagedLauncherExe = null;
+  if (fs.existsSync(launcherExeSrc)) {
+    fs.copyFileSync(launcherExeSrc, path.join(outDir, 'DI-Dive.exe'));
+    stagedLauncherExe = 'DI-Dive.exe';
+  }
+
+  // Optionally bundle Node.js runtime into <stageDir>/runtime/node.exe for zero-prerequisite clean PCs
+  let bundledNodePath = null;
+  if (bundleNode) {
+    const runtimeDir = path.join(outDir, 'runtime');
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    const nodeBinName = process.platform === 'win32' ? 'node.exe' : 'node';
+    const destNode = path.join(runtimeDir, nodeBinName);
+    fs.copyFileSync(process.execPath, destNode);
+    if (process.platform !== 'win32') {
+      fs.chmodSync(destNode, 0o755);
+    }
+    bundledNodePath = `runtime/${nodeBinName}`;
+  }
+
   const voiceEngineSrc = path.join(rootDir, 'native', 'voice-engine.py');
   if (fs.existsSync(voiceEngineSrc)) {
     fs.copyFileSync(voiceEngineSrc, path.join(outDir, 'native', 'voice-engine.py'));
@@ -611,15 +647,41 @@ function stageWindowsBundle({
   fs.writeFileSync(path.join(outDir, 'DI-Dive-Bootstrap.ps1'), buildBootstrapPs1(pkg.version).replace(/\n/g, '\r\n'), 'utf8');
 
   let seaCompileResult = { attempted: false, compiled: false, reason: 'not requested' };
+  const stageErrors = [];
   if (compileSea) {
     seaCompileResult = compileNodeSea(outDir);
+    if (!seaCompileResult.compiled) {
+      stageErrors.push(`SEA compilation failed: ${seaCompileResult.reason}`);
+    }
   }
+
+  const launcherExe =
+    stagedLauncherExe ||
+    (seaCompileResult.compiled ? (process.platform === 'win32' ? 'di-drive-core.exe' : 'di-drive-core') : 'di-dive-launcher.cmd');
+
+  const releaseManifest = {
+    product: 'DI Dive',
+    version: pkg.version,
+    deploymentMode: 'installed',
+    allowRuntimeCompilation: false,
+    bundledNode: Boolean(bundledNodePath),
+    bundledNodePath,
+    launcherExe,
+    nativeLauncherPresent: Boolean(stagedLauncherExe),
+    nativeEngine: NATIVE_WIN_EXE_REL,
+    stagedAt: new Date().toISOString()
+  };
+  fs.writeFileSync(path.join(outDir, 'release-manifest.json'), `${JSON.stringify(releaseManifest, null, 2)}\n`, 'utf8');
 
   const stats = countDirStats(outDir);
   const checksums = {};
   for (const rel of [
     'src/mcp-server.js',
     'native/windows/bin/di-drive-native.exe',
+    'DI-Dive.exe',
+    'runtime/node.exe',
+    'runtime/node',
+    'release-manifest.json',
     'assets/di-drive.ico',
     'sea-config.json',
     'sea-entry.js',
@@ -636,11 +698,13 @@ function stageWindowsBundle({
     product: 'DI Dive',
     packageName: pkg.name,
     version: pkg.version,
-    stagedAt: new Date().toISOString(),
+    stagedAt: releaseManifest.stagedAt,
     nodeVersion: process.version,
     platform: process.platform,
     arch: process.arch,
     includeSttModel,
+    bundledNode: Boolean(bundledNodePath),
+    launcherExe,
     fileCount: stats.files,
     totalBytes: stats.bytes,
     seaCompile: seaCompileResult,
@@ -649,10 +713,173 @@ function stageWindowsBundle({
   fs.writeFileSync(path.join(outDir, 'BUILD-MANIFEST.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 
   return {
-    ok: true,
+    ok: stageErrors.length === 0,
     mode: 'stage',
     outDir,
+    releaseManifest,
+    errors: stageErrors,
     ...manifest
+  };
+}
+
+function verifyStagedBundle({ stageDir = DEFAULT_STAGE_DIR, allowMissingNative = false } = {}) {
+  const errors = [];
+  const warnings = [];
+  const checked = {
+    stageDirExists: fs.existsSync(stageDir),
+    releaseManifest: null,
+    launcherExe: null,
+    nativeBinary: null,
+    sourceCompilerNotRequired: false,
+    bundledNode: null
+  };
+
+  if (!checked.stageDirExists) {
+    errors.push(`Staged directory does not exist: ${stageDir}`);
+    return {
+      ok: false,
+      mode: 'verify-staged',
+      stageDir,
+      version: null,
+      releaseManifest: null,
+      checked,
+      errors,
+      warnings
+    };
+  }
+
+  // 1. Validate release-manifest.json
+  const manifestPath = path.join(stageDir, 'release-manifest.json');
+  let releaseManifest = null;
+  if (!fs.existsSync(manifestPath)) {
+    errors.push(`Missing staged release-manifest.json at ${manifestPath}`);
+  } else {
+    try {
+      releaseManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      checked.releaseManifest = { exists: true, valid: true };
+      if (releaseManifest.product !== 'DI Dive') {
+        errors.push(`release-manifest.json product must be "DI Dive", got "${releaseManifest.product}"`);
+      }
+      if (!releaseManifest.version || typeof releaseManifest.version !== 'string') {
+        errors.push('release-manifest.json missing valid version string');
+      }
+      if (releaseManifest.deploymentMode !== 'installed') {
+        errors.push(`release-manifest.json deploymentMode must be "installed", got "${releaseManifest.deploymentMode}"`);
+      }
+      if (releaseManifest.allowRuntimeCompilation !== false) {
+        errors.push('release-manifest.json allowRuntimeCompilation must be false');
+      }
+      if (typeof releaseManifest.bundledNode !== 'boolean') {
+        errors.push('release-manifest.json bundledNode must be a boolean');
+      }
+      if (!releaseManifest.launcherExe || typeof releaseManifest.launcherExe !== 'string') {
+        errors.push('release-manifest.json missing launcherExe');
+      }
+    } catch (err) {
+      checked.releaseManifest = { exists: true, valid: false };
+      errors.push(`Invalid JSON in release-manifest.json: ${err.message}`);
+    }
+  }
+
+  // 2. Verify launcher presence (DI-Dive.exe preferred, or SEA / script launcher)
+  const guiLauncherAbs = path.join(stageDir, 'DI-Dive.exe');
+  const seaExeAbs = path.join(stageDir, 'di-drive-core.exe');
+  const cmdLauncherAbs = path.join(stageDir, 'di-dive-launcher.cmd');
+  const psLauncherAbs = path.join(stageDir, 'DI-Dive-Bootstrap.ps1');
+  const declaredLauncherAbs = releaseManifest && releaseManifest.launcherExe
+    ? path.join(stageDir, releaseManifest.launcherExe)
+    : null;
+  const hasGuiLauncher = fs.existsSync(guiLauncherAbs);
+  const hasFallbackLauncher = fs.existsSync(seaExeAbs) || (fs.existsSync(cmdLauncherAbs) && fs.existsSync(psLauncherAbs));
+  checked.launcherExe = {
+    declared: releaseManifest ? releaseManifest.launcherExe : null,
+    declaredExists: declaredLauncherAbs ? fs.existsSync(declaredLauncherAbs) : false,
+    guiLauncherExists: hasGuiLauncher,
+    fallbackLauncherExists: hasFallbackLauncher
+  };
+  if (declaredLauncherAbs && !fs.existsSync(declaredLauncherAbs)) {
+    errors.push(`Declared launcherExe "${releaseManifest.launcherExe}" not found in staged directory`);
+  }
+  if (!hasGuiLauncher && !hasFallbackLauncher) {
+    errors.push('Missing staged launcher (expected DI-Dive.exe, di-drive-core.exe, or di-dive-launcher.cmd + DI-Dive-Bootstrap.ps1)');
+  } else if (!hasGuiLauncher) {
+    warnings.push('DI-Dive.exe GUI launcher not present in staged bundle; using script/SEA launcher fallback.');
+  }
+
+  // 3. Verify precompiled native Win64 engine exists and DiDriveNative.cs is NOT required
+  const nativeExeAbs = path.join(stageDir, NATIVE_WIN_EXE_REL);
+  const nativeExists = fs.existsSync(nativeExeAbs);
+  const nativeSize = nativeExists ? fs.statSync(nativeExeAbs).size : 0;
+  checked.nativeBinary = {
+    path: NATIVE_WIN_EXE_REL,
+    exists: nativeExists,
+    sizeBytes: nativeSize
+  };
+  if (!nativeExists || nativeSize === 0) {
+    const msg = `Missing precompiled native binary in staged bundle: ${NATIVE_WIN_EXE_REL}`;
+    if (allowMissingNative || process.platform !== 'win32') {
+      warnings.push(msg);
+    } else {
+      errors.push(msg);
+    }
+  }
+
+  const csSourceAbs = path.join(stageDir, 'native', 'windows', 'DiDriveNative.cs');
+  checked.sourceCompilerNotRequired = !fs.existsSync(csSourceAbs) && Boolean(releaseManifest && releaseManifest.allowRuntimeCompilation === false);
+  if (fs.existsSync(csSourceAbs)) {
+    warnings.push('native/windows/DiDriveNative.cs was found in staged bundle; installed builds should not require runtime C# compilation.');
+  }
+
+  // 4. Verify core staged files exist
+  for (const rel of ['package.json', 'src/mcp-server.js', 'src/tools.js', 'ui/hud.html', 'assets/di-drive.ico']) {
+    if (!fs.existsSync(path.join(stageDir, rel))) {
+      errors.push(`Missing core staged runtime file: ${rel}`);
+    }
+  }
+
+  // 5. Verify bundled runtime/node.exe (or runtime/node) executes cleanly when present
+  const nodeRel = process.platform === 'win32' ? 'runtime/node.exe' : 'runtime/node';
+  const bundledNodeAbs = path.join(stageDir, nodeRel);
+  const bundledNodeExists = fs.existsSync(bundledNodeAbs);
+  checked.bundledNode = {
+    path: nodeRel,
+    exists: bundledNodeExists,
+    verified: false,
+    toolCount: 0
+  };
+  if (releaseManifest && releaseManifest.bundledNode && !bundledNodeExists) {
+    errors.push(`release-manifest.json declares bundledNode: true, but ${nodeRel} is missing`);
+  } else if (bundledNodeExists) {
+    try {
+      const probeOut = execFileSync(
+        bundledNodeAbs,
+        [
+          '-e',
+          "const t = require('./src/tools.js'); if (!t || !Array.isArray(t.TOOLS) || t.TOOLS.length === 0) process.exit(2); console.log(JSON.stringify({ ok: true, tools: t.TOOLS.length }));"
+        ],
+        { cwd: stageDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+      ).trim();
+      const parsed = JSON.parse(probeOut.split(/\r?\n/).pop());
+      if (!parsed || parsed.ok !== true || !Number.isFinite(parsed.tools) || parsed.tools <= 0) {
+        errors.push(`Bundled ${nodeRel} returned unexpected tools probe output: ${probeOut}`);
+      } else {
+        checked.bundledNode.verified = true;
+        checked.bundledNode.toolCount = parsed.tools;
+      }
+    } catch (err) {
+      errors.push(`Bundled ${nodeRel} failed runtime smoke check (require('./src/tools.js')): ${err.message}`);
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    mode: 'verify-staged',
+    stageDir,
+    version: releaseManifest ? releaseManifest.version : null,
+    releaseManifest,
+    checked,
+    errors,
+    warnings
   };
 }
 
@@ -704,7 +931,8 @@ function main() {
         'DI Dive SEA Packager & Stager',
         'Usage:',
         '  node scripts/build-sea.js --verify [--json] [--allow-missing-native]',
-        '  node scripts/build-sea.js --stage [--out-dir <path>] [--include-stt-model] [--compile-sea] [--json]'
+        '  node scripts/build-sea.js --stage [--out-dir <path>] [--bundle-node] [--include-stt-model] [--compile-sea] [--json]',
+        '  node scripts/build-sea.js --verify-staged [--out-dir <path>] [--allow-missing-native] [--json]'
       ].join('\n')
     );
     return;
@@ -715,7 +943,19 @@ function main() {
     result = stageWindowsBundle({
       outDir: args.outDir,
       includeSttModel: args.includeSttModel,
-      compileSea: args.compileSea
+      compileSea: args.compileSea,
+      bundleNode: args.bundleNode
+    });
+    if (result.ok && args.verifyStaged) {
+      result = verifyStagedBundle({
+        stageDir: args.outDir,
+        allowMissingNative: args.allowMissingNative
+      });
+    }
+  } else if (args.verifyStaged) {
+    result = verifyStagedBundle({
+      stageDir: args.outDir,
+      allowMissingNative: args.allowMissingNative
     });
   } else {
     result = verifyProject({ allowMissingNative: args.allowMissingNative });
@@ -736,11 +976,23 @@ function main() {
     console.log(`  Pkg manifests: ${result.checked.packagingManifests.length - missingPkg}/${result.checked.packagingManifests.length}`);
     for (const w of result.warnings) console.log(`  [WARN] ${w}`);
     for (const e of result.errors) console.error(`  [ERROR] ${e}`);
+  } else if (result.mode === 'verify-staged') {
+    console.log(`DI Dive v${result.version || 'unknown'} Staged Bundle Verify — ${result.ok ? 'PASS' : 'FAIL'}`);
+    console.log(`  Stage Dir    : ${result.stageDir}`);
+    console.log(`  Launcher     : ${result.checked.launcherExe ? `${result.checked.launcherExe.declared || 'none'} (GUI=${result.checked.launcherExe.guiLauncherExists})` : 'N/A'}`);
+    console.log(`  Native Win64 : ${result.checked.nativeBinary && result.checked.nativeBinary.exists ? 'FOUND' : 'MISSING'}`);
+    console.log(`  Bundled Node : ${result.checked.bundledNode && result.checked.bundledNode.exists ? (result.checked.bundledNode.verified ? `VERIFIED (${result.checked.bundledNode.toolCount} tools)` : 'FAILED') : 'NOT BUNDLED'}`);
+    console.log(`  No .cs Req   : ${result.checked.sourceCompilerNotRequired ? 'YES' : 'NO'}`);
+    for (const w of result.warnings) console.log(`  [WARN] ${w}`);
+    for (const e of result.errors) console.error(`  [ERROR] ${e}`);
   } else {
-    console.log(`DI Dive v${result.version} Staged -> ${result.outDir}`);
-    console.log(`  Files : ${result.fileCount}`);
-    console.log(`  Size  : ${(result.totalBytes / 1048576).toFixed(2)} MB`);
-    console.log(`  SEA   : ${result.seaCompile.compiled ? result.seaCompile.binary : result.seaCompile.reason}`);
+    console.log(`DI Dive v${result.version} Staged -> ${result.outDir} (${result.ok ? 'OK' : 'FAIL'})`);
+    console.log(`  Files        : ${result.fileCount}`);
+    console.log(`  Size         : ${(result.totalBytes / 1048576).toFixed(2)} MB`);
+    console.log(`  Bundled Node : ${result.bundledNode ? result.releaseManifest.bundledNodePath : 'no'}`);
+    console.log(`  Launcher     : ${result.launcherExe}`);
+    console.log(`  SEA          : ${result.seaCompile.compiled ? result.seaCompile.binary : result.seaCompile.reason}`);
+    for (const e of (result.errors || [])) console.error(`  [ERROR] ${e}`);
   }
 
   if (!result.ok) {
@@ -767,5 +1019,6 @@ module.exports = {
   buildLauncherCmd,
   buildBootstrapPs1,
   verifyProject,
-  stageWindowsBundle
+  stageWindowsBundle,
+  verifyStagedBundle
 };

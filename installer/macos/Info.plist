@@ -19,9 +19,9 @@
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.2.0-preview.8</string>
+  <string>0.4.1</string>
   <key>CFBundleVersion</key>
-  <string>0.2.0</string>
+  <string>0.4.1</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>
@@ -59,10 +59,10 @@
   <key>SUFeedURL</key>
   <string>https://github.com/Yusufchy/di-dive/releases/latest/download/appcast.xml</string>
   <key>SUEnableAutomaticChecks</key>
-  <true/>
+  <false/>
   <key>SUScheduledCheckInterval</key>
   <integer>86400</integer>
   <key>SUPublicEDKey</key>
-  <string>REPLACE_WITH_SPARKLE_ED25519_PUBLIC_KEY</string>
+  <string></string>
 </dict>
 </plist>

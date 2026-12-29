@@ -148,27 +148,50 @@ function mapDomRectToScreen(domRect, viewportMeta = {}) {
   const safeWinX = Number.isFinite(winX) ? winX : 0;
   const safeWinY = Number.isFinite(winY) ? winY : 0;
 
-  const outerH = Number(meta.outerHeight ?? meta.windowOuterHeight ?? meta.bounds?.height);
-  const innerH = Number(meta.innerHeight ?? meta.windowInnerHeight);
-  const rawBottomBorder = Number(meta.frameBottomBorder ?? 0);
-  const frameBottomBorder = Number.isFinite(rawBottomBorder) && rawBottomBorder > 0 ? Math.round(rawBottomBorder) : 0;
+  const hasViewportScreenX =
+    meta.viewportScreenX !== undefined &&
+    meta.viewportScreenX !== null &&
+    Number.isFinite(Number(meta.viewportScreenX));
+  const hasViewportScreenY =
+    meta.viewportScreenY !== undefined &&
+    meta.viewportScreenY !== null &&
+    Number.isFinite(Number(meta.viewportScreenY));
 
   let chromeTopOffset = 0;
-  if (meta.chromeTopOffset !== undefined && meta.chromeTopOffset !== null && Number.isFinite(Number(meta.chromeTopOffset))) {
-    chromeTopOffset = Math.max(0, Math.round(Number(meta.chromeTopOffset)));
-  } else if (Number.isFinite(outerH) && Number.isFinite(innerH) && outerH > 0 && innerH > 0) {
-    chromeTopOffset = Math.max(0, Math.max(0, outerH - Math.round(innerH * dpr)) - frameBottomBorder);
+  let originY;
+  if (hasViewportScreenY) {
+    originY = Number(meta.viewportScreenY);
+    chromeTopOffset = Math.max(0, Math.round(originY - safeWinY));
+  } else {
+    const outerH = Number(meta.outerHeight ?? meta.windowOuterHeight ?? meta.bounds?.height);
+    const innerH = Number(meta.innerHeight ?? meta.windowInnerHeight);
+    const rawBottomBorder = Number(meta.frameBottomBorder ?? 0);
+    const frameBottomBorder = Number.isFinite(rawBottomBorder) && rawBottomBorder > 0 ? Math.round(rawBottomBorder) : 0;
+
+    if (meta.chromeTopOffset !== undefined && meta.chromeTopOffset !== null && Number.isFinite(Number(meta.chromeTopOffset))) {
+      chromeTopOffset = Math.max(0, Math.round(Number(meta.chromeTopOffset)));
+    } else if (Number.isFinite(outerH) && Number.isFinite(innerH) && outerH > 0 && innerH > 0) {
+      chromeTopOffset = Math.max(0, Math.max(0, outerH - Math.round(innerH * dpr)) - frameBottomBorder);
+    }
+    originY = safeWinY + chromeTopOffset;
   }
 
-  const outerW = Number(meta.outerWidth ?? meta.windowOuterWidth ?? meta.bounds?.width);
-  const innerW = Number(meta.innerWidth ?? meta.windowInnerWidth);
   let frameLeftBorder = 0;
-  if (meta.frameLeftBorder !== undefined && meta.frameLeftBorder !== null && Number.isFinite(Number(meta.frameLeftBorder))) {
-    frameLeftBorder = Math.max(0, Math.round(Number(meta.frameLeftBorder)));
-  } else if (meta.chromeLeftOffset !== undefined && meta.chromeLeftOffset !== null && Number.isFinite(Number(meta.chromeLeftOffset))) {
-    frameLeftBorder = Math.max(0, Math.round(Number(meta.chromeLeftOffset)));
-  } else if (Number.isFinite(outerW) && Number.isFinite(innerW) && outerW > 0 && innerW > 0) {
-    frameLeftBorder = Math.max(0, Math.round((outerW - Math.round(innerW * dpr)) / 2));
+  let originX;
+  if (hasViewportScreenX) {
+    originX = Number(meta.viewportScreenX);
+    frameLeftBorder = Math.max(0, Math.round(originX - safeWinX));
+  } else {
+    const outerW = Number(meta.outerWidth ?? meta.windowOuterWidth ?? meta.bounds?.width);
+    const innerW = Number(meta.innerWidth ?? meta.windowInnerWidth);
+    if (meta.frameLeftBorder !== undefined && meta.frameLeftBorder !== null && Number.isFinite(Number(meta.frameLeftBorder))) {
+      frameLeftBorder = Math.max(0, Math.round(Number(meta.frameLeftBorder)));
+    } else if (meta.chromeLeftOffset !== undefined && meta.chromeLeftOffset !== null && Number.isFinite(Number(meta.chromeLeftOffset))) {
+      frameLeftBorder = Math.max(0, Math.round(Number(meta.chromeLeftOffset)));
+    } else if (Number.isFinite(outerW) && Number.isFinite(innerW) && outerW > 0 && innerW > 0) {
+      frameLeftBorder = Math.max(0, Math.round((outerW - Math.round(innerW * dpr)) / 2));
+    }
+    originX = safeWinX + frameLeftBorder;
   }
 
   const domX = Number(rect.x ?? rect.left ?? 0);
@@ -176,8 +199,8 @@ function mapDomRectToScreen(domRect, viewportMeta = {}) {
   const domW = Number(rect.width ?? 0);
   const domH = Number(rect.height ?? 0);
 
-  const x = Math.round(safeWinX + frameLeftBorder + (Number.isFinite(domX) ? domX : 0) * dpr);
-  const y = Math.round(safeWinY + chromeTopOffset + (Number.isFinite(domY) ? domY : 0) * dpr);
+  const x = Math.round(originX + (Number.isFinite(domX) ? domX : 0) * dpr);
+  const y = Math.round(originY + (Number.isFinite(domY) ? domY : 0) * dpr);
   const width = Math.max(0, Math.round((Number.isFinite(domW) ? domW : 0) * dpr));
   const height = Math.max(0, Math.round((Number.isFinite(domH) ? domH : 0) * dpr));
   const cx = Math.round(x + width / 2);

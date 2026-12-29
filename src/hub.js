@@ -22,6 +22,8 @@ const crypto = require('node:crypto');
 const {
   SERVICE_NAME,
   VERSION,
+  BUILD_COMMIT,
+  PROTOCOL_VERSION,
   PROJECT_ROOT,
   STATE_DIR,
   HUB_HOST,
@@ -42,7 +44,7 @@ const {
 } = security;
 const { LocalTelemetry } = require('./telemetry');
 const { TOOLS, normalizeParams } = require('./tools');
-const { NativeBridge } = require('./native-bridge');
+const { NativeBridge, detectDeploymentMode } = require('./native-bridge');
 const {
   probeChromeHubs,
   adviseBrowserHandoff,
@@ -231,6 +233,10 @@ class DiDriveHub {
     this._companionDockPath = path.join(this.stateDir, 'companion-dock.json');
     this._companionDockState = this._loadCompanionDockPref();
     this._activeWindowCache = { ts: 0, win: null };
+    this._provenanceLedger = [];
+    this._provenanceLedgerMax = 200;
+    this._provenanceSeq = 0;
+    this._activeTaskId = null;
     this._lastTaintState = null;
     this.startedAt = Date.now();
 
@@ -689,6 +695,58 @@ class DiDriveHub {
     if (this.blockedWindows.length > 25) {
       this.blockedWindows.shift();
     }
+  }
+
+  _recordProvenance({
+    source,
+    sourceTool = '',
+    origin = 'desktop',
+    tainted = false,
+    ipi = null,
+    signals = [],
+    matchedRule = null,
+    ts = Date.now()
+  } = {}) {
+    this._provenanceSeq += 1;
+    const entry = Object.freeze({
+      seq: this._provenanceSeq,
+      taskId: this._activeTaskId || 'default',
+      source: String(source || security.PROVENANCE?.UNTRUSTED_UIA || 'UNTRUSTED_UIA'),
+      sourceTool: String(sourceTool || ''),
+      origin: redactSecretString(String(origin || 'desktop')).slice(0, 160),
+      tainted: Boolean(tainted),
+      ipi: ipi ? Object.freeze({ ...ipi, signals: Object.freeze([...(ipi.signals || signals || [])]) }) : null,
+      signals: Object.freeze([...(signals || ipi?.signals || [])]),
+      matchedRule: matchedRule || (ipi?.signals?.[0] || null),
+      ts: Number.isFinite(Number(ts)) ? Number(ts) : Date.now()
+    });
+    this._provenanceLedger.push(entry);
+    if (this._provenanceLedger.length > this._provenanceLedgerMax) {
+      this._provenanceLedger.splice(0, this._provenanceLedger.length - this._provenanceLedgerMax);
+    }
+    // Monotonic taint invariant: benign reads NEVER clear an active untrusted taint within the task window
+    if (entry.tainted) {
+      this._lastTaintState = {
+        ...entry,
+        tainted: true,
+        timestampMs: entry.ts
+      };
+    }
+    return entry;
+  }
+
+  _getActiveTaintState() {
+    if (this._lastTaintState?.tainted) {
+      return this._lastTaintState;
+    }
+    const currentTaskId = this._activeTaskId || 'default';
+    for (let i = this._provenanceLedger.length - 1; i >= 0; i--) {
+      const rec = this._provenanceLedger[i];
+      if (rec && rec.tainted && rec.taskId === currentTaskId) {
+        return rec;
+      }
+    }
+    return this._lastTaintState;
   }
 
   async _enforceSensitiveWindowGuard(toolName, params = {}, windowCtx = null) {
@@ -1239,7 +1297,7 @@ class DiDriveHub {
 
       // Gate 2b: Lightweight CaMeL taint policy (when exported by ./security)
       if (typeof security.evaluateCamelPolicy === 'function') {
-        const camelRes = security.evaluateCamelPolicy(name, params, this._lastTaintState);
+        const camelRes = security.evaluateCamelPolicy(name, params, this._getActiveTaintState());
         if (camelRes && (camelRes.allowed === false || camelRes.blocked === true)) {
           throw new Error(`[CaMeL Security Block] ${camelRes.reason || `Action "${name}" blocked by CaMeL taint policy.`}`);
         }
@@ -1449,30 +1507,29 @@ class DiDriveHub {
               ? res.elements.map((e) => `${e?.name || ''} ${e?.value || ''}`).join(' ')
               : '';
         const uiaIpi = detectPromptInjectionSignals(uiaTextSample);
-        if (uiaIpi.suspicious) {
-          const uiaOrigin = String(res?.window?.title || res?.window?.processName || 'desktop_ui_tree');
-          const prov =
-            typeof security.createProvenanceRecord === 'function'
-              ? security.createProvenanceRecord(
-                  security.PROVENANCE?.UNTRUSTED_UIA || 'UNTRUSTED_UIA',
-                  uiaTextSample
-                )
-              : {
-                  source: security.PROVENANCE?.UNTRUSTED_UIA || 'UNTRUSTED_UIA',
-                  tainted: true,
-                  ipi: { ...uiaIpi, detected: true },
-                  ts: Date.now()
-                };
-          this._lastTaintState = {
-            ...prov,
-            tainted: true,
-            origin: uiaOrigin,
-            sourceTool: 'desktop_ui_tree',
-            signals: uiaIpi.signals,
-            matchedRule: uiaIpi.signals[0] || 'ipi_detected',
-            timestampMs: prov.ts
-          };
-        }
+        const uiaOrigin = String(res?.window?.title || res?.window?.processName || 'desktop_ui_tree');
+        const uiaProv =
+          typeof security.createProvenanceRecord === 'function'
+            ? security.createProvenanceRecord(
+                security.PROVENANCE?.UNTRUSTED_UIA || 'UNTRUSTED_UIA',
+                uiaTextSample
+              )
+            : {
+                source: security.PROVENANCE?.UNTRUSTED_UIA || 'UNTRUSTED_UIA',
+                tainted: Boolean(uiaIpi.suspicious),
+                ipi: { ...uiaIpi, detected: Boolean(uiaIpi.suspicious) },
+                ts: Date.now()
+              };
+        this._recordProvenance({
+          source: uiaProv.source,
+          sourceTool: 'desktop_ui_tree',
+          origin: uiaOrigin,
+          tainted: Boolean(uiaProv.tainted || uiaIpi.suspicious),
+          ipi: uiaProv.ipi,
+          signals: uiaIpi.signals,
+          matchedRule: uiaIpi.signals[0] || (uiaIpi.suspicious ? 'ipi_detected' : null),
+          ts: uiaProv.ts
+        });
         const elementCount = Array.isArray(res?.elements) ? res.elements.length : Number(res?.elementCount || 0);
         const sparseUia = elementCount <= 6;
         const escalationHint = sparseUia
@@ -1533,29 +1590,28 @@ class DiDriveHub {
         const res = await this.native.call('clipboard', { action, text: params.text || '' }, timeoutMs);
         if (action !== 'set') {
           const analysis = detectPromptInjectionSignals(res?.text || '');
-          if (analysis.suspicious) {
-            const prov =
-              typeof security.createProvenanceRecord === 'function'
-                ? security.createProvenanceRecord(
-                    security.PROVENANCE?.UNTRUSTED_CLIPBOARD || 'UNTRUSTED_CLIPBOARD',
-                    res?.text || ''
-                  )
-                : {
-                    source: security.PROVENANCE?.UNTRUSTED_CLIPBOARD || 'UNTRUSTED_CLIPBOARD',
-                    tainted: true,
-                    ipi: { ...analysis, detected: true },
-                    ts: Date.now()
-                  };
-            this._lastTaintState = {
-              ...prov,
-              tainted: true,
-              origin: 'windows-clipboard',
-              sourceTool: 'desktop_clipboard',
-              signals: analysis.signals,
-              matchedRule: analysis.signals[0] || 'ipi_detected',
-              timestampMs: prov.ts
-            };
-          }
+          const clipProv =
+            typeof security.createProvenanceRecord === 'function'
+              ? security.createProvenanceRecord(
+                  security.PROVENANCE?.UNTRUSTED_CLIPBOARD || 'UNTRUSTED_CLIPBOARD',
+                  res?.text || ''
+                )
+              : {
+                  source: security.PROVENANCE?.UNTRUSTED_CLIPBOARD || 'UNTRUSTED_CLIPBOARD',
+                  tainted: Boolean(analysis.suspicious),
+                  ipi: { ...analysis, detected: Boolean(analysis.suspicious) },
+                  ts: Date.now()
+                };
+          this._recordProvenance({
+            source: clipProv.source,
+            sourceTool: 'desktop_clipboard',
+            origin: 'windows-clipboard',
+            tainted: Boolean(clipProv.tainted || analysis.suspicious),
+            ipi: clipProv.ipi,
+            signals: analysis.signals,
+            matchedRule: analysis.signals[0] || (analysis.suspicious ? 'ipi_detected' : null),
+            ts: clipProv.ts
+          });
           return { ...res, injectionCheck: analysis };
         }
         return res;
@@ -1978,23 +2034,58 @@ class DiDriveHub {
       throw new Error('Parameter "text" must be a non-empty string for desktop_smart_paste.');
     }
 
+    const isMac = process.platform === 'darwin';
+    const selectAllKeys = isMac ? 'Cmd+A' : 'Ctrl+A';
+    const pasteKeys = isMac ? 'Cmd+V' : 'Ctrl+V';
+
     const restoreClipboard = params.restoreClipboard !== false;
+    const allowClipboardLoss = Boolean(params.allowClipboardLoss === true);
     let previousClipboard = '';
+    let richSnapshot = null;
+    let backupMode = 'skipped';
     let hadPreviousRead = false;
     let clipboardRestored = false;
 
     if (restoreClipboard) {
       try {
-        const prev = await this.native.call('clipboard', { action: 'get' }, Math.min(4000, timeoutMs));
-        if (prev && typeof prev.text === 'string') {
-          previousClipboard = prev.text;
+        const snap = await this.native.call('clipboard', { action: 'snapshot' }, Math.min(4000, timeoutMs));
+        if (
+          snap &&
+          snap.ok !== false &&
+          (typeof snap.snapshotId === 'string' && snap.snapshotId.length > 0 ||
+            snap.snapshot !== undefined ||
+            snap.richSnapshot === true ||
+            Array.isArray(snap.formats))
+        ) {
+          richSnapshot = snap;
           hadPreviousRead = true;
+          backupMode = 'rich_snapshot';
         }
-      } catch (_e) {
-        hadPreviousRead = false;
+      } catch (_snapErr) {
+        richSnapshot = null;
+      }
+
+      if (!hadPreviousRead) {
+        try {
+          const prev = await this.native.call('clipboard', { action: 'get' }, Math.min(4000, timeoutMs));
+          if (prev && prev.ok !== false && typeof prev.text === 'string') {
+            previousClipboard = prev.text;
+            hadPreviousRead = true;
+            backupMode = 'text';
+          }
+        } catch (_e) {
+          hadPreviousRead = false;
+        }
+      }
+
+      if (!hadPreviousRead && !allowClipboardLoss) {
+        throw new Error(
+          'desktop_smart_paste refused destructive clipboard overwrite: could not back up previous clipboard (pass allowClipboardLoss: true to proceed anyway).'
+        );
       }
     }
 
+    let pasteHotkeyResult = null;
     try {
       opts.signal?.throwIfAborted();
       this._loadSafetyStateFromDisk();
@@ -2022,7 +2113,7 @@ class DiDriveHub {
       }
 
       if (params.clearFirst) {
-        await this.native.call('hotkey', { keys: 'Ctrl+A' }, Math.min(4000, timeoutMs));
+        await this.native.call('hotkey', { keys: selectAllKeys }, Math.min(4000, timeoutMs));
         await new Promise((r) => setTimeout(r, 25));
         await this.native.call('hotkey', { keys: 'Backspace' }, Math.min(4000, timeoutMs));
         await new Promise((r) => setTimeout(r, 25));
@@ -2036,7 +2127,7 @@ class DiDriveHub {
 
       await this.native.call('clipboard', { action: 'set', text }, Math.min(5000, timeoutMs));
       await new Promise((r) => setTimeout(r, 60));
-      await this.native.call('hotkey', { keys: 'Ctrl+V' }, Math.min(5000, timeoutMs));
+      pasteHotkeyResult = await this.native.call('hotkey', { keys: pasteKeys }, Math.min(5000, timeoutMs));
       await new Promise((r) => setTimeout(r, 120));
 
       if (params.submit === true) {
@@ -2045,21 +2136,34 @@ class DiDriveHub {
     } finally {
       if (restoreClipboard && hadPreviousRead) {
         try {
-          await this.native.call('clipboard', { action: 'set', text: previousClipboard }, 4000);
-          clipboardRestored = true;
+          if (backupMode === 'rich_snapshot' && richSnapshot) {
+            const restoreReq = { action: 'restore_snapshot' };
+            if (richSnapshot.snapshotId) restoreReq.snapshotId = richSnapshot.snapshotId;
+            if (richSnapshot.snapshot !== undefined) restoreReq.snapshot = richSnapshot.snapshot;
+            const restored = await this.native.call('clipboard', restoreReq, 4000);
+            clipboardRestored = restored?.ok !== false;
+          } else {
+            await this.native.call('clipboard', { action: 'set', text: previousClipboard }, 4000);
+            clipboardRestored = true;
+          }
         } catch (_restoreErr) {
           clipboardRestored = false;
         }
       }
     }
 
+    const pasteVerified = Boolean(pasteHotkeyResult?.pasteVerified === true || pasteHotkeyResult?.verified === true);
     return {
       ok: true,
       pasted: true,
+      pasteDispatched: true,
+      pasteVerified,
+      shortcutUsed: pasteKeys,
       length: text.length,
       clearedFirst: Boolean(params.clearFirst),
       submitted: params.submit === true,
       clipboardBackedUp: hadPreviousRead,
+      clipboardBackupMode: backupMode,
       clipboardRestored
     };
   }
@@ -2101,11 +2205,36 @@ class DiDriveHub {
       timeoutMs
     );
 
+    const nativeObj = res && typeof res === 'object' ? res : {};
+    const confirmationRequested = Boolean(confirm);
+    const hasExplicitDialogClosed = typeof nativeObj.dialogClosed === 'boolean';
+    const dialogClosed = hasExplicitDialogClosed ? nativeObj.dialogClosed : null;
+    const buttonInvoked =
+      typeof nativeObj.buttonInvoked === 'boolean'
+        ? nativeObj.buttonInvoked
+        : Boolean(confirmationRequested && (nativeObj.confirmed === true || dialogClosed === true));
+    const confirmFailedToClose = confirmationRequested && dialogClosed === false;
+    const ok = nativeObj.ok !== false && !confirmFailedToClose;
+    const confirmed = confirmationRequested
+      ? (confirmFailedToClose ? false : Boolean(nativeObj.confirmed !== false && ok))
+      : false;
+    const selectionVerified = Boolean(
+      ok && (confirmationRequested ? (hasExplicitDialogClosed ? dialogClosed === true : confirmed) : true)
+    );
+
     return {
-      ok: true,
+      ...nativeObj,
+      ok,
       filePath: resolvedPath,
-      confirm,
-      ...(res && typeof res === 'object' ? res : {})
+      confirm: confirmationRequested,
+      confirmationRequested,
+      buttonInvoked,
+      confirmed,
+      dialogClosed,
+      selectionVerified,
+      ...(confirmFailedToClose && !nativeObj.error
+        ? { error: 'File dialog remained open after confirmation was requested.' }
+        : {})
     };
   }
 
@@ -2175,13 +2304,22 @@ class DiDriveHub {
       } catch (_e) {}
     }
 
+    const captureOk = res?.ok !== false && res?.abortedByKillSwitch !== true;
     return {
-      ok: res?.ok !== false,
+      ok: captureOk,
       wavPath: redactSecretString(capturedPath),
       durationSec: Number.isFinite(Number(res?.durationSec)) ? Number(res.durationSec) : durationSec,
       ...(Number.isFinite(Number(res?.durationMs)) ? { durationMs: Number(res.durationMs) } : {}),
+      ...(Number.isFinite(Number(res?.actualDurationMs)) ? { actualDurationMs: Number(res.actualDurationMs) } : {}),
       ...(Number.isFinite(Number(res?.sampleRate)) ? { sampleRate: Number(res.sampleRate) } : {}),
       ...(Number.isFinite(Number(res?.channels)) ? { channels: Number(res.channels) } : {}),
+      ...(typeof res?.silent === 'boolean' ? { silent: res.silent } : {}),
+      ...(typeof res?.abortedByKillSwitch === 'boolean' ? { abortedByKillSwitch: res.abortedByKillSwitch } : {}),
+      ...(Number.isFinite(Number(res?.peakLevel)) ? { peakLevel: Number(res.peakLevel) } : {}),
+      ...(Number.isFinite(Number(res?.rmsLevel)) ? { rmsLevel: Number(res.rmsLevel) } : {}),
+      ...(res?.engine ? { engine: String(res.engine) } : {}),
+      ...(res?.status ? { status: String(res.status) } : {}),
+      ...(Number.isFinite(Number(res?.capturedFrames)) ? { capturedFrames: Number(res.capturedFrames) } : {}),
       bytes,
       prunedFiles,
       ...(res?.reason ? { reason: redactSecretString(String(res.reason)).slice(0, 160) } : {}),
@@ -2201,10 +2339,18 @@ class DiDriveHub {
     opts.signal?.throwIfAborted();
     const res = await this.native.call('ocr_region', req, timeoutMs);
 
-    const winSafety = checkWindowSafety(res?.window);
+    const ocrWindowIdentity = res?.window && typeof res.window === 'object'
+      ? res.window
+      : res?.activeWindow && typeof res.activeWindow === 'object'
+        ? res.activeWindow
+        : (res?.windowTitle || res?.title || res?.processName)
+          ? { title: res?.windowTitle || res?.title || '', processName: res?.processName || '' }
+          : null;
+    const winSafety = checkWindowSafety(ocrWindowIdentity);
     if (winSafety.blocked) {
       this.paused = true;
       this.pauseReason = `sensitive_window:${winSafety.matchedPattern}`;
+      this._persistSafetyState();
       this._recordBlockedWindow(winSafety, 'desktop_ocr_region');
       this._syncNativeSafety('pause', this.pauseReason).catch(() => {});
       throw new Error(`[Sensitive Window Auto-Pause] ${winSafety.reason}`);
@@ -2216,8 +2362,8 @@ class DiDriveHub {
         ? res.lines.map((l) => (typeof l === 'string' ? l : String(l?.text || ''))).join('\n')
         : '';
     const ocrOrigin = String(
-      res?.window?.title ||
-      res?.window?.processName ||
+      ocrWindowIdentity?.title ||
+      ocrWindowIdentity?.processName ||
       params.titleContains ||
       params.processName ||
       'desktop_ocr_region'
@@ -2255,17 +2401,17 @@ class DiDriveHub {
             ts: Date.now()
           };
 
-    if (provenanceRecord.tainted || provenanceRecord.ipi?.detected || provenanceRecord.ipi?.suspicious) {
-      this._lastTaintState = {
-        ...provenanceRecord,
-        tainted: true,
-        origin: ocrOrigin,
-        sourceTool: 'desktop_ocr_region',
-        signals: provenanceRecord.ipi?.signals || [],
-        matchedRule: provenanceRecord.ipi?.signals?.[0] || 'ipi_detected',
-        timestampMs: provenanceRecord.ts
-      };
-    }
+    const isOcrTainted = Boolean(provenanceRecord.tainted || provenanceRecord.ipi?.detected || provenanceRecord.ipi?.suspicious);
+    this._recordProvenance({
+      source: provenanceRecord.source,
+      sourceTool: 'desktop_ocr_region',
+      origin: ocrOrigin,
+      tainted: isOcrTainted,
+      ipi: provenanceRecord.ipi,
+      signals: provenanceRecord.ipi?.signals || [],
+      matchedRule: isOcrTainted ? (provenanceRecord.ipi?.signals?.[0] || 'ipi_detected') : null,
+      ts: provenanceRecord.ts
+    });
 
     const out = {
       ...(res && typeof res === 'object' ? res : {}),
@@ -2346,82 +2492,101 @@ class DiDriveHub {
   }
 
   async _verifyBatchStepPostCondition(verifyAfter, hadPreShotBaseline, opts = {}) {
+    if (!verifyAfter || typeof verifyAfter !== 'object' || Array.isArray(verifyAfter)) {
+      return { matched: false, reason: 'Invalid verifyAfter specification.' };
+    }
     const maxWait = Math.max(100, Math.min(30000, Number(verifyAfter.timeoutMs) || 2000));
     const interval = Math.min(150, Math.max(50, Math.floor(maxWait / 3)));
     const checks = [];
 
     if (verifyAfter.windowTitle || verifyAfter.processName) {
-      checks.push(async (remainingMs) => {
-        const started = Date.now();
-        while (Date.now() - started < Math.max(100, remainingMs)) {
-          opts.signal?.throwIfAborted();
-          const list = await this.native.call(
-            'list_windows',
-            { filter: verifyAfter.windowTitle || verifyAfter.processName },
-            3000
-          );
-          const match = (list?.windows || []).find((w) => {
-            const okT =
-              !verifyAfter.windowTitle ||
-              String(w.title || '').toLowerCase().includes(String(verifyAfter.windowTitle).toLowerCase());
-            const okP =
-              !verifyAfter.processName ||
-              String(w.processName || '').toLowerCase().includes(String(verifyAfter.processName).toLowerCase());
-            return okT && okP;
-          });
-          if (match) return true;
-          await new Promise((r) => setTimeout(r, Math.min(interval, Math.max(25, remainingMs - (Date.now() - started)))));
+      checks.push({
+        label: `window(${verifyAfter.windowTitle || verifyAfter.processName})`,
+        run: async (remainingMs) => {
+          const started = Date.now();
+          while (Date.now() - started < Math.max(100, remainingMs)) {
+            opts.signal?.throwIfAborted();
+            const list = await this.native.call(
+              'list_windows',
+              { filter: verifyAfter.windowTitle || verifyAfter.processName },
+              3000
+            );
+            const match = (list?.windows || []).find((w) => {
+              const okT =
+                !verifyAfter.windowTitle ||
+                String(w.title || '').toLowerCase().includes(String(verifyAfter.windowTitle).toLowerCase());
+              const okP =
+                !verifyAfter.processName ||
+                String(w.processName || '').toLowerCase().includes(String(verifyAfter.processName).toLowerCase());
+              return okT && okP;
+            });
+            if (match) return true;
+            await new Promise((r) => setTimeout(r, Math.min(interval, Math.max(25, remainingMs - (Date.now() - started)))));
+          }
+          return false;
         }
-        return false;
       });
     }
 
     if (verifyAfter.elementExists) {
-      checks.push(async (remainingMs) => {
-        const started = Date.now();
-        while (Date.now() - started < Math.max(100, remainingMs)) {
-          opts.signal?.throwIfAborted();
-          const found = await this.native.call(
-            'find_elements',
-            {
-              query: String(verifyAfter.elementExists),
-              role: verifyAfter.role ? String(verifyAfter.role) : '',
-              refresh: true
-            },
-            3000
-          );
-          if (found && found.count > 0) return true;
-          await new Promise((r) => setTimeout(r, Math.min(interval, Math.max(25, remainingMs - (Date.now() - started)))));
+      checks.push({
+        label: `elementExists("${verifyAfter.elementExists}")`,
+        run: async (remainingMs) => {
+          const started = Date.now();
+          while (Date.now() - started < Math.max(100, remainingMs)) {
+            opts.signal?.throwIfAborted();
+            const found = await this.native.call(
+              'find_elements',
+              {
+                query: String(verifyAfter.elementExists),
+                role: verifyAfter.role ? String(verifyAfter.role) : '',
+                refresh: true
+              },
+              3000
+            );
+            if (found && found.count > 0) return true;
+            await new Promise((r) => setTimeout(r, Math.min(interval, Math.max(25, remainingMs - (Date.now() - started)))));
+          }
+          return false;
         }
-        return false;
       });
     }
 
     if (verifyAfter.screenChanged === true) {
-      checks.push(async (remainingMs) => {
-        const minTiles = Math.max(1, Number(verifyAfter.minChangedTiles) || 1);
-        if (!hadPreShotBaseline) {
-          await this.native.call('screenshot', { maxWidth: 640, format: 'jpeg', quality: 60 }, 5000);
+      checks.push({
+        label: 'screenChanged',
+        run: async (remainingMs) => {
+          const minTiles = Math.max(1, Number(verifyAfter.minChangedTiles) || 1);
+          if (!hadPreShotBaseline) {
+            await this.native.call('screenshot', { maxWidth: 640, format: 'jpeg', quality: 60 }, 5000);
+          }
+          const started = Date.now();
+          while (Date.now() - started < Math.max(100, remainingMs)) {
+            opts.signal?.throwIfAborted();
+            const shot = await this.native.call('screenshot', { maxWidth: 640, format: 'jpeg', quality: 60 }, 5000);
+            if (shot?.delta?.hadPreviousFrame && shot.delta.changedTiles >= minTiles) return true;
+            await new Promise((r) => setTimeout(r, Math.min(interval, Math.max(25, remainingMs - (Date.now() - started)))));
+          }
+          return false;
         }
-        const started = Date.now();
-        while (Date.now() - started < Math.max(100, remainingMs)) {
-          opts.signal?.throwIfAborted();
-          const shot = await this.native.call('screenshot', { maxWidth: 640, format: 'jpeg', quality: 60 }, 5000);
-          if (shot?.delta?.hadPreviousFrame && shot.delta.changedTiles >= minTiles) return true;
-          await new Promise((r) => setTimeout(r, Math.min(interval, Math.max(25, remainingMs - (Date.now() - started)))));
-        }
-        return false;
       });
     }
 
-    if (checks.length === 0) return { matched: true };
+    if (checks.length === 0) {
+      return {
+        matched: false,
+        reason: 'Empty verifyAfter object: specify at least one valid assertion (windowTitle, processName, elementExists, or screenChanged: true).'
+      };
+    }
     const startedAll = Date.now();
     for (const check of checks) {
       const remaining = Math.max(100, maxWait - (Date.now() - startedAll));
-      const ok = await check(remaining);
-      if (!ok) return { matched: false };
+      const ok = await check.run(remaining);
+      if (!ok) {
+        return { matched: false, reason: `Post-condition verification failed: ${check.label}` };
+      }
     }
-    return { matched: true };
+    return { matched: true, reason: null };
   }
 
   async _handleBatchActions(params, timeoutMs, opts = {}) {
@@ -2552,7 +2717,7 @@ class DiDriveHub {
             throw new Error(`[Safety Block] ${stepRisk.reason}`);
           }
           if (typeof security.evaluateCamelPolicy === 'function') {
-            const camelRes = security.evaluateCamelPolicy(mappedTool, normalizedStepParams, this._lastTaintState);
+            const camelRes = security.evaluateCamelPolicy(mappedTool, normalizedStepParams, this._getActiveTaintState());
             if (camelRes && (camelRes.allowed === false || camelRes.blocked === true)) {
               throw new Error(`[CaMeL Security Block] ${camelRes.reason || `Action "${mappedTool}" blocked by CaMeL taint policy.`}`);
             }
@@ -2597,25 +2762,52 @@ class DiDriveHub {
             check = await this._verifyBatchStepPostCondition(verifyAfter, hadPreShotBaseline, opts);
           }
           const verified = Boolean(check.matched);
+          const verifyReason = check.reason || (verified ? null : 'Post-condition verification failed');
+          const stepOk = stepRes?.ok !== false && (!verifyAfter || verified === true);
           this._emitBatchStepProgress({
             step: i + 1,
             totalSteps: steps.length,
             action: rawAction,
             tool: mappedTool || rawAction,
-            status: verified ? 'verified' : 'verify_failed',
+            status: stepOk ? 'verified' : 'verify_failed',
             verified,
-            retried
+            retried,
+            ...(stepOk ? {} : { error: verifyReason })
           });
-          results.push({ step: i + 1, action: rawAction, ok: true, result: stepRes, verified, retried });
+          results.push({
+            step: i + 1,
+            action: rawAction,
+            ok: stepOk,
+            executed: true,
+            result: stepRes,
+            verified,
+            retried,
+            ...(stepOk ? {} : { error: verifyReason || 'Post-condition verification failed' })
+          });
+          if (!stepOk && !continueOnError) {
+            break;
+          }
         } else {
+          const stepOk = stepRes?.ok !== false;
           this._emitBatchStepProgress({
             step: i + 1,
             totalSteps: steps.length,
             action: rawAction,
             tool: mappedTool || rawAction,
-            status: 'done'
+            status: stepOk ? 'done' : 'failed',
+            ...(stepOk ? {} : { error: stepRes?.error || 'Step returned ok=false' })
           });
-          results.push({ step: i + 1, action: rawAction, ok: true, result: stepRes });
+          results.push({
+            step: i + 1,
+            action: rawAction,
+            ok: stepOk,
+            executed: true,
+            result: stepRes,
+            ...(stepOk ? {} : { error: stepRes?.error || 'Step returned ok=false' })
+          });
+          if (!stepOk && !continueOnError) {
+            break;
+          }
         }
       } catch (err) {
         const msg = err?.message || String(err);
@@ -2861,10 +3053,18 @@ class DiDriveHub {
         ? this.hostRouter.getStatus()
         : { preferredHost: 'auto', activeHost: ag.running ? 'antigravity' : null, activeHostLabel: ag.running ? 'Antigravity' : null, supportsAudioInput: Boolean(ag.running), zeroApiKeyReady: Boolean(ag.running), hosts: {} };
       const activeWindow = await this._getActiveWindowCached();
+      const voiceStatus = voiceEngine.getVoiceEngineStatus();
+      const deploymentMode = this.native?.deploymentMode || detectDeploymentMode().deploymentMode;
       sendJson(res, 200, {
         ok: true,
         service: SERVICE_NAME,
         version: VERSION,
+        buildCommit: BUILD_COMMIT,
+        protocolVersion: PROTOCOL_VERSION,
+        nativeVersion: this.native?.readyInfo?.version || null,
+        runtimeCompatible: true,
+        restartRequired: false,
+        deploymentMode,
         host: this.host,
         port: this.port,
         paused: this.paused,
@@ -2899,7 +3099,24 @@ class DiDriveHub {
         ),
         voicePipelineRevision: "2026-12-29-zero-key-v4",
         providerHealth: getAllProviderHealth(),
-        voiceEngine: voiceEngine.getVoiceEngineStatus(),
+        voiceEngine: voiceStatus,
+        captureState: voiceStatus.captureState,
+        firstFrameReceived: Boolean(voiceStatus.firstFrameReceived),
+        nativeVoiceAvailable: Boolean(voiceStatus.nativeVoiceAvailable),
+        voiceStates: voiceEngine.VOICE_STATES,
+        voiceDiagnostics: {
+          captureState: voiceStatus.captureState,
+          firstFrameReceived: Boolean(voiceStatus.firstFrameReceived),
+          nativeVoiceAvailable: Boolean(voiceStatus.nativeVoiceAvailable),
+          localModelReady: Boolean(voiceStatus.localModelReady),
+          captureWorkerRunning: Boolean(voiceStatus.captureWorkerRunning),
+          captureWorkerWarm: Boolean(voiceStatus.captureWorkerWarm),
+          workerRunning: Boolean(voiceStatus.workerRunning),
+          workerWarm: Boolean(voiceStatus.workerWarm),
+          lastWorkerError: voiceStatus.lastWorkerError || null,
+          lastCaptureError: voiceStatus.lastCaptureError || null,
+          lastAudioDiagnostics: this._lastAudioDiagnostics
+        },
         lastAudioDiagnostics: this._lastAudioDiagnostics,
         swarmEnabled: true,
         maxSwarmWorkers: MAX_SWARM_CONCURRENCY,
@@ -3256,6 +3473,7 @@ class DiDriveHub {
       }
       if (method === 'GET' && pathname === '/api/voice/diagnostics') {
         const hostStatus = this.hostRouter.getStatus();
+        const voiceStatus = voiceEngine.getVoiceEngineStatus();
         sendJson(res,200,{
           ok:true,
           version:VERSION,
@@ -3272,7 +3490,24 @@ class DiDriveHub {
             ((process.env.GEMINI_API_KEY||process.env.GOOGLE_API_KEY)&&isGeminiApiAvailable()))
           ),
           providerHealth:getAllProviderHealth(),
-          voiceEngine:voiceEngine.getVoiceEngineStatus(),
+          voiceEngine:voiceStatus,
+          captureState:voiceStatus.captureState,
+          firstFrameReceived:Boolean(voiceStatus.firstFrameReceived),
+          nativeVoiceAvailable:Boolean(voiceStatus.nativeVoiceAvailable),
+          voiceStates:voiceEngine.VOICE_STATES,
+          voiceDiagnostics:{
+            captureState:voiceStatus.captureState,
+            firstFrameReceived:Boolean(voiceStatus.firstFrameReceived),
+            nativeVoiceAvailable:Boolean(voiceStatus.nativeVoiceAvailable),
+            localModelReady:Boolean(voiceStatus.localModelReady),
+            captureWorkerRunning:Boolean(voiceStatus.captureWorkerRunning),
+            captureWorkerWarm:Boolean(voiceStatus.captureWorkerWarm),
+            workerRunning:Boolean(voiceStatus.workerRunning),
+            workerWarm:Boolean(voiceStatus.workerWarm),
+            lastWorkerError:voiceStatus.lastWorkerError||null,
+            lastCaptureError:voiceStatus.lastCaptureError||null,
+            lastAudioDiagnostics:this._lastAudioDiagnostics
+          },
           lastAudioDiagnostics:this._lastAudioDiagnostics,
           antigravity:this._getAntigravityStatus(),
           pinnedConversationId:this._antigravityConversationId||null,
@@ -3368,6 +3603,7 @@ class DiDriveHub {
 
           // ZERO-KEY HOST-FIRST EXECUTION: Route directly to connected Local AI Host Agent!
           if(hasLocalHost){
+            voiceEngine.setCaptureState?.(voiceEngine.VOICE_STATES.EXECUTING, { firstFrameReceived: true });
             emit('transcribing',{narration:`Routing directly to ${activeLocalHost.label}...`});
             const result=await runVoiceAudioCommand(this,{
               audioBase64:clip.audioBase64,
@@ -3386,11 +3622,13 @@ class DiDriveHub {
               ttlMs:body.ttlMs,
               deadline:body.deadline
             });
+            voiceEngine.setCaptureState?.(result?.ok ? voiceEngine.VOICE_STATES.COMPLETED : voiceEngine.VOICE_STATES.FAILED, { firstFrameReceived: true });
             sendJson(res,200,{...result,correlationId},corsHeaders);
             return;
           }
 
           // Last-resort fallback ONLY when zero local AI hosts are ready
+          voiceEngine.setCaptureState?.(voiceEngine.VOICE_STATES.TRANSCRIBING, { firstFrameReceived: true });
           emit('transcribing',{narration:'Finalizing speech'});
           trace('TRANSCRIPTION_STARTED',{component:'stt',result:'ok'});
           let trans=null;
@@ -3674,7 +3912,7 @@ class DiDriveHub {
       });
     }
 
-    if (startNative && process.platform === 'win32' && this.native && typeof this.native.start === 'function') {
+    if (startNative && (process.platform === 'win32' || process.platform === 'darwin') && this.native && typeof this.native.start === 'function') {
       await this.native.start();
     }
 

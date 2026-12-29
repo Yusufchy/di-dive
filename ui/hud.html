@@ -1089,7 +1089,7 @@
       </details><details class="drawer">
         <summary>
           <span class="summary-left">Tools &amp; Browser Hubs</span>
-          <span class="summary-meta">22 desktop tools</span>
+          <span class="summary-meta">27 desktop tools</span>
         </summary>
         <div class="drawer-body">
           <div class="row-wrap" style="justify-content: space-between;">
@@ -1385,6 +1385,8 @@
         nativeMicLoaded:false,
         localVoiceModel: false,
         nativeCaptureAbort: null,
+        nativeCaptureConfirmed: false,
+        nativeCaptureStage: '',
         swarmMode: false,
         speakReplies: true,
         voiceLang: 'auto',
@@ -2043,6 +2045,7 @@
           const localVersion = document.getElementById('localVersion');
           if (localVersion) localVersion.textContent = 'DI Dive v' + (health.version || 'unknown') + ' · ' + (health.voicePipelineRevision || 'legacy') + ' | Local ' + window.location.host;
           const revMismatch = health.voicePipelineRevision !== EXPECTED_VOICE_REVISION;
+          const runtimeIncompatible = Boolean(health.restartRequired === true || health.runtimeCompatible === false);
           state.antigravityRunning = Boolean(health.antigravityRunning);
           state.antigravityVersion = health.antigravityVersion || '';
           state.zeroApiKeyReady = Boolean(health.zeroApiKeyReady ?? health.antigravityRunning);
@@ -2108,8 +2111,13 @@
           if (health.securityTransparency) {
             renderSecurityTransparency(health.securityTransparency);
           }
-          if (revMismatch && !state.killSwitch) {
-            showAlert('Version mismatch: HUD expects ' + EXPECTED_VOICE_REVISION + ', backend reports ' + (health.voicePipelineRevision || 'legacy') + '. Restart DI Dive from its desktop shortcut.');
+          if ((runtimeIncompatible || revMismatch) && !state.killSwitch) {
+            const mismatchParts = [];
+            if (health.restartRequired === true) mismatchParts.push('restart required');
+            if (health.runtimeCompatible === false) mismatchParts.push('runtime incompatible');
+            if (revMismatch) mismatchParts.push('HUD expects ' + EXPECTED_VOICE_REVISION + ', backend reports ' + (health.voicePipelineRevision || 'legacy'));
+            const mismatchDetail = health.compatibilityMessage || health.restartReason || mismatchParts.join(' · ');
+            showAlert('Version mismatch: ' + mismatchDetail + '. Restart DI Dive from its desktop shortcut to load the updated runtime.');
           } else if (!state.killSwitch) {
             showAlert('');
           }
@@ -2308,8 +2316,25 @@
 
       function handleActivityEvent(ev) {
         if(ev?.type==="native_voice" && state.nativeCaptureAbort){
-          if(ev.stage==="listening" && ev.device){try{localStorage.setItem("diDiveWorkingMic",ev.device);}catch{}}
+          if(ev.stage) state.nativeCaptureStage = String(ev.stage);
+          if(ev.stage==="listening"){
+            state.nativeCaptureConfirmed = true;
+            setListeningUI(true);
+            if(ev.device){try{localStorage.setItem("diDiveWorkingMic",ev.device);}catch{}}
+            const listenMsg = ev.narration || ('Listening' + (ev.device ? ': ' + ev.device : '…'));
+            el.voiceLiveText.textContent = listenMsg;
+            el.voiceTranscript.textContent = 'Direct Host Microphone (' + (state.activeHostLabel || 'Local Host') + '): ' + listenMsg;
+            setLiveAction(listenMsg, true);
+            return;
+          }
           if(ev.stage==="level"){
+            if(!state.nativeCaptureConfirmed){
+              state.nativeCaptureConfirmed = true;
+              setListeningUI(true);
+              el.voiceLiveText.textContent = 'Listening…';
+              el.voiceTranscript.textContent = 'Direct Host Microphone (' + (state.activeHostLabel || 'Local Host') + '): speak naturally in বাংলা, English, or Banglish.';
+              setLiveAction('Listening via active microphone…', true);
+            }
             const dbVal = Math.max(-75, Math.round(ev.db));
             document.getElementById("nativeMicMeter").value = dbVal;
             const warn = (ev.clippingPct > 2) ? ' ⚠ Clip' : ((ev.dropped > 0) ? ' ⚠ Drop' : '');
@@ -2319,10 +2344,24 @@
             }
             return;
           }
+          if(ev.stage==="speech"){
+            if(!state.nativeCaptureConfirmed){
+              state.nativeCaptureConfirmed = true;
+              setListeningUI(true);
+            }
+            el.voiceLiveText.textContent = ev.narration || 'Speech detected…';
+            setLiveAction(ev.narration || 'Speech detected…', true);
+            return;
+          }
+          if(ev.stage==="error" || ev.stage==="provider_error" || ev.stage==="capture_error"){
+            const failMsg = ev.narration || ('Voice failure at ' + ev.stage);
+            el.voiceLiveText.textContent = failMsg;
+            setLiveAction(failMsg, false);
+            return;
+          }
           if(ev.stage==="interim"||ev.stage==="final_preview"){if(ev.transcript){el.voiceLiveText.textContent=ev.transcript;el.voiceTranscript.textContent=ev.transcript;el.agentPromptInput.value=ev.transcript;}return;}
           if(ev.stage==="command"&&ev.transcript){el.voiceTranscript.textContent=ev.transcript;el.voiceLiveText.textContent=ev.transcript;el.agentPromptInput.value=ev.transcript;setLiveAction('Command received',true);return;}
-          el.voiceLiveText.textContent=ev.narration||"Listening";
-          setLiveAction(ev.narration||"Listening",true);
+          if(ev.narration){el.voiceLiveText.textContent=ev.narration;setLiveAction(ev.narration,true);}
           if(ev.stage==="transcribing"){setListeningUI(false);setBusy(true);}
           return;
         }
@@ -3175,12 +3214,16 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
         if(state.listening || state.busy || state.nativeCaptureAbort)return;
         const ctrl=new AbortController();
         state.nativeCaptureAbort=ctrl;
+        state.nativeCaptureConfirmed=false;
+        state.nativeCaptureStage='starting_capture';
         const isExp = Boolean(state.voiceExplicitNext);
         const voiceInput={explicit:isExp, source:isExp ? 'hud_mic' : 'handsfree'};
-        setListeningUI(true);
-        el.voiceTranscript.textContent='Direct Host Microphone (' + (state.activeHostLabel || 'Local Host') + '): speak naturally in বাংলা, English, or Banglish.';
-        setLiveAction('Listening via warm microphone…',true);
-        el.voiceLiveText.textContent='Listening…';
+        let hadFailure=false;
+        if(el.voiceLiveBar) el.voiceLiveBar.classList.add('visible');
+        if(el.micBtnLabel) el.micBtnLabel.textContent='Starting…';
+        el.voiceTranscript.textContent='Starting microphone capture...';
+        setLiveAction('Starting microphone capture...',true);
+        el.voiceLiveText.textContent='Starting microphone capture...';
         try {
           const commandId = 'nv_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
           const result=await apiFetch('/api/voice/native/command',{
@@ -3189,7 +3232,9 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
           });
           if(ctrl.signal.aborted)return;
           if(result.voiceUnavailable){
-            state.voiceFallbackThisTurn=true;showAlert(result.summary+" Browser speech fallback for this turn. Please repeat your command.");appendChatBubble("agent",result.summary);
+            hadFailure=true;
+            const failStage=result.stage||state.nativeCaptureStage||'provider_unavailable';
+            state.voiceFallbackThisTurn=true;showAlert('Voice failed ['+failStage+']: '+(result.summary||'Voice provider unavailable.')+' Browser speech fallback for this turn. Please repeat your command.');appendChatBubble("agent",result.summary||'Voice provider unavailable.');setLiveAction('Voice failed ('+failStage+')',false);
           }else if(result.ignored){
             appendChatBubble("agent",result.summary||"No intelligible command.");
             el.voiceTranscript.textContent=result.summary||'Unclear or unrelated speech ignored.';
@@ -3203,19 +3248,30 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
             const reply=result.replyText||result.summary||'No response.';
             appendChatBubble('agent',reply);
             el.voiceTranscript.textContent=reply;
-            if(result.ok===false){showAlert(reply);state.voiceSessionActive=false;}
+            if(result.ok===false){
+              hadFailure=true;
+              const failStage=result.stage||(state.nativeCaptureConfirmed?(state.nativeCaptureStage||'voice_execution'):'microphone_capture_start');
+              showAlert('Voice failed ['+failStage+']: '+reply);
+              setLiveAction('Voice failed ('+failStage+')',false);
+              state.voiceSessionActive=false;
+            }
             if(result.voiceEngine)appendLivePill('Voice engine: '+result.voiceEngine);
             renderTimeline(result.steps||state.liveSteps);
             speakReply(reply,result.language||result.detectedLang);
           }
         }catch(error){
           if(!ctrl.signal.aborted){
-            showAlert('Direct Voice: '+error.message+' — switch voice mode if needed.');
+            hadFailure=true;
+            const failStage=state.nativeCaptureConfirmed?(state.nativeCaptureStage||'voice_processing'):'microphone_capture_start';
+            const errMsg='Direct Voice failed ['+failStage+']: '+error.message+' — switch voice mode if needed.';
+            showAlert(errMsg);
+            el.voiceTranscript.textContent=errMsg;
+            setLiveAction('Voice failed ('+failStage+')',false);
             if(!state.handsFree)state.voiceSessionActive=false;
           }
         }finally{
           if(state.nativeCaptureAbort===ctrl){
-            state.nativeCaptureAbort=null;setListeningUI(false);setBusy(false);document.getElementById('nativeMicMeter').value=-75;document.getElementById('nativeMicLevel').textContent='Idle';setLiveAction('Ready',false);
+            state.nativeCaptureAbort=null;state.nativeCaptureConfirmed=false;state.nativeCaptureStage='';setListeningUI(false);setBusy(false);document.getElementById('nativeMicMeter').value=-75;document.getElementById('nativeMicLevel').textContent='Idle';if(!hadFailure)setLiveAction('Ready',false);
             if(voiceSessionMayResume()&&!state.speaking)scheduleMicResume(400);
           }
         }

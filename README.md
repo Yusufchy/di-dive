@@ -95,12 +95,12 @@ Explore the interactive tier walkthrough live at **[digitalintelligence.review/d
 
 Download directly from **[GitHub Releases](https://github.com/Yusufchy/di-dive/releases/latest)** or **[digitalintelligence.review/didive](https://digitalintelligence.review/didive)**:
 
-| Platform | 1-Click Download | Package Manager | Native Engine |
+| Platform | Direct Stable 1-Click Download | Package Manager Status | Native Engine |
 | :--- | :--- | :--- | :--- |
-| **Windows 10 / 11 (x64)** | [`DI-Dive-Setup.exe` (Zero-UAC User-Scope)](https://github.com/Yusufchy/di-dive/releases/latest) | `winget install DigitalIntelligenceReview.DIDive` | Win64 UIA · WASAPI Loopback · WinRT Local OCR · Chrome CDP |
-| **macOS 13+ (Universal2)** | [`DI-Dive-Universal.dmg` (Apple Silicon + Intel)](https://github.com/Yusufchy/di-dive/releases/latest) | `brew install --cask di-dive` | `AXUIElement` · `ScreenCaptureKit` · `CGEvent` · Apple Vision OCR |
+| **Windows 10 / 11 (x64)** | [`DI-Dive-Setup-x64.exe` (Zero-UAC, Bundled Node.js & `DI-Dive.exe`)](https://github.com/Yusufchy/di-dive/releases/latest/download/DI-Dive-Setup-x64.exe) | Pending public registry publication (manifests in [`packaging/winget/`](packaging/winget/)): `winget install DigitalIntelligenceReview.DIDive` | Win64 UIA · WASAPI Loopback · WinRT Local OCR · Chrome CDP |
+| **macOS 13+ (Universal2)** | [`DI-Dive-Universal.dmg` (Apple Silicon + Intel, Bundled Node.js)](https://github.com/Yusufchy/di-dive/releases/latest/download/DI-Dive-Universal.dmg) | Pending public registry publication (manifests in [`packaging/homebrew/`](packaging/homebrew/)): `brew install --cask di-dive` | `AXUIElement` · `ScreenCaptureKit` · `CGEvent` · Apple Vision OCR |
 
-> **First-Time Preview Note:** Preview builds publish directly from `.github/workflows/release-cross-platform.yml` on `windows-latest` and `macos-14` runners. Code-signing via Azure Trusted Signing and Apple Notarization activates automatically once signing certificates are configured in repository secrets.
+> **Unsigned Community Preview Notice:** Release installers are built and SHA-256 verified automatically by `.github/workflows/release-cross-platform.yml` on `windows-latest` and `macos-15-intel` runners with bundled Node.js runtimes (zero Node.js prerequisite on clean PCs). **Current binaries are unsigned community previews** until Azure Trusted Signing and Apple Developer ID / Notarization secrets are added to repository secrets — Windows SmartScreen or macOS Gatekeeper may display an unknown-publisher prompt on first launch. Verify downloads against `SHA256SUMS-windows.txt` and `SHA256SUMS-macos.txt` published alongside each release.
 
 ### Option B: Developer Source Install (60 Seconds)
 
@@ -259,7 +259,7 @@ OpenAI ChatGPT Skydive streams desktop video frames to a proprietary cloud model
 <details>
 <summary><strong>Zero-API-Key Local Host Routing: Do I need a separate paid API key to use DI Dive?</strong></summary>
 <br />
-No. All 22 MCP tools, Tier-0 Chrome CDP bridges, Tier-1 Windows UIA inspection/actuation, 8×8 tile delta screenshots, click-through overlays, and Dive Deck HUD routing through your already signed-in local AI coding host (Claude Code, OpenAI Codex CLI, Google Antigravity IDE, Gemini CLI, DeepSeek Harness, Windsurf, or VS Code) work at <strong>$0 extra API key cost</strong>. Supplying a cloud key is strictly optional for standalone cropped-region vision grounding (<code>desktop_vision_locate</code>) or cloud voice transcription.
+No. All 27 MCP tools, Tier-0 Chrome CDP bridges, Tier-1 Windows UIA inspection/actuation, 8×8 tile delta screenshots, click-through overlays, and Dive Deck HUD routing through your already signed-in local AI coding host (Claude Code, OpenAI Codex CLI, Google Antigravity IDE, Gemini CLI, DeepSeek Harness, Windsurf, or VS Code) work at <strong>$0 extra API key cost</strong>. Supplying a cloud key is strictly optional for standalone cropped-region vision grounding (<code>desktop_vision_locate</code>) or cloud voice transcription.
 </details>
 
 <details>

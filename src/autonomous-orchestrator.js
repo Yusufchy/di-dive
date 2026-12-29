@@ -182,9 +182,10 @@ function buildCapabilityManifest(runtime = {}) {
     ? Boolean(src.nativeReady)
     : status.nativeReady !== undefined
       ? Boolean(status.nativeReady)
-      : true;
-  const rawMode = String(src.autonomyMode ?? src.mode ?? status.autonomyMode ?? status.mode ?? 'auto').toLowerCase();
-  const autonomyMode = ['auto', 'ask', 'read_only'].includes(rawMode) ? rawMode : 'auto';
+      : 'unknown';
+  const rawModeVal = src.autonomyMode ?? src.mode ?? status.autonomyMode ?? status.mode;
+  const rawMode = rawModeVal !== undefined && rawModeVal !== null ? String(rawModeVal).toLowerCase().trim() : '';
+  const autonomyMode = ['auto', 'ask', 'read_only'].includes(rawMode) ? rawMode : 'unknown';
   const paused = Boolean(src.paused ?? status.paused ?? false);
   const killSwitchLatched = Boolean(src.killSwitchLatched ?? status.killSwitchLatched ?? false);
   const onlineHubs = normalizeOnlineHubs(
@@ -226,9 +227,10 @@ function buildCapabilityManifest(runtime = {}) {
     ? onlineHubs.map((h) => `:${h.port}`).join('/')
     : 'none';
   const activeLabel = activeWindow ? `"${activeWindow.replace(/"/g, "'")}"` : '"unknown"';
+  const nativeFlag = nativeReady === true ? 'ready' : nativeReady === false ? 'unavailable' : 'unknown';
   const flags = [
     diDiveOnline ? 'online' : 'offline',
-    `native=${nativeReady ? 'ready' : 'unavailable'}`,
+    `native=${nativeFlag}`,
     `mode=${autonomyMode}`,
     ...(paused ? ['paused=true'] : []),
     ...(killSwitchLatched ? ['killSwitch=true'] : []),
@@ -433,101 +435,140 @@ function matchProceduralSkill(utterance, foregroundApp = '', skills = []) {
   return best ? safeRedactDeep(best) : null;
 }
 
+function acquireSkillMemoryLock(lockPath, maxWaitMs = 400) {
+  const deadline = Date.now() + maxWaitMs;
+  const waitBuf = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+  while (true) {
+    try {
+      fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, ts: Date.now() }), { flag: 'wx', encoding: 'utf8' });
+      return true;
+    } catch (err) {
+      if (err && err.code !== 'EEXIST') return false;
+      try {
+        const st = fs.statSync(lockPath);
+        if (Date.now() - st.mtimeMs > 5000) {
+          try { fs.unlinkSync(lockPath); } catch (_u) {}
+          continue;
+        }
+      } catch (_stErr) {
+        continue;
+      }
+      if (Date.now() >= deadline) return false;
+      if (waitBuf) {
+        try { Atomics.wait(waitBuf, 0, 0, 5); } catch (_w) {}
+      }
+    }
+  }
+}
+
 /**
- * Records a verified procedural skill into `<stateDir>/skill-memory.json` with secret redaction
- * and max-100 FIFO/LRU eviction.
+ * Records a verified procedural skill into `<stateDir>/skill-memory.json` with secret redaction,
+ * taint refusal, atomic write serialization, and max-100 FIFO/LRU eviction.
  */
 function recordVerifiedSkill(stateDir, entry, nowMs = Date.now()) {
   const filePath = resolveSkillMemoryPath(stateDir);
+  if (entry && typeof entry === 'object' && (entry.tainted === true || entry.provenance?.tainted === true)) {
+    return { ok: false, path: filePath, reason: 'tainted_execution_refused', count: 0, evicted: 0 };
+  }
   const normalized = normalizeSkillEntry(entry, nowMs);
   if (!normalized) {
     return { ok: false, path: filePath, reason: 'invalid_skill_entry', count: 0, evicted: 0 };
   }
 
-  const existing = loadSkillMemory(stateDir);
-  const patternKey = normalized.intentPattern.normalize('NFKC').toLowerCase();
-  const appKey = normalized.app.normalize('NFKC').toLowerCase();
-  const nowIso = new Date(nowMs).toISOString();
-
-  let merged = false;
-  let savedRecord = null;
-  const updated = [];
-  for (const prev of existing) {
-    const prevPat = String(prev.intentPattern || '').normalize('NFKC').toLowerCase();
-    const prevApp = String(prev.app || '').normalize('NFKC').toLowerCase();
-    const hasStableId = Boolean(
-      normalized.id &&
-      prev.id &&
-      !normalized.id.includes('[REDACTED]') &&
-      !String(prev.id).includes('[REDACTED]')
-    );
-    const isSame = (hasStableId && prev.id === normalized.id) || (patternKey && prevPat === patternKey && prevApp === appKey);
-    if (isSame && !merged) {
-      merged = true;
-      savedRecord = {
-        ...prev,
-        ...normalized,
-        keywords: Array.from(new Set([...(prev.keywords || []), ...(normalized.keywords || [])])).slice(0, 24),
-        steps: normalized.steps.length ? normalized.steps : (prev.steps || []),
-        toolHint: normalized.toolHint || prev.toolHint || '',
-        verifiedAt: normalized.verifiedAt || nowIso,
-        lastUsedAt: nowIso,
-        useCount: (Number(prev.useCount) || 1) + 1
-      };
-    } else {
-      updated.push(prev);
-    }
-  }
-
-  if (!savedRecord) {
-    savedRecord = { ...normalized, lastUsedAt: normalized.lastUsedAt || nowIso };
-  }
-  // Always append new or re-verified skill at the tail so FIFO/LRU order stays MRU
-  updated.push(savedRecord);
-
-  // LRU / FIFO eviction: keep newest MAX_SKILL_MEMORY_ENTRIES skills
-  let evicted = 0;
-  let finalSkills = updated;
-  if (finalSkills.length > MAX_SKILL_MEMORY_ENTRIES) {
-    finalSkills = finalSkills
-      .map((item, idx) => ({
-        item,
-        idx,
-        ts: Date.parse(item.lastUsedAt || item.verifiedAt || '') || 0
-      }))
-      .sort((a, b) => (a.ts - b.ts) || (a.idx - b.idx))
-      .slice(finalSkills.length - MAX_SKILL_MEMORY_ENTRIES)
-      .map((entryWrap) => entryWrap.item);
-    evicted = updated.length - finalSkills.length;
-  }
-
-  const payload = JSON.stringify({
-    version: 1,
-    maxEntries: MAX_SKILL_MEMORY_ENTRIES,
-    updatedAt: nowIso,
-    skills: finalSkills
-  }, null, 2);
-
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    fs.writeFileSync(tmpPath, payload, 'utf8');
-    fs.renameSync(tmpPath, filePath);
-  } catch (_err) {
-    try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch (_cleanupErr) {}
-    fs.writeFileSync(filePath, payload, 'utf8');
-  }
+  const lockPath = `${filePath}.lock`;
+  const lockAcquired = acquireSkillMemoryLock(lockPath, 400);
 
-  return {
-    ok: true,
-    path: filePath,
-    skill: savedRecord,
-    count: finalSkills.length,
-    evicted
-  };
+  try {
+    const existing = loadSkillMemory(stateDir);
+    const patternKey = normalized.intentPattern.normalize('NFKC').toLowerCase();
+    const appKey = normalized.app.normalize('NFKC').toLowerCase();
+    const nowIso = new Date(nowMs).toISOString();
+
+    let merged = false;
+    let savedRecord = null;
+    const updated = [];
+    for (const prev of existing) {
+      const prevPat = String(prev.intentPattern || '').normalize('NFKC').toLowerCase();
+      const prevApp = String(prev.app || '').normalize('NFKC').toLowerCase();
+      const hasStableId = Boolean(
+        normalized.id &&
+        prev.id &&
+        !normalized.id.includes('[REDACTED]') &&
+        !String(prev.id).includes('[REDACTED]')
+      );
+      const isSame = (hasStableId && prev.id === normalized.id) || (patternKey && prevPat === patternKey && prevApp === appKey);
+      if (isSame && !merged) {
+        merged = true;
+        savedRecord = {
+          ...prev,
+          ...normalized,
+          keywords: Array.from(new Set([...(prev.keywords || []), ...(normalized.keywords || [])])).slice(0, 24),
+          steps: normalized.steps.length ? normalized.steps : (prev.steps || []),
+          toolHint: normalized.toolHint || prev.toolHint || '',
+          verifiedAt: normalized.verifiedAt || nowIso,
+          lastUsedAt: nowIso,
+          useCount: (Number(prev.useCount) || 1) + 1
+        };
+      } else {
+        updated.push(prev);
+      }
+    }
+
+    if (!savedRecord) {
+      savedRecord = { ...normalized, lastUsedAt: normalized.lastUsedAt || nowIso };
+    }
+    // Always append new or re-verified skill at the tail so FIFO/LRU order stays MRU
+    updated.push(savedRecord);
+
+    // LRU / FIFO eviction: keep newest MAX_SKILL_MEMORY_ENTRIES skills
+    let evicted = 0;
+    let finalSkills = updated;
+    if (finalSkills.length > MAX_SKILL_MEMORY_ENTRIES) {
+      finalSkills = finalSkills
+        .map((item, idx) => ({
+          item,
+          idx,
+          ts: Date.parse(item.lastUsedAt || item.verifiedAt || '') || 0
+        }))
+        .sort((a, b) => (a.ts - b.ts) || (a.idx - b.idx))
+        .slice(finalSkills.length - MAX_SKILL_MEMORY_ENTRIES)
+        .map((entryWrap) => entryWrap.item);
+      evicted = updated.length - finalSkills.length;
+    }
+
+    const payload = JSON.stringify({
+      version: 1,
+      maxEntries: MAX_SKILL_MEMORY_ENTRIES,
+      updatedAt: nowIso,
+      skills: finalSkills
+    }, null, 2);
+
+    const uniqueTag = crypto.randomBytes(6).toString('hex');
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${uniqueTag}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, payload, 'utf8');
+      fs.renameSync(tmpPath, filePath);
+    } catch (_err) {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch (_cleanupErr) {}
+      fs.writeFileSync(filePath, payload, 'utf8');
+    }
+
+    return {
+      ok: true,
+      path: filePath,
+      skill: savedRecord,
+      count: finalSkills.length,
+      evicted
+    };
+  } finally {
+    if (lockAcquired) {
+      try { fs.unlinkSync(lockPath); } catch (_unlockErr) {}
+    }
+  }
 }
 
 function formatPlaybookHint(skill) {

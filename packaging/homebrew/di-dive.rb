@@ -1,6 +1,6 @@
 cask "di-dive" do
-  version "0.4.0"
-  # Placeholder SHA256 — updated automatically from release SHA256SUMS.txt on tagged releases
+  version "0.4.1"
+  # Placeholder SHA256 — updated automatically from release SHA256SUMS-macos.txt on tagged releases
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
 
   url "https://github.com/Yusufchy/di-dive/releases/download/v#{version}/DI-Dive-Universal.dmg",

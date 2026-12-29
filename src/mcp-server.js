@@ -24,6 +24,95 @@ const { execFileSync } = require('node:child_process');
 
 const subcmd = process.argv[2];
 
+async function checkRunningHubCompatibility(targetPort, {
+  host = null,
+  expectedVersion = null,
+  timeoutMs = 700,
+  fetchImpl = globalThis.fetch
+} = {}) {
+  const { HUB_HOST, HUB_PORT, SERVICE_NAME, readPackageVersion } = require('./config');
+  const resolvedHost = host || HUB_HOST;
+  const resolvedPort = Number(targetPort) || HUB_PORT;
+  const localVersion = String(expectedVersion || readPackageVersion()).trim();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), Math.max(150, Number(timeoutMs) || 700));
+  timer.unref?.();
+  try {
+    const r = await fetchImpl(`http://${resolvedHost}:${resolvedPort}/health`, {
+      signal: ctrl.signal,
+      headers: { Accept: 'application/json', Connection: 'close' }
+    });
+    if (!r || !r.ok) {
+      try {
+        await r?.body?.cancel?.();
+      } catch (_e) {}
+      return {
+        running: false,
+        compatible: false,
+        runningVersion: null,
+        expectedVersion: localVersion,
+        restartRequired: false,
+        health: null
+      };
+    }
+    const data = await r.json();
+    if (!data || !data.ok || data.service !== SERVICE_NAME) {
+      return {
+        running: false,
+        compatible: false,
+        runningVersion: null,
+        expectedVersion: localVersion,
+        restartRequired: false,
+        health: null
+      };
+    }
+    const runningVersion = typeof data.version === 'string' && data.version.trim() ? data.version.trim() : null;
+    const compatible = Boolean(
+      runningVersion &&
+      runningVersion === localVersion &&
+      data.runtimeCompatible !== false &&
+      data.restartRequired !== true
+    );
+    return {
+      running: true,
+      compatible,
+      runningVersion,
+      expectedVersion: localVersion,
+      restartRequired: !compatible,
+      health: data
+    };
+  } catch (_e) {
+    return {
+      running: false,
+      compatible: false,
+      runningVersion: null,
+      expectedVersion: localVersion,
+      restartRequired: false,
+      health: null
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function isHealthyHubRunning(targetPort, opts = {}) {
+  const status = await checkRunningHubCompatibility(targetPort, opts);
+  if (!status.running) return null;
+  if (!status.compatible) {
+    process.stderr.write(
+      `[di-drive] WARNING: Running hub on port ${targetPort} is version v${status.runningVersion || 'unknown'}, ` +
+      `expected v${status.expectedVersion} (restartRequired=true). Restart the running hub before continuing.\n`
+    );
+    return null;
+  }
+  return status.health;
+}
+
+module.exports = {
+  checkRunningHubCompatibility,
+  isHealthyHubRunning
+};
+
 function parseArgValue(flagName, defaultValue = null) {
   const eqPrefix = `--${flagName}=`;
   const direct = process.argv.find((a) => a.startsWith(eqPrefix));
@@ -33,6 +122,10 @@ function parseArgValue(flagName, defaultValue = null) {
     return process.argv[idx + 1];
   }
   return defaultValue;
+}
+
+if (require.main !== module) {
+  return;
 }
 
 if (subcmd === 'install' || subcmd === 'uninstall') {
@@ -55,26 +148,8 @@ if (subcmd === 'doctor') {
   const { probeChromeHubs } = require('./chrome-federation');
 
   (async () => {
-    let liveHubHealth = 'offline';
-    const healthCtrl = new AbortController();
-    const healthTimer = setTimeout(() => healthCtrl.abort(), 800);
-    healthTimer.unref?.();
-    try {
-      const r = await fetch(`http://${HUB_HOST}:${HUB_PORT}/health`, {
-        signal: healthCtrl.signal,
-        headers: { Accept: 'application/json', Connection: 'close' }
-      });
-      if (r.ok) {
-        liveHubHealth = await r.json();
-      } else {
-        try {
-          await r.body?.cancel?.();
-        } catch (_e) {}
-      }
-    } catch (_e) {
-    } finally {
-      clearTimeout(healthTimer);
-    }
+    const hubCompatibility = await checkRunningHubCompatibility(HUB_PORT, { timeoutMs: 800 });
+    const liveHubHealth = hubCompatibility.running && hubCompatibility.health ? hubCompatibility.health : 'offline';
 
     const chromeFederation = await probeChromeHubs({ timeoutMs: 600 });
     const tokenReady = Boolean(getHubToken(STATE_DIR));
@@ -111,6 +186,13 @@ if (subcmd === 'doctor') {
         geminiApiKeyConfigured: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY)
       },
       liveHubHealth,
+      hubCompatibility: {
+        running: hubCompatibility.running,
+        compatible: hubCompatibility.compatible,
+        runningVersion: hubCompatibility.runningVersion,
+        expectedVersion: hubCompatibility.expectedVersion,
+        restartRequired: hubCompatibility.restartRequired
+      },
       chromeFederation: {
         onlineCount: chromeFederation.onlineCount,
         recommendedHub: chromeFederation.recommendedHub
@@ -140,46 +222,26 @@ if (subcmd === 'doctor') {
 
 if (subcmd === 'hud') {
   const { DiDriveHub } = require('./hub');
-  const { HUB_HOST, HUB_PORT, VERSION, SERVICE_NAME } = require('./config');
+  const { HUB_HOST, HUB_PORT, VERSION } = require('./config');
   const port = Number(parseArgValue('port', HUB_PORT)) || HUB_PORT;
-
-  async function isHealthyHubRunning(targetPort) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 700);
-    timer.unref?.();
-    try {
-      const r = await fetch(`http://${HUB_HOST}:${targetPort}/health`, {
-        signal: ctrl.signal,
-        headers: { Accept: 'application/json', Connection: 'close' }
-      });
-      if (!r.ok) {
-        try {
-          await r.body?.cancel?.();
-        } catch (_e) {}
-        return null;
-      }
-      const data = await r.json();
-      if (data && data.ok && data.service === SERVICE_NAME) {
-        return data;
-      }
-      return null;
-    } catch (_e) {
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
 
   (async () => {
     function openPreview() {
       if (!process.argv.includes('--open-preview') || process.platform !== 'win32') return;
       require('node:child_process').execFile('explorer.exe', ['http://127.0.0.1:' + port + '/hud'], {windowsHide:true}, () => {});
     }
-    const existing = await isHealthyHubRunning(port);
-    if (existing) {
-      if (existing.version === VERSION) openPreview();
-      console.log(`DI Dive Command HUD v${existing.version || VERSION} already running at http://${HUB_HOST}:${port}/hud`);
-      process.exit(0);
+    const compat = await checkRunningHubCompatibility(port);
+    if (compat.running) {
+      if (compat.compatible) {
+        openPreview();
+        console.log(`DI Dive Command HUD v${compat.runningVersion || VERSION} already running at http://${HUB_HOST}:${port}/hud`);
+        process.exit(0);
+      }
+      console.error(
+        `[di-drive hud] WARNING: Incompatible hub v${compat.runningVersion || 'unknown'} is already running on port ${port} ` +
+        `(expected v${compat.expectedVersion}, restartRequired=true). Please stop the old hub before restarting.`
+      );
+      process.exit(1);
     }
 
     const hub = new DiDriveHub({ port });
@@ -188,10 +250,17 @@ if (subcmd === 'hud') {
       info = await hub.start({ startHttp: true, startNative: true });
     } catch (err) {
       if (err && err.code === 'EADDRINUSE') {
-        const afterRace = await isHealthyHubRunning(port);
-        if (afterRace) {
-          console.log(`DI Dive Command HUD v${afterRace.version || VERSION} already running at http://${HUB_HOST}:${port}/hud`);
+        const afterRace = await checkRunningHubCompatibility(port);
+        if (afterRace.running && afterRace.compatible) {
+          console.log(`DI Dive Command HUD v${afterRace.runningVersion || VERSION} already running at http://${HUB_HOST}:${port}/hud`);
           process.exit(0);
+        }
+        if (afterRace.running && !afterRace.compatible) {
+          console.error(
+            `[di-drive hud] WARNING: Incompatible hub v${afterRace.runningVersion || 'unknown'} occupies port ${port} ` +
+            `(expected v${afterRace.expectedVersion}, restartRequired=true).`
+          );
+          process.exit(1);
         }
       }
       throw err;
@@ -329,20 +398,17 @@ function ensureBackgroundSidebarDaemon(port) {
   if (process.execArgv && process.execArgv.some((a) => a === '--test' || a.startsWith('--test-'))) return;
   autoDaemonChecked = true;
 
-  const probeCtrl = new AbortController();
-  const timer = setTimeout(() => probeCtrl.abort(), 550);
-  timer.unref?.();
-  fetch(`http://127.0.0.1:${port}/health`, {
-    signal: probeCtrl.signal,
-    headers: { Accept: 'application/json', Connection: 'close' }
-  })
-    .then((r) => {
-      clearTimeout(timer);
-      if (r && r.ok) return;
-      throw new Error('offline');
-    })
-    .catch(() => {
-      clearTimeout(timer);
+  checkRunningHubCompatibility(port, { timeoutMs: 550 })
+    .then((compat) => {
+      if (compat.running) {
+        if (!compat.compatible) {
+          log(
+            `WARNING: Running background hub on port ${port} is v${compat.runningVersion || 'unknown'}, ` +
+            `expected v${compat.expectedVersion} (restartRequired=true).`
+          );
+        }
+        return;
+      }
       try {
         const { spawn } = require('node:child_process');
         const child = spawn(process.execPath, [__filename, 'hud', `--port=${port}`], {
@@ -353,7 +419,8 @@ function ensureBackgroundSidebarDaemon(port) {
         });
         child.unref();
       } catch (_e) {}
-    });
+    })
+    .catch(() => {});
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });

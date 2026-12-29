@@ -667,6 +667,7 @@ const TOOLS = Object.freeze([
         clearFirst: { type: 'boolean', description: 'Send Ctrl+A then Backspace before pasting (default false).' },
         submit: { type: 'boolean', description: 'Send Enter after pasting (default false; only enable when explicitly authorized).' },
         restoreClipboard: { type: 'boolean', description: 'Backup and restore the previous Windows clipboard contents after paste (default true).' },
+        allowClipboardLoss: { type: 'boolean', description: 'Allow pasting even if backing up the previous clipboard failed (default false).' },
         confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
       },
       additionalProperties: false
@@ -740,11 +741,12 @@ const TOOLS = Object.freeze([
         region: {
           type: 'object',
           description: 'Explicit physical screen crop region to OCR.',
+          required: ['x', 'y', 'width', 'height'],
           properties: {
             x: { type: 'integer' },
             y: { type: 'integer' },
-            width: { type: 'integer' },
-            height: { type: 'integer' }
+            width: { type: 'integer', minimum: 1 },
+            height: { type: 'integer', minimum: 1 }
           }
         },
         language: {
@@ -922,9 +924,122 @@ function normalizeParams(name, rawArgs = {}) {
   return args;
 }
 
+const TOOLS_BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
+
+function getToolByName(toolName) {
+  return TOOLS_BY_NAME.get(String(toolName || '').trim()) || null;
+}
+
+function _validateSchemaValue(schema, val, fieldPath, errors) {
+  if (!schema || typeof schema !== 'object') return;
+  const expectedType = schema.type;
+  if (expectedType === 'string') {
+    if (typeof val !== 'string') {
+      errors.push(`Parameter "${fieldPath}" must be a string.`);
+      return;
+    }
+  } else if (expectedType === 'boolean') {
+    if (typeof val !== 'boolean') {
+      errors.push(`Parameter "${fieldPath}" must be a boolean.`);
+      return;
+    }
+  } else if (expectedType === 'number') {
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+      errors.push(`Parameter "${fieldPath}" must be a finite number.`);
+      return;
+    }
+  } else if (expectedType === 'integer') {
+    if (typeof val !== 'number' || !Number.isInteger(val)) {
+      errors.push(`Parameter "${fieldPath}" must be an integer.`);
+      return;
+    }
+  } else if (expectedType === 'array') {
+    if (!Array.isArray(val)) {
+      errors.push(`Parameter "${fieldPath}" must be an array.`);
+      return;
+    }
+    if (typeof schema.minItems === 'number' && val.length < schema.minItems) {
+      errors.push(`Parameter "${fieldPath}" must contain at least ${schema.minItems} item(s).`);
+    }
+    if (typeof schema.maxItems === 'number' && val.length > schema.maxItems) {
+      errors.push(`Parameter "${fieldPath}" must contain at most ${schema.maxItems} item(s).`);
+    }
+    if (schema.items && typeof schema.items === 'object') {
+      for (let i = 0; i < val.length; i++) {
+        _validateSchemaValue(schema.items, val[i], `${fieldPath}[${i}]`, errors);
+      }
+    }
+    return;
+  } else if (expectedType === 'object') {
+    if (val === null || typeof val !== 'object' || Array.isArray(val)) {
+      errors.push(`Parameter "${fieldPath}" must be an object.`);
+      return;
+    }
+    _validateSchemaObject(schema, val, `${fieldPath}.`, errors);
+    return;
+  }
+
+  if (Array.isArray(schema.enum) && !schema.enum.includes(val)) {
+    errors.push(`Parameter "${fieldPath}" must be one of: ${schema.enum.join(', ')}.`);
+  }
+  if (typeof val === 'number') {
+    if (typeof schema.minimum === 'number' && val < schema.minimum) {
+      errors.push(`Parameter "${fieldPath}" must be >= ${schema.minimum}.`);
+    }
+    if (typeof schema.maximum === 'number' && val > schema.maximum) {
+      errors.push(`Parameter "${fieldPath}" must be <= ${schema.maximum}.`);
+    }
+  }
+}
+
+function _validateSchemaObject(schema, obj, pathPrefix, errors) {
+  if (!schema || typeof schema !== 'object') return;
+  if (Array.isArray(schema.required)) {
+    for (const reqKey of schema.required) {
+      if (obj[reqKey] === undefined || obj[reqKey] === null) {
+        errors.push(`Missing required parameter "${pathPrefix}${reqKey}".`);
+      }
+    }
+  }
+  const props = schema.properties && typeof schema.properties === 'object' ? schema.properties : {};
+  for (const [key, propSchema] of Object.entries(props)) {
+    if (obj[key] === undefined) continue;
+    _validateSchemaValue(propSchema, obj[key], `${pathPrefix}${key}`, errors);
+  }
+}
+
+function validateToolArgs(toolName, args = {}) {
+  const name = String(toolName || '').trim();
+  const tool = TOOLS_BY_NAME.get(name);
+  if (!tool) {
+    const msg = `Unknown tool: ${name}`;
+    return { ok: false, code: -32602, unknownTool: true, error: msg, errors: [msg] };
+  }
+  if (args !== undefined && (args === null || typeof args !== 'object' || Array.isArray(args))) {
+    const msg = `Invalid arguments for "${name}": expected a JSON object.`;
+    return { ok: false, code: -32602, unknownTool: false, error: msg, errors: [msg] };
+  }
+  const obj = args || {};
+  const errors = [];
+  _validateSchemaObject(tool.inputSchema, obj, '', errors);
+  if (errors.length > 0) {
+    return {
+      ok: false,
+      code: -32602,
+      unknownTool: false,
+      error: `Invalid arguments for "${name}": ${errors.join(' ')}`,
+      errors
+    };
+  }
+  return { ok: true, tool, errors: [] };
+}
+
 module.exports = {
   TOOLS,
+  TOOLS_BY_NAME,
   TOOLSETS,
+  getToolByName,
   getToolsForProfile,
-  normalizeParams
+  normalizeParams,
+  validateToolArgs
 };

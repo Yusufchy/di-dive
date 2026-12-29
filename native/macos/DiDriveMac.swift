@@ -84,6 +84,11 @@ private struct NativeError: Error, LocalizedError {
 
 // MARK: - Parameter Helpers
 
+private func hasNonNullParam(_ d: [String: Any], _ key: String) -> Bool {
+    guard let v = d[key], !(v is NSNull) else { return false }
+    return true
+}
+
 private func dictParam(_ d: [String: Any], _ key: String) -> [String: Any] {
     return (d[key] as? [String: Any]) ?? [:]
 }
@@ -746,6 +751,71 @@ private final class ConfirmPanelController: NSObject {
     }
 }
 
+// MARK: - Thread-Safe Async Callback Waiter & Shared Capture/Clipboard Types
+
+private final class LockedCallbackWaiter<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private let semaphore = DispatchSemaphore(value: 0)
+    private var completed = false
+    private var value: Value?
+    private var callbackError: Error?
+
+    func complete(value: Value? = nil, error: Error? = nil) {
+        lock.lock()
+        if completed {
+            lock.unlock()
+            return
+        }
+        self.value = value
+        self.callbackError = error
+        self.completed = true
+        lock.unlock()
+        semaphore.signal()
+    }
+
+    func wait(timeoutSec: TimeInterval, timeoutMessage: String) throws -> (Value?, Error?) {
+        let waitRes = semaphore.wait(timeout: .now() + timeoutSec)
+        lock.lock()
+        if waitRes == .timedOut {
+            completed = true
+            lock.unlock()
+            throw NativeError(timeoutMessage)
+        }
+        let outValue = value
+        let outError = callbackError
+        completed = true
+        lock.unlock()
+        return (outValue, outError)
+    }
+}
+
+private struct ClipboardItemSnapshot {
+    let representations: [(type: NSPasteboard.PasteboardType, data: Data)]
+}
+
+private struct ClipboardSnapshot {
+    let id: String
+    let capturedAt: Date
+    let initialChangeCount: Int
+    var expectedChangeCount: Int
+    let items: [ClipboardItemSnapshot]
+    let plainText: String
+    let totalBytes: Int
+    let types: [String]
+}
+
+private struct ScreenCaptureResult {
+    let image: CGImage
+    let originX: Int
+    let originY: Int
+    let width: Int
+    let height: Int
+    let targetKey: String
+    let captureEngine: String
+    let captureMs: Int64
+    let window: [String: Any]
+}
+
 // MARK: - ScreenCaptureKit Helpers (macOS 13+ Audio Stream & macOS 14+ Screenshot)
 
 #if canImport(ScreenCaptureKit)
@@ -879,7 +949,8 @@ private final class SingleFrameCaptureDelegate: NSObject, SCStreamOutput {
     private let semaphore = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var captured: CGImage?
-    private var done = false
+    private var completed = false
+    private var inProgress = false
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, sampleBuffer.isValid,
@@ -887,28 +958,44 @@ private final class SingleFrameCaptureDelegate: NSObject, SCStreamOutput {
             return
         }
         lock.lock()
-        if done {
+        if completed || inProgress {
             lock.unlock()
             return
         }
-        done = true
+        inProgress = true
         lock.unlock()
 
         let ciImage = CIImage(cvPixelBuffer: imageBuffer)
         let ctx = CIContext(options: nil)
         let rect = CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(imageBuffer), height: CVPixelBufferGetHeight(imageBuffer))
         let img = ctx.createCGImage(ciImage, from: rect)
+
         lock.lock()
+        if completed {
+            lock.unlock()
+            return
+        }
         captured = img
+        completed = true
         lock.unlock()
         semaphore.signal()
     }
 
-    func waitForImage(timeoutSec: TimeInterval = 3.0) -> CGImage? {
-        _ = semaphore.wait(timeout: .now() + timeoutSec)
+    func waitForImage(timeoutSec: TimeInterval = 3.0) throws -> CGImage {
+        let waitRes = semaphore.wait(timeout: .now() + timeoutSec)
         lock.lock()
-        defer { lock.unlock() }
-        return captured
+        if waitRes == .timedOut {
+            completed = true
+            lock.unlock()
+            throw NativeError("ScreenCaptureKit SCStream single-frame capture timed out after \(Int(timeoutSec.rounded()))s.")
+        }
+        let img = captured
+        completed = true
+        lock.unlock()
+        guard let finalImg = img else {
+            throw NativeError("ScreenCaptureKit SCStream returned an empty frame.")
+        }
+        return finalImg
     }
 }
 #endif
@@ -928,6 +1015,16 @@ private final class DiDriveDaemon {
 
     private var refCache: [String: RefEntry] = [:]
     private var tileHashes: [String: [UInt64]] = [:]
+    private var clipboardSnapshots: [String: ClipboardSnapshot] = [:]
+    private var clipboardSnapshotOrder: [String] = []
+
+    private func runOnMain(_ work: () -> Void) {
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.sync(execute: work)
+        }
+    }
 
     // Event tap & takeover monitoring
     private var eventTap: CFMachPort?
@@ -1700,17 +1797,16 @@ private final class DiDriveDaemon {
             if !argsStr.isEmpty {
                 cfg.arguments = argsStr.split(separator: " ").map(String.init)
             }
-            var launchedPid: pid_t = 0
-            var openErr: Error?
-            let sem = DispatchSemaphore(value: 0)
+            let openWaiter = LockedCallbackWaiter<pid_t>()
             NSWorkspace.shared.openApplication(at: url, configuration: cfg) { app, err in
-                launchedPid = app?.processIdentifier ?? 0
-                openErr = err
-                sem.signal()
+                openWaiter.complete(value: app?.processIdentifier ?? 0, error: err)
             }
-            _ = sem.wait(timeout: .now() + 8.0)
+            let (launchedPidOpt, openErr) = try openWaiter.wait(
+                timeoutSec: 8.0,
+                timeoutMessage: "NSWorkspace openApplication timed out after 8s for \(target)."
+            )
             if let err = openErr { throw NativeError(err.localizedDescription) }
-            return ["launched": true, "target": target, "pid": Int(launchedPid)]
+            return ["launched": true, "target": target, "pid": Int(launchedPidOpt ?? 0)]
         }
 
         if let url = URL(string: target), let scheme = url.scheme, scheme == "http" || scheme == "https" {
@@ -1988,6 +2084,30 @@ private final class DiDriveDaemon {
 
     // MARK: Native File Dialog (NSOpenPanel / NSSavePanel)
 
+    private func axAttachedSheets(of container: AXUIElement) -> [AXUIElement] {
+        var sheets: [AXUIElement] = []
+        // 1. Standard "AXSheets" attribute literal (macOS SDK has no named constant for this attribute)
+        if let rawSheets = axCopyAttribute(container, "AXSheets") as? [Any] {
+            for sItem in rawSheets {
+                let scf = sItem as CFTypeRef
+                if CFGetTypeID(scf) == AXUIElementGetTypeID() {
+                    sheets.append(unsafeDowncast(scf, to: AXUIElement.self))
+                }
+            }
+        }
+        // 2. Direct kAXChildrenAttribute children with kAXRoleAttribute == kAXSheetRole
+        //    (Required on macOS 15 Sequoia / macOS 26 Tahoe where modal sheets appear as AXSheet children)
+        for child in axChildren(container) {
+            if axString(child, kAXRoleAttribute) == kAXSheetRole {
+                let alreadyFound = sheets.contains { CFEqual($0 as CFTypeRef, child as CFTypeRef) }
+                if !alreadyFound {
+                    sheets.append(child)
+                }
+            }
+        }
+        return sheets
+    }
+
     private func findOpenFileSheet(titleFilter: String) -> (AXUIElement, pid_t)? {
         let lowerFilter = titleFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var candidates: [NSRunningApplication] = []
@@ -2003,15 +2123,10 @@ private final class DiDriveDaemon {
                 let cf = item as CFTypeRef
                 guard CFGetTypeID(cf) == AXUIElementGetTypeID() else { continue }
                 let win = unsafeDowncast(cf, to: AXUIElement.self)
-                // Check attached sheets first (standard NSOpenPanel / NSSavePanel modal sheet)
-                if let sheets = axCopyAttribute(win, "AXSheets") as? [Any] {
-                    for sItem in sheets {
-                        let scf = sItem as CFTypeRef
-                        guard CFGetTypeID(scf) == AXUIElementGetTypeID() else { continue }
-                        let sheet = unsafeDowncast(scf, to: AXUIElement.self)
-                        if isLikelyFileDialog(sheet, titleFilter: lowerFilter) {
-                            return (sheet, app.processIdentifier)
-                        }
+                // Check attached sheets first via both "AXSheets" and direct AXSheet children
+                for sheet in axAttachedSheets(of: win) {
+                    if isLikelyFileDialog(sheet, titleFilter: lowerFilter) {
+                        return (sheet, app.processIdentifier)
                     }
                 }
                 if isLikelyFileDialog(win, titleFilter: lowerFilter) {
@@ -2034,7 +2149,7 @@ private final class DiDriveDaemon {
         if identifier.contains("open-panel") || identifier.contains("save-panel") {
             return true
         }
-        if role == "AXSheet" || subrole == "AXDialog" || subrole == "AXStandardDialog" || title == "open" || title == "save" {
+        if role == kAXSheetRole || subrole == "AXDialog" || subrole == "AXStandardDialog" || title == "open" || title == "save" {
             // Confirm it has an Open/Save button or file browser outline
             return findButton(in: el, names: ["open", "save", "choose", "upload", "select"]) != nil
         }
@@ -2126,10 +2241,14 @@ private final class DiDriveDaemon {
             // NSOpenPanel: Cmd+Shift+G accepts the full path directly
             try sendKeyChord("cmd+shift+g")
             Thread.sleep(forTimeInterval: 0.18)
-            if let sheet = (axCopyAttribute(dialogEl, "AXSheets") as? [Any])?.first.flatMap({ item -> AXUIElement? in
-                let cf = item as CFTypeRef
-                return CFGetTypeID(cf) == AXUIElementGetTypeID() ? unsafeDowncast(cf, to: AXUIElement.self) : nil
-            }), let pathInput = findTextField(in: sheet) {
+            var goToField: AXUIElement?
+            for sheet in axAttachedSheets(of: dialogEl) {
+                if let field = findTextField(in: sheet) {
+                    goToField = field
+                    break
+                }
+            }
+            if let pathInput = goToField {
                 if axIsSettable(pathInput, kAXValueAttribute) {
                     AXUIElementSetAttributeValue(pathInput, kAXValueAttribute as CFString, filePath as CFString)
                     setMode = "AXGoToFolderField"
@@ -2144,10 +2263,17 @@ private final class DiDriveDaemon {
             Thread.sleep(forTimeInterval: 0.18)
         }
 
+        let confirmationRequested = confirm
+        var buttonInvoked = false
         var dialogClosed = findOpenFileSheet(titleFilter: titleContains) == nil
-        if confirm && !dialogClosed {
+        if confirmationRequested && !dialogClosed {
             if let confirmBtn = findButton(in: dialogEl, names: ["open", "save", "choose", "upload", "select"]) {
-                AXUIElementPerformAction(confirmBtn, kAXPressAction as CFString)
+                let pressErr = AXUIElementPerformAction(confirmBtn, kAXPressAction as CFString)
+                if pressErr == .success {
+                    buttonInvoked = true
+                } else {
+                    try sendKeyChord("enter")
+                }
             } else {
                 try sendKeyChord("enter")
             }
@@ -2161,13 +2287,19 @@ private final class DiDriveDaemon {
             }
         }
 
+        let selectionVerified = dialogClosed
+        let ok = !confirmationRequested || dialogClosed
+
         return [
-            "ok": true,
+            "ok": ok,
             "dialogHwnd": Int64(pid),
+            "confirmationRequested": confirmationRequested,
+            "buttonInvoked": buttonInvoked,
             "dialogClosed": dialogClosed,
+            "selectionVerified": selectionVerified,
+            "confirmed": confirmationRequested && dialogClosed,
             "filePath": filePath,
-            "setMode": setMode,
-            "confirmed": confirm
+            "setMode": setMode
         ]
     }
 
@@ -2597,7 +2729,51 @@ private final class DiDriveDaemon {
         return ctx.makeImage() ?? image
     }
 
-    private func captureWithScreenCaptureKit(_ p: [String: Any]) throws -> (CGImage, Int, Int, Int, Int, String, String, Int64) {
+    private func buildWindowMetadata(windowId: Int64, title: String, processName: String, pid: Int) -> [String: Any] {
+        return [
+            "hwnd": windowId,
+            "windowId": windowId,
+            "title": title,
+            "processName": processName,
+            "pid": pid
+        ]
+    }
+
+    private func normalizeWindowMetadata(_ info: [String: Any]?) -> [String: Any] {
+        guard let info = info else {
+            return buildWindowMetadata(windowId: 0, title: "", processName: "", pid: 0)
+        }
+        let wid = (info["windowId"] as? Int64)
+            ?? (info["hwnd"] as? Int64)
+            ?? Int64((info["windowId"] as? Int) ?? (info["hwnd"] as? Int) ?? 0)
+        let title = (info["title"] as? String) ?? ""
+        let proc = (info["processName"] as? String) ?? ""
+        let pid = (info["pid"] as? Int) ?? 0
+        return buildWindowMetadata(windowId: wid, title: title, processName: proc, pid: pid)
+    }
+
+    private func resolveWindowForRegion(_ rect: CGRect) -> [String: Any]? {
+        let wins = enumerateVisibleWindows()
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        var firstIntersecting: [String: Any]?
+        for w in wins {
+            guard let b = w["bounds"] as? [String: Any] else { continue }
+            let wx = Double(b["x"] as? Int ?? 0)
+            let wy = Double(b["y"] as? Int ?? 0)
+            let ww = Double(b["width"] as? Int ?? 0)
+            let wh = Double(b["height"] as? Int ?? 0)
+            let wRect = CGRect(x: wx, y: wy, width: ww, height: wh)
+            if wRect.contains(center) {
+                return w
+            }
+            if firstIntersecting == nil && wRect.intersects(rect) {
+                firstIntersecting = w
+            }
+        }
+        return firstIntersecting ?? getActiveWindowInfo()
+    }
+
+    private func captureWithScreenCaptureKit(_ p: [String: Any]) throws -> ScreenCaptureResult {
         guard CGPreflightScreenCaptureAccess() else {
             throw NativeError("macOS Screen Recording permission is required. Call check_permissions / open_tcc_settings(pane='screen_recording').")
         }
@@ -2611,9 +2787,11 @@ private final class DiDriveDaemon {
             var capW = 0
             var capH = 0
             var regionRect: CGRect?
+            var resolvedWinInfo: [String: Any]?
 
             if p["hwnd"] != nil || p["windowId"] != nil || p["titleContains"] != nil || p["processName"] != nil || boolParam(p, "activeWindowOnly", false) {
                 let winInfo = try resolveTargetWindow(p)
+                resolvedWinInfo = winInfo
                 if let wid = winInfo["hwnd"] as? Int64, wid > 0 {
                     targetWindowId = CGWindowID(wid)
                     targetKey = "hwnd_\(wid)"
@@ -2630,28 +2808,35 @@ private final class DiDriveDaemon {
                 originY = intParam(reg, "y", 0)
                 capW = max(16, intParam(reg, "width", 800))
                 capH = max(16, intParam(reg, "height", 600))
-                regionRect = CGRect(x: originX, y: originY, width: capW, height: capH)
+                let rr = CGRect(x: originX, y: originY, width: capW, height: capH)
+                regionRect = rr
+                resolvedWinInfo = resolveWindowForRegion(rr)
                 targetKey = "region"
+            } else {
+                resolvedWinInfo = getActiveWindowInfo()
             }
 
-            let contentSem = DispatchSemaphore(value: 0)
-            var shareable: SCShareableContent?
-            var contentErr: Error?
+            let contentWaiter = LockedCallbackWaiter<SCShareableContent>()
             SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, err in
-                shareable = content
-                contentErr = err
-                contentSem.signal()
+                contentWaiter.complete(value: content, error: err)
             }
-            _ = contentSem.wait(timeout: .now() + 5.0)
-            if let err = contentErr { throw NativeError("SCShareableContent failed: \(err.localizedDescription)") }
+            let (shareable, contentErr) = try contentWaiter.wait(
+                timeoutSec: 5.0,
+                timeoutMessage: "ScreenCaptureKit SCShareableContent timed out after 5s."
+            )
+            if let err = contentErr {
+                throw NativeError("SCShareableContent failed: \(err.localizedDescription)")
+            }
             guard let content = shareable else {
-                throw NativeError("SCShareableContent returned nil (timed out or permission denied).")
+                throw NativeError("SCShareableContent returned nil (permission denied or unavailable).")
             }
 
             let filter: SCContentFilter
             let cfg = SCStreamConfiguration()
             cfg.pixelFormat = kCVPixelFormatType_32BGRA
             cfg.showsCursor = false
+
+            var verifiedWindow = normalizeWindowMetadata(resolvedWinInfo)
 
             if targetWindowId != 0, let scWin = content.windows.first(where: { $0.windowID == targetWindowId }) {
                 filter = SCContentFilter(desktopIndependentWindow: scWin)
@@ -2663,7 +2848,42 @@ private final class DiDriveDaemon {
                 capH = max(1, Int(frame.size.height.rounded()))
                 cfg.width = max(1, Int((frame.size.width * scale).rounded()))
                 cfg.height = max(1, Int((frame.size.height * scale).rounded()))
+
+                let scProc = (scWin.owningApplication?.applicationName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let scTitle = (scWin.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let scPid = Int(scWin.owningApplication?.processID ?? 0)
+                let fallbackProc = (verifiedWindow["processName"] as? String) ?? ""
+                let fallbackTitle = (verifiedWindow["title"] as? String) ?? ""
+                let fallbackPid = (verifiedWindow["pid"] as? Int) ?? 0
+                let finalProc = !scProc.isEmpty ? scProc : fallbackProc
+                let finalTitle = !scTitle.isEmpty ? scTitle : (!fallbackTitle.isEmpty ? fallbackTitle : finalProc)
+                let finalPid = scPid > 0 ? scPid : fallbackPid
+                verifiedWindow = buildWindowMetadata(
+                    windowId: Int64(scWin.windowID),
+                    title: finalTitle,
+                    processName: finalProc,
+                    pid: finalPid
+                )
             } else {
+                if let resolvedWid = verifiedWindow["windowId"] as? Int64, resolvedWid > 0,
+                   let scWin = content.windows.first(where: { Int64($0.windowID) == resolvedWid }) {
+                    let scProc = (scWin.owningApplication?.applicationName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let scTitle = (scWin.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let scPid = Int(scWin.owningApplication?.processID ?? 0)
+                    let fallbackProc = (verifiedWindow["processName"] as? String) ?? ""
+                    let fallbackTitle = (verifiedWindow["title"] as? String) ?? ""
+                    let fallbackPid = (verifiedWindow["pid"] as? Int) ?? 0
+                    let finalProc = !scProc.isEmpty ? scProc : fallbackProc
+                    let finalTitle = !scTitle.isEmpty ? scTitle : (!fallbackTitle.isEmpty ? fallbackTitle : finalProc)
+                    let finalPid = scPid > 0 ? scPid : fallbackPid
+                    verifiedWindow = buildWindowMetadata(
+                        windowId: Int64(scWin.windowID),
+                        title: finalTitle,
+                        processName: finalProc,
+                        pid: finalPid
+                    )
+                }
+
                 let targetDisplay: SCDisplay
                 if let reg = regionRect, let d = content.displays.first(where: { $0.frame.intersects(reg) }) {
                     targetDisplay = d
@@ -2697,15 +2917,14 @@ private final class DiDriveDaemon {
             }
 
             if #available(macOS 14.0, *) {
-                let imgSem = DispatchSemaphore(value: 0)
-                var outImg: CGImage?
-                var imgErr: Error?
+                let imgWaiter = LockedCallbackWaiter<CGImage>()
                 SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) { img, err in
-                    outImg = img
-                    imgErr = err
-                    imgSem.signal()
+                    imgWaiter.complete(value: img, error: err)
                 }
-                _ = imgSem.wait(timeout: .now() + 5.0)
+                let (outImg, imgErr) = try imgWaiter.wait(
+                    timeoutSec: 5.0,
+                    timeoutMessage: "ScreenCaptureKit SCScreenshotManager.captureImage timed out after 5s."
+                )
                 if let err = imgErr {
                     throw NativeError("SCScreenshotManager.captureImage failed: \(err.localizedDescription)")
                 }
@@ -2713,30 +2932,74 @@ private final class DiDriveDaemon {
                     throw NativeError("SCScreenshotManager returned empty image.")
                 }
                 let captureMs = Int64(Date().timeIntervalSince(capStart) * 1000.0)
-                return (finalImg, originX, originY, capW, capH, targetKey, "screencapturekit_screenshot", captureMs)
+                return ScreenCaptureResult(
+                    image: finalImg,
+                    originX: originX,
+                    originY: originY,
+                    width: capW,
+                    height: capH,
+                    targetKey: targetKey,
+                    captureEngine: "screencapturekit_screenshot",
+                    captureMs: captureMs,
+                    window: verifiedWindow
+                )
             } else {
                 // macOS 13 fallback using single-frame SCStream (no deprecated CGWindowListCreateImage)
                 let delegate = SingleFrameCaptureDelegate()
                 let stream = SCStream(filter: filter, configuration: cfg, delegate: nil)
                 let q = DispatchQueue(label: "com.didrive.mac.scstream.frame")
                 try stream.addStreamOutput(delegate, type: .screen, sampleHandlerQueue: q)
-                let startSem = DispatchSemaphore(value: 0)
-                var startErr: Error?
+
+                let startWaiter = LockedCallbackWaiter<Void>()
                 stream.startCapture { err in
-                    startErr = err
-                    startSem.signal()
+                    startWaiter.complete(value: (), error: err)
                 }
-                _ = startSem.wait(timeout: .now() + 3.0)
-                if let err = startErr { throw NativeError("SCStream startCapture failed: \(err.localizedDescription)") }
-                let img = delegate.waitForImage(timeoutSec: 3.0)
-                let stopSem = DispatchSemaphore(value: 0)
-                stream.stopCapture { _ in stopSem.signal() }
-                _ = stopSem.wait(timeout: .now() + 2.0)
-                guard let finalImg = img else {
-                    throw NativeError("SCStream single-frame capture timed out.")
+                let (_, startErr) = try startWaiter.wait(
+                    timeoutSec: 3.0,
+                    timeoutMessage: "ScreenCaptureKit SCStream startCapture timed out after 3s."
+                )
+                if let err = startErr {
+                    throw NativeError("SCStream startCapture failed: \(err.localizedDescription)")
+                }
+
+                var frameImg: CGImage?
+                var frameErr: Error?
+                do {
+                    frameImg = try delegate.waitForImage(timeoutSec: 3.0)
+                } catch {
+                    frameErr = error
+                }
+
+                let stopWaiter = LockedCallbackWaiter<Void>()
+                stream.stopCapture { err in
+                    stopWaiter.complete(value: (), error: err)
+                }
+                if let err = frameErr {
+                    _ = try? stopWaiter.wait(
+                        timeoutSec: 2.0,
+                        timeoutMessage: "ScreenCaptureKit SCStream stopCapture timed out after 2s."
+                    )
+                    throw err
+                }
+                _ = try stopWaiter.wait(
+                    timeoutSec: 2.0,
+                    timeoutMessage: "ScreenCaptureKit SCStream stopCapture timed out after 2s."
+                )
+                guard let finalImg = frameImg else {
+                    throw NativeError("ScreenCaptureKit SCStream single-frame capture returned empty image.")
                 }
                 let captureMs = Int64(Date().timeIntervalSince(capStart) * 1000.0)
-                return (finalImg, originX, originY, capW, capH, targetKey, "screencapturekit_stream_frame", captureMs)
+                return ScreenCaptureResult(
+                    image: finalImg,
+                    originX: originX,
+                    originY: originY,
+                    width: capW,
+                    height: capH,
+                    targetKey: targetKey,
+                    captureEngine: "screencapturekit_stream_frame",
+                    captureMs: captureMs,
+                    window: verifiedWindow
+                )
             }
         }
         #endif
@@ -2746,7 +3009,15 @@ private final class DiDriveDaemon {
     private func handleScreenshot(_ p: [String: Any]) throws -> [String: Any] {
         try ensureNotKillSwitched()
         let startTime = Date()
-        var (rawImg, originX, originY, capW, capH, targetKey, captureEngine, captureMs) = try captureWithScreenCaptureKit(p)
+        let capture = try captureWithScreenCaptureKit(p)
+        var rawImg = capture.image
+        var originX = capture.originX
+        var originY = capture.originY
+        var capW = capture.width
+        var capH = capture.height
+        let targetKey = capture.targetKey
+        let captureEngine = capture.captureEngine
+        let captureMs = capture.captureMs
 
         let curHashes = compute8x8TileHashes(cgImage: rawImg)
         cacheLock.lock()
@@ -2876,32 +3147,315 @@ private final class DiDriveDaemon {
         ]
     }
 
-    // MARK: Clipboard (NSPasteboard.general)
+    // MARK: Clipboard (NSPasteboard.general — Rich Multi-Representation Snapshot/Restore)
+
+    private func capturePasteboardSnapshot() -> ClipboardSnapshot {
+        var capturedChangeCount = 0
+        var plainText = ""
+        var capturedItems: [ClipboardItemSnapshot] = []
+        var allTypes: [String] = []
+        var seenTypes = Set<String>()
+        var totalBytes = 0
+
+        runOnMain {
+            let pb = NSPasteboard.general
+            capturedChangeCount = pb.changeCount
+            plainText = pb.string(forType: .string) ?? ""
+
+            if let pbItems = pb.pasteboardItems, !pbItems.isEmpty {
+                for item in pbItems {
+                    var reps: [(type: NSPasteboard.PasteboardType, data: Data)] = []
+                    var seenItemTypes = Set<NSPasteboard.PasteboardType>()
+                    for pbType in item.types {
+                        if seenItemTypes.contains(pbType) { continue }
+                        seenItemTypes.insert(pbType)
+                        var rawData = item.data(forType: pbType)
+                        if rawData == nil, let strVal = item.string(forType: pbType) {
+                            rawData = strVal.data(using: .utf8)
+                        }
+                        if rawData == nil, let plist = item.propertyList(forType: pbType),
+                           PropertyListSerialization.propertyList(plist, isValidFor: .xml) {
+                            rawData = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+                        }
+                        if let bytes = rawData {
+                            reps.append((type: pbType, data: bytes))
+                            totalBytes += bytes.count
+                            if !seenTypes.contains(pbType.rawValue) {
+                                seenTypes.insert(pbType.rawValue)
+                                allTypes.append(pbType.rawValue)
+                            }
+                        }
+                    }
+                    if !reps.isEmpty {
+                        capturedItems.append(ClipboardItemSnapshot(representations: reps))
+                    }
+                }
+            }
+
+            // Legacy pasteboard fallback if pasteboardItems returned no direct data
+            if capturedItems.isEmpty, let pbTypes = pb.types, !pbTypes.isEmpty {
+                var reps: [(type: NSPasteboard.PasteboardType, data: Data)] = []
+                var seenItemTypes = Set<NSPasteboard.PasteboardType>()
+                for pbType in pbTypes {
+                    if seenItemTypes.contains(pbType) { continue }
+                    seenItemTypes.insert(pbType)
+                    var rawData = pb.data(forType: pbType)
+                    if rawData == nil, let strVal = pb.string(forType: pbType) {
+                        rawData = strVal.data(using: .utf8)
+                    }
+                    if rawData == nil, let plist = pb.propertyList(forType: pbType),
+                       PropertyListSerialization.propertyList(plist, isValidFor: .xml) {
+                        rawData = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+                    }
+                    if let bytes = rawData {
+                        reps.append((type: pbType, data: bytes))
+                        totalBytes += bytes.count
+                        if !seenTypes.contains(pbType.rawValue) {
+                            seenTypes.insert(pbType.rawValue)
+                            allTypes.append(pbType.rawValue)
+                        }
+                    }
+                }
+                if !reps.isEmpty {
+                    capturedItems.append(ClipboardItemSnapshot(representations: reps))
+                }
+            }
+        }
+
+        return ClipboardSnapshot(
+            id: UUID().uuidString,
+            capturedAt: Date(),
+            initialChangeCount: capturedChangeCount,
+            expectedChangeCount: capturedChangeCount,
+            items: capturedItems,
+            plainText: plainText,
+            totalBytes: totalBytes,
+            types: allTypes
+        )
+    }
+
+    private func advanceMatchingSnapshotChangeCounts(previous: Int, current: Int, explicitSnapId: String) {
+        cacheLock.lock()
+        if !explicitSnapId.isEmpty {
+            if var snap = clipboardSnapshots[explicitSnapId], snap.expectedChangeCount == previous {
+                snap.expectedChangeCount = current
+                clipboardSnapshots[explicitSnapId] = snap
+            }
+        } else {
+            for key in clipboardSnapshotOrder {
+                if var snap = clipboardSnapshots[key], snap.expectedChangeCount == previous {
+                    snap.expectedChangeCount = current
+                    clipboardSnapshots[key] = snap
+                }
+            }
+        }
+        cacheLock.unlock()
+    }
 
     private func handleClipboard(_ p: [String: Any]) throws -> [String: Any] {
         let action = strParam(p, "action", "get").lowercased()
-        var resultText = ""
-        if action == "set" {
-            try ensureNotPaused()
-            let val = strParam(p, "text")
-            DispatchQueue.main.sync {
+
+        if action == "snapshot" {
+            let snap = capturePasteboardSnapshot()
+            let repCount = snap.items.reduce(0) { $0 + $1.representations.count }
+            cacheLock.lock()
+            clipboardSnapshots[snap.id] = snap
+            clipboardSnapshotOrder.append(snap.id)
+            while clipboardSnapshotOrder.count > 8 {
+                let oldest = clipboardSnapshotOrder.removeFirst()
+                clipboardSnapshots.removeValue(forKey: oldest)
+            }
+            cacheLock.unlock()
+
+            return [
+                "ok": true,
+                "action": action,
+                "snapshotId": snap.id,
+                "changeCount": snap.initialChangeCount,
+                "sequenceNumber": snap.initialChangeCount,
+                "itemCount": snap.items.count,
+                "representationCount": repCount,
+                "types": snap.types,
+                "formats": snap.types,
+                "formatCount": snap.types.count,
+                "byteLength": snap.totalBytes,
+                "hadData": !snap.items.isEmpty,
+                "isEmpty": snap.items.isEmpty,
+                "text": snap.plainText,
+                "length": snap.plainText.count
+            ]
+        }
+
+        if action == "restore_snapshot" || action == "restore" {
+            try ensureNotKillSwitched()
+            let requestedId = strParam(p, "snapshotId", strParam(p, "id"))
+            let keepSnapshot = boolParam(p, "keepSnapshot", boolParam(p, "keep", false))
+            let forceRestore = boolParam(p, "force", false)
+
+            cacheLock.lock()
+            let targetId: String? = !requestedId.isEmpty ? requestedId : clipboardSnapshotOrder.last
+            let snapOpt: ClipboardSnapshot? = targetId.flatMap { clipboardSnapshots[$0] }
+            cacheLock.unlock()
+
+            guard let snap = snapOpt else {
+                let suffix = requestedId.isEmpty ? "" : ": \(requestedId)"
+                throw NativeError("Clipboard snapshot not found\(suffix).")
+            }
+
+            let hasExplicitExpected = hasNonNullParam(p, "expectedChangeCount")
+                || hasNonNullParam(p, "expectedSequenceNumber")
+            let hasExplicitCount = hasNonNullParam(p, "changeCount")
+                || hasNonNullParam(p, "sequenceNumber")
+            let explicitExpected = intParam(
+                p,
+                "expectedChangeCount",
+                intParam(p, "expectedSequenceNumber", snap.expectedChangeCount)
+            )
+            let explicitCount = intParam(
+                p,
+                "changeCount",
+                intParam(p, "sequenceNumber", snap.expectedChangeCount)
+            )
+            let expectedChangeCount = hasExplicitExpected ? explicitExpected : snap.expectedChangeCount
+
+            var currentChangeCount = 0
+            var restored = false
+            var skipped = false
+            var clipboardChangedDuringPaste = false
+            var finalChangeCount = 0
+            var restoredItemCount = 0
+            var restoredRepCount = 0
+
+            runOnMain {
                 let pb = NSPasteboard.general
-                pb.clearContents()
-                if !val.isEmpty {
-                    pb.setString(val, forType: .string)
+                currentChangeCount = pb.changeCount
+                finalChangeCount = currentChangeCount
+
+                let countMatches: Bool
+                if hasExplicitExpected {
+                    countMatches = (currentChangeCount == explicitExpected)
+                } else if hasExplicitCount {
+                    countMatches = (currentChangeCount == explicitCount)
+                        || (explicitCount == snap.initialChangeCount && currentChangeCount == snap.expectedChangeCount)
+                } else {
+                    countMatches = (currentChangeCount == snap.expectedChangeCount)
                 }
+                clipboardChangedDuringPaste = !countMatches
+
+                if clipboardChangedDuringPaste && !forceRestore {
+                    skipped = true
+                    restored = false
+                    return
+                }
+
+                _ = pb.clearContents()
+                if snap.items.isEmpty {
+                    restored = true
+                } else {
+                    var newItems: [NSPasteboardItem] = []
+                    newItems.reserveCapacity(snap.items.count)
+                    for itemSnap in snap.items {
+                        let newItem = NSPasteboardItem()
+                        var writtenForItem = 0
+                        for rep in itemSnap.representations {
+                            if newItem.setData(rep.data, forType: rep.type) {
+                                writtenForItem += 1
+                            }
+                        }
+                        if writtenForItem > 0 {
+                            newItems.append(newItem)
+                            restoredRepCount += writtenForItem
+                        }
+                    }
+                    if !newItems.isEmpty {
+                        restored = pb.writeObjects(newItems)
+                        restoredItemCount = restored ? newItems.count : 0
+                    } else {
+                        restored = false
+                    }
+                }
+                finalChangeCount = pb.changeCount
+            }
+
+            if !keepSnapshot {
+                cacheLock.lock()
+                clipboardSnapshots.removeValue(forKey: snap.id)
+                clipboardSnapshotOrder.removeAll { $0 == snap.id }
+                cacheLock.unlock()
+            }
+
+            var resp: [String: Any] = [
+                "ok": skipped ? true : restored,
+                "action": action,
+                "snapshotId": snap.id,
+                "restored": restored,
+                "skipped": skipped,
+                "clipboardChangedDuringPaste": clipboardChangedDuringPaste,
+                "initialChangeCount": snap.initialChangeCount,
+                "expectedChangeCount": expectedChangeCount,
+                "currentChangeCount": currentChangeCount,
+                "changeCount": finalChangeCount,
+                "sequenceNumber": finalChangeCount,
+                "itemCount": skipped ? snap.items.count : restoredItemCount,
+                "representationCount": restoredRepCount,
+                "types": snap.types,
+                "formats": snap.types,
+                "formatsRestored": restored ? snap.types : [String](),
+                "text": snap.plainText,
+                "length": snap.plainText.count
+            ]
+            if skipped {
+                resp["reason"] = "clipboard_changed_during_paste"
+            }
+            return resp
+        }
+
+        var resultText = ""
+        var changeCount = 0
+        var previousChangeCount = 0
+        if action == "set" || action == "clear" {
+            try ensureNotPaused()
+            let val = action == "clear" ? "" : strParam(p, "text")
+            runOnMain {
+                let pb = NSPasteboard.general
+                previousChangeCount = pb.changeCount
+                _ = pb.clearContents()
+                if !val.isEmpty {
+                    _ = pb.setString(val, forType: .string)
+                }
+                changeCount = pb.changeCount
             }
             resultText = val
+            advanceMatchingSnapshotChangeCounts(
+                previous: previousChangeCount,
+                current: changeCount,
+                explicitSnapId: strParam(p, "snapshotId")
+            )
+
+            return [
+                "ok": true,
+                "action": action,
+                "text": resultText,
+                "length": resultText.count,
+                "changeCount": changeCount,
+                "previousChangeCount": previousChangeCount,
+                "sequenceNumber": changeCount,
+                "previousSequenceNumber": previousChangeCount
+            ]
         } else {
-            DispatchQueue.main.sync {
-                resultText = NSPasteboard.general.string(forType: .string) ?? ""
+            runOnMain {
+                let pb = NSPasteboard.general
+                changeCount = pb.changeCount
+                resultText = pb.string(forType: .string) ?? ""
             }
+            return [
+                "action": action,
+                "text": resultText,
+                "length": resultText.count,
+                "changeCount": changeCount,
+                "sequenceNumber": changeCount
+            ]
         }
-        return [
-            "action": action,
-            "text": resultText,
-            "length": resultText.count
-        ]
     }
 
     // MARK: Non-Bypassable Physical Confirmation
@@ -2981,7 +3535,7 @@ private final class DiDriveDaemon {
         try ensureNotKillSwitched()
         let startTime = Date()
         let requestedLang = strParam(p, "language").trimmingCharacters(in: .whitespacesAndNewlines)
-        let (rawImg, _, _, _, _, _, _, _) = try captureWithScreenCaptureKit(p)
+        let capture = try captureWithScreenCaptureKit(p)
 
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
@@ -2990,7 +3544,7 @@ private final class DiDriveDaemon {
             request.recognitionLanguages = [requestedLang]
         }
 
-        let handler = VNImageRequestHandler(cgImage: rawImg, options: [:])
+        let handler = VNImageRequestHandler(cgImage: capture.image, options: [:])
         try handler.perform([request])
 
         let observations = request.results ?? []
@@ -3005,6 +3559,7 @@ private final class DiDriveDaemon {
         let elapsedMs = Int64(Date().timeIntervalSince(startTime) * 1000.0)
         return [
             "ok": true,
+            "window": capture.window,
             "text": lines.joined(separator: "\n"),
             "lines": lines,
             "language": requestedLang.isEmpty ? "auto" : requestedLang,
@@ -3070,16 +3625,17 @@ private final class DiDriveDaemon {
                     .appendingPathComponent("loopback_\(stamp).wav").path
             }
 
-            let contentSem = DispatchSemaphore(value: 0)
-            var shareable: SCShareableContent?
-            var contentErr: Error?
+            let contentWaiter = LockedCallbackWaiter<SCShareableContent>()
             SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { content, err in
-                shareable = content
-                contentErr = err
-                contentSem.signal()
+                contentWaiter.complete(value: content, error: err)
             }
-            _ = contentSem.wait(timeout: .now() + 5.0)
-            if let err = contentErr { throw NativeError("SCShareableContent failed: \(err.localizedDescription)") }
+            let (shareable, contentErr) = try contentWaiter.wait(
+                timeoutSec: 5.0,
+                timeoutMessage: "ScreenCaptureKit SCShareableContent timed out after 5s."
+            )
+            if let err = contentErr {
+                throw NativeError("SCShareableContent failed: \(err.localizedDescription)")
+            }
             guard let display = shareable?.displays.first else {
                 throw NativeError("No active display available for ScreenCaptureKit audio capture.")
             }
@@ -3100,13 +3656,14 @@ private final class DiDriveDaemon {
             let audioQueue = DispatchQueue(label: "com.didrive.mac.audio.loopback")
             try stream.addStreamOutput(delegate, type: .audio, sampleHandlerQueue: audioQueue)
 
-            let startSem = DispatchSemaphore(value: 0)
-            var startErr: Error?
+            let startWaiter = LockedCallbackWaiter<Void>()
             stream.startCapture { err in
-                startErr = err
-                startSem.signal()
+                startWaiter.complete(value: (), error: err)
             }
-            _ = startSem.wait(timeout: .now() + 4.0)
+            let (_, startErr) = try startWaiter.wait(
+                timeoutSec: 4.0,
+                timeoutMessage: "ScreenCaptureKit audio startCapture timed out after 4s."
+            )
             if let err = startErr {
                 throw NativeError("ScreenCaptureKit audio startCapture failed: \(err.localizedDescription)")
             }
@@ -3125,9 +3682,14 @@ private final class DiDriveDaemon {
                 Thread.sleep(forTimeInterval: 0.05)
             }
 
-            let stopSem = DispatchSemaphore(value: 0)
-            stream.stopCapture { _ in stopSem.signal() }
-            _ = stopSem.wait(timeout: .now() + 3.0)
+            let stopWaiter = LockedCallbackWaiter<Void>()
+            stream.stopCapture { err in
+                stopWaiter.complete(value: (), error: err)
+            }
+            _ = try stopWaiter.wait(
+                timeoutSec: 3.0,
+                timeoutMessage: "ScreenCaptureKit audio stopCapture timed out after 3s."
+            )
 
             let (monoSrc, srcRate, streamErr) = delegate.snapshot()
             if let err = streamErr, monoSrc.isEmpty {

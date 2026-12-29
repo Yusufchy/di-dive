@@ -9,6 +9,8 @@ const {
   loadHostPreference,
   saveHostPreference
 } = require('./hosts/session-store');
+const voiceEngine = require('./voice-engine');
+const { VOICE_STATES } = voiceEngine;
 
 const ADAPTERS = Object.freeze({
   antigravity: antigravityAdapter,
@@ -117,6 +119,17 @@ class HostSessionRouter {
   getStatus({ forceRefresh = false, probeVersion = false, antigravityOverride = null } = {}) {
     const hosts = this._detectAll({ forceRefresh, probeVersion, antigravityOverride });
     const active = this.resolveActiveHost({ antigravityOverride, forceRefresh: false });
+    const voiceStatus = typeof voiceEngine.getVoiceEngineStatus === 'function'
+      ? voiceEngine.getVoiceEngineStatus()
+      : {
+          captureState: VOICE_STATES.DISCONNECTED,
+          firstFrameReceived: false,
+          nativeVoiceAvailable: false,
+          localModelReady: false,
+          captureWorkerWarm: false,
+          workerWarm: false,
+          lastWorkerError: null
+        };
     return {
       ok: true,
       enabled: this.enabled,
@@ -125,6 +138,19 @@ class HostSessionRouter {
       activeHostLabel: active ? active.label : null,
       supportsAudioInput: active ? Boolean(active.supportsAudioInput) : false,
       zeroApiKeyReady: Boolean(active),
+      captureState: voiceStatus.captureState || VOICE_STATES.DISCONNECTED,
+      firstFrameReceived: Boolean(voiceStatus.firstFrameReceived),
+      nativeVoiceAvailable: Boolean(voiceStatus.nativeVoiceAvailable),
+      voiceDiagnostics: {
+        captureState: voiceStatus.captureState || VOICE_STATES.DISCONNECTED,
+        firstFrameReceived: Boolean(voiceStatus.firstFrameReceived),
+        nativeVoiceAvailable: Boolean(voiceStatus.nativeVoiceAvailable),
+        localModelReady: Boolean(voiceStatus.localModelReady),
+        captureWorkerWarm: Boolean(voiceStatus.captureWorkerWarm),
+        workerWarm: Boolean(voiceStatus.workerWarm),
+        lastWorkerError: voiceStatus.lastWorkerError || null,
+        lastCaptureError: voiceStatus.lastCaptureError || null
+      },
       hosts
     };
   }
@@ -200,5 +226,6 @@ class HostSessionRouter {
 module.exports = {
   HostSessionRouter,
   VALID_HOST_CHOICES,
-  AUTO_PRIORITY
+  AUTO_PRIORITY,
+  VOICE_STATES
 };

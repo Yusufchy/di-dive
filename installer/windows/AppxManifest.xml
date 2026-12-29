@@ -6,11 +6,11 @@
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap desktop rescap">
 
-  <!-- MSIX requires 4-part numeric version; maps to package.json 0.4.0 -->
+  <!-- MSIX requires 4-part numeric version; maps to package.json 0.4.1 -->
   <Identity
     Name="DigitalIntelligenceReview.DIDive"
     Publisher="CN=Digital Intelligence Review, O=Digital Intelligence Review, C=US"
-    Version="0.4.0.0"
+    Version="0.4.1.0"
     ProcessorArchitecture="x64" />
 
   <Properties>

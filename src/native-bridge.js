@@ -17,10 +17,72 @@ const { spawn } = require('node:child_process');
 const readline = require('node:readline');
 
 const DEFAULT_CALL_TIMEOUT_MS = 15000;
-const MAX_CALL_TIMEOUT_MS = 60000;
+const MAX_CALL_TIMEOUT_MS = 90000;
 const READY_TIMEOUT_MS = 15000;
 const MAX_RESTART_ATTEMPTS = 5;
 const HOT_RELOAD_CHECK_INTERVAL_MS = 3000;
+const PROJECT_ROOT = path.resolve(__dirname, '..');
+
+function detectDeploymentMode({ platform = process.platform, projectRoot = PROJECT_ROOT, env = process.env } = {}) {
+  const root = path.resolve(projectRoot || PROJECT_ROOT);
+  let manifestInstalled = false;
+  try {
+    const manifestPath = path.join(root, 'release-manifest.json');
+    if (fs.existsSync(manifestPath)) {
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (String(manifest?.deploymentMode || '').trim().toLowerCase() === 'installed') {
+        manifestInstalled = true;
+      }
+    }
+  } catch (_e) {}
+
+  const envInstalled = String(env?.DI_DRIVE_DEPLOYMENT_MODE || '').trim().toLowerCase() === 'installed';
+
+  let sourcePath = null;
+  let prebuiltCandidates = [];
+  if (platform === 'win32') {
+    sourcePath = path.join(root, 'native', 'windows', 'DiDriveNative.cs');
+    prebuiltCandidates = [
+      env?.DI_DRIVE_NATIVE_EXE,
+      path.join(root, 'native', 'windows', 'bin', 'di-drive-native.exe'),
+      path.join(root, 'di-drive-native.exe')
+    ].filter(Boolean);
+  } else if (platform === 'darwin') {
+    sourcePath = path.join(root, 'native', 'macos', 'DiDriveMac.swift');
+    prebuiltCandidates = [
+      env?.DI_DRIVE_NATIVE_MACOS,
+      path.join(root, 'native', 'macos', 'bin', 'di-drive-macos'),
+      path.join(root, 'di-drive-macos')
+    ].filter(Boolean);
+  }
+
+  const prebuiltBinaryPath =
+    prebuiltCandidates.find((p) => {
+      try {
+        return fs.existsSync(p);
+      } catch (_e) {
+        return false;
+      }
+    }) || null;
+  const sourceExists = Boolean(sourcePath && fs.existsSync(sourcePath));
+  const prebuiltWithoutSource = Boolean(prebuiltBinaryPath && !sourceExists);
+  const isInstalled = Boolean(manifestInstalled || envInstalled || prebuiltWithoutSource);
+
+  return {
+    deploymentMode: isInstalled ? 'installed' : 'development',
+    allowRuntimeCompilation: !isInstalled,
+    prebuiltBinaryPath,
+    sourcePath,
+    sourceExists,
+    reason: manifestInstalled
+      ? 'release_manifest'
+      : envInstalled
+        ? 'env_var'
+        : prebuiltWithoutSource
+          ? 'prebuilt_without_source'
+          : 'source_checkout'
+  };
+}
 
 function resolveNativePlatformBuilder(platform = process.platform) {
   if (platform === 'win32') {
@@ -45,7 +107,7 @@ function resolveNativePlatformBuilder(platform = process.platform) {
 }
 
 class NativeBridge extends EventEmitter {
-  constructor({ exePath = null, stateDir = null, autoRestart = true, quietBuild = true, autoHotReload = true, platform = process.platform } = {}) {
+  constructor({ exePath = null, stateDir = null, autoRestart = true, quietBuild = true, autoHotReload = true, platform = process.platform, allowRuntimeCompilation = undefined, projectRoot = PROJECT_ROOT } = {}) {
     super();
     this.exePath = exePath;
     this.stateDir = stateDir ? path.resolve(stateDir) : null;
@@ -53,6 +115,14 @@ class NativeBridge extends EventEmitter {
     this.quietBuild = quietBuild;
     this.autoHotReload = autoHotReload;
     this.platform = platform;
+    this.projectRoot = path.resolve(projectRoot || PROJECT_ROOT);
+    this._explicitAllowRuntimeCompilation = typeof allowRuntimeCompilation === 'boolean' ? allowRuntimeCompilation : null;
+    this.deploymentInfo = detectDeploymentMode({ platform: this.platform, projectRoot: this.projectRoot });
+    this.deploymentMode = this.deploymentInfo.deploymentMode;
+    this.allowRuntimeCompilation =
+      this._explicitAllowRuntimeCompilation !== null
+        ? this._explicitAllowRuntimeCompilation
+        : this.deploymentInfo.allowRuntimeCompilation;
     this._platformInfo = null;
     try {
       this._platformInfo = resolveNativePlatformBuilder(platform);
@@ -149,12 +219,36 @@ class NativeBridge extends EventEmitter {
         binaryPath = process.env.DI_DRIVE_NATIVE_MACOS;
         this.exePath = binaryPath;
       }
+      if (!binaryPath && this.platform === 'win32' && process.env.DI_DRIVE_NATIVE_EXE && fs.existsSync(process.env.DI_DRIVE_NATIVE_EXE)) {
+        binaryPath = process.env.DI_DRIVE_NATIVE_EXE;
+        this.exePath = binaryPath;
+      }
       if (!binaryPath) {
         try {
-          const builder = this._platformInfo || resolveNativePlatformBuilder(this.platform);
-          this._platformInfo = builder;
-          binaryPath = builder.ensureBuilt({ quiet: this.quietBuild });
-          this.exePath = binaryPath;
+          const deployment = detectDeploymentMode({ platform: this.platform, projectRoot: this.projectRoot });
+          this.deploymentInfo = deployment;
+          this.deploymentMode = deployment.deploymentMode;
+          const canCompile =
+            this._explicitAllowRuntimeCompilation !== null
+              ? this._explicitAllowRuntimeCompilation
+              : deployment.allowRuntimeCompilation;
+          this.allowRuntimeCompilation = canCompile;
+
+          if (!canCompile) {
+            if (deployment.prebuiltBinaryPath && fs.existsSync(deployment.prebuiltBinaryPath)) {
+              binaryPath = deployment.prebuiltBinaryPath;
+              this.exePath = binaryPath;
+            } else {
+              throw new Error(
+                `Installed deployment mode disables runtime compilation (allowRuntimeCompilation=false), and prebuilt native binary "${this._getBinaryName()}" was not found.`
+              );
+            }
+          } else {
+            const builder = this._platformInfo || resolveNativePlatformBuilder(this.platform);
+            this._platformInfo = builder;
+            binaryPath = builder.ensureBuilt({ quiet: this.quietBuild });
+            this.exePath = binaryPath;
+          }
         } catch (err) {
           reject(err);
           return;
@@ -395,6 +489,7 @@ class NativeBridge extends EventEmitter {
 module.exports = {
   NativeBridge,
   resolveNativePlatformBuilder,
+  detectDeploymentMode,
   DEFAULT_CALL_TIMEOUT_MS,
   MAX_CALL_TIMEOUT_MS
 };

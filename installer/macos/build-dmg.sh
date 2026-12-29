@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # DI Dive — Universal2 macOS .app + .dmg Packager, Code Signer, Notarizer & Sparkle 2 Appcast Generator.
 # Usage:
-#   ./installer/macos/build-dmg.sh [--version 0.2.0-preview.8] [--dry-run] [--require-native]
+#   ./installer/macos/build-dmg.sh [--version 0.4.1] [--dry-run] [--require-native]
 #
 # Environment variables (optional for signing/notarization/Sparkle):
 #   APPLE_SIGN_IDENTITY        Developer ID Application: ...
@@ -13,6 +13,7 @@
 #   APPLE_TEAM_ID              Fallback Apple Developer Team ID
 #   SPARKLE_SIGN_UPDATE_BIN    Path to Sparkle `sign_update` tool for EdDSA signature
 #   SPARKLE_PRIVATE_KEY        Base64 EdDSA private key (passed via stdin, never logged)
+#   SPARKLE_PUBLIC_ED_KEY      Base64 EdDSA public key (enables SUEnableAutomaticChecks ONLY when real signing keys are present)
 #   NODE_BIN_PATH              Optional bundled Universal2 node executable path
 
 set -euo pipefail
@@ -94,11 +95,24 @@ mkdir -p \
   "${APP_DIR}/Contents/Resources/bin" \
   "${STAGE_DMG_DIR}"
 
-# Copy Info.plist and stamp release version strings
+# Determine whether real Sparkle EdDSA signing + public key are both provided (AUD-011)
+SPARKLE_ENABLED=0
+if [[ -n "${SPARKLE_PUBLIC_ED_KEY:-}" && "${SPARKLE_PUBLIC_ED_KEY}" != REPLACE_WITH_* && -n "${SPARKLE_SIGN_UPDATE_BIN:-}" && -x "${SPARKLE_SIGN_UPDATE_BIN}" && -n "${SPARKLE_PRIVATE_KEY:-}" ]]; then
+  SPARKLE_ENABLED=1
+fi
+
+# Copy Info.plist and stamp release version strings (SUEnableAutomaticChecks stays false unless real Sparkle EdDSA key+signer are configured)
 cp "${INFO_PLIST_SRC}" "${APP_DIR}/Contents/Info.plist"
 if [[ -x "/usr/libexec/PlistBuddy" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "${APP_DIR}/Contents/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${SHORT_VERSION}" "${APP_DIR}/Contents/Info.plist"
+  if [[ "${SPARKLE_ENABLED}" -eq 1 ]]; then
+    /usr/libexec/PlistBuddy -c "Set :SUEnableAutomaticChecks true" "${APP_DIR}/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey ${SPARKLE_PUBLIC_ED_KEY}" "${APP_DIR}/Contents/Info.plist"
+  else
+    /usr/libexec/PlistBuddy -c "Set :SUEnableAutomaticChecks false" "${APP_DIR}/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey ''" "${APP_DIR}/Contents/Info.plist"
+  fi
 fi
 
 # Copy zero-dependency Node core, UI, assets (excluding 483 MB optional stt-small), scripts, skills & metadata
@@ -144,10 +158,27 @@ else
 fi
 
 # Optionally embed bundled Universal2/arm64 node binary
+BUNDLED_NODE=0
 if [[ -n "${NODE_BIN_PATH:-}" && -f "${NODE_BIN_PATH}" ]]; then
-  cp "${NODE_BIN_PATH}" "${APP_DIR}/Contents/Resources/bin/node"
+  cp -L "${NODE_BIN_PATH}" "${APP_DIR}/Contents/Resources/bin/node"
   chmod +x "${APP_DIR}/Contents/Resources/bin/node"
+  BUNDLED_NODE=1
 fi
+
+# Write installed release-manifest.json beside the bundled app
+APP_VERSION="${VERSION}" BUNDLED_NODE="${BUNDLED_NODE}" MANIFEST_OUT="${APP_DIR}/Contents/Resources/app/release-manifest.json" node -e '
+  const fs = require("node:fs");
+  const manifest = {
+    product: "DI Dive",
+    version: process.env.APP_VERSION,
+    deploymentMode: "installed",
+    allowRuntimeCompilation: false,
+    bundledNode: process.env.BUNDLED_NODE === "1",
+    launcherExe: "Contents/MacOS/DI Dive",
+    stagedAt: new Date().toISOString()
+  };
+  fs.writeFileSync(process.env.MANIFEST_OUT, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+'
 
 # Generate placeholder or converted .icns icon when macOS icon tools are available
 if [[ -f "${REPO_ROOT}/assets/DIDive.icns" ]]; then
@@ -195,10 +226,11 @@ if [[ $# -gt 0 ]]; then
   exec "${NODE_EXE}" "${APP_ROOT}/src/mcp-server.js" "$@"
 fi
 
-# First-launch host auto-registration (non-fatal)
+# First-launch host auto-registration (AUD-010: mark initialized ONLY after install succeeds)
 if [[ ! -f "${MARKER_FILE}" ]]; then
-  "${NODE_EXE}" "${APP_ROOT}/scripts/install.js" --skip-build --skip-shortcut >/dev/null 2>&1 || true
-  touch "${MARKER_FILE}"
+  if "${NODE_EXE}" "${APP_ROOT}/scripts/install.js" --skip-build --skip-shortcut >/dev/null 2>&1; then
+    touch "${MARKER_FILE}"
+  fi
 fi
 
 # Start local HUD daemon if offline and open Dive Deck HUD
@@ -285,8 +317,12 @@ DMG_URL="https://github.com/Yusufchy/di-dive/releases/download/v${VERSION}/${DMG
 RELEASE_URL="https://github.com/Yusufchy/di-dive/releases/tag/v${VERSION}"
 ED_SIGNATURE=""
 
-if [[ -n "${SPARKLE_SIGN_UPDATE_BIN:-}" && -x "${SPARKLE_SIGN_UPDATE_BIN}" && -n "${SPARKLE_PRIVATE_KEY:-}" ]]; then
+if [[ "${SPARKLE_ENABLED}" -eq 1 ]]; then
   ED_SIGNATURE="$(printf '%s' "${SPARKLE_PRIVATE_KEY}" | "${SPARKLE_SIGN_UPDATE_BIN}" --ed-key-file - "${DMG_PATH}" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p')"
+  if [[ -z "${ED_SIGNATURE}" ]]; then
+    echo "[build-dmg] ERROR: Sparkle EdDSA signing enabled but sign_update returned empty signature." >&2
+    exit 1
+  fi
 fi
 
 APP_VERSION="${VERSION}" \
@@ -302,6 +338,10 @@ APP_OUT="${APPCAST_PATH}" \
 node -e '
   const fs = require("node:fs");
   let xml = fs.readFileSync(process.env.APP_TPL, "utf8");
+  const sig = (process.env.APP_ED_SIGNATURE || "").trim();
+  if (!sig) {
+    xml = xml.replace(/\r?\n[ \t]*sparkle:edSignature="\{\{ED_SIGNATURE\}\}"/g, "");
+  }
   const replacements = {
     "{{VERSION}}": process.env.APP_VERSION,
     "{{SHORT_VERSION}}": process.env.APP_SHORT_VERSION,
@@ -309,7 +349,7 @@ node -e '
     "{{RELEASE_URL}}": process.env.APP_RELEASE_URL,
     "{{DMG_URL}}": process.env.APP_DMG_URL,
     "{{DMG_LENGTH}}": process.env.APP_DMG_LENGTH,
-    "{{ED_SIGNATURE}}": process.env.APP_ED_SIGNATURE || "UNSIGNED_DEV_BUILD",
+    "{{ED_SIGNATURE}}": sig,
     "{{MIN_MACOS_VERSION}}": process.env.APP_MIN_MACOS,
     "{{RELEASE_NOTES_HTML}}": `DI Dive v${process.env.APP_VERSION} Universal2 macOS release.`
   };

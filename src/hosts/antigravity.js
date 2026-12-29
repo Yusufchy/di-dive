@@ -50,13 +50,28 @@ async function dispatch({
     timeoutMs,
     signal
   });
+  const rawOutput = typeof res?.output === 'string' ? res.output : '';
+  const trimmedOutput = rawOutput.trim();
+  const isVerified = Boolean(res?.ok && trimmedOutput.length > 0);
+  const executionReceipt = res?.executionReceipt || {
+    accepted: true,
+    hostAcknowledged: Boolean(res),
+    executionStarted: isVerified,
+    actionCount: 0,
+    verifiedActionCount: 0,
+    status: isVerified ? 'verified' : 'unverified'
+  };
   return {
-    ok: Boolean(res?.ok),
+    ok: isVerified,
+    status: res?.status || (isVerified ? 'verified' : 'unverified'),
+    outcome: res?.outcome || (isVerified ? 'verified' : 'unverified'),
     host: HOST_ID,
     hostLabel: HOST_LABEL,
     supportsAudioInput: true,
-    output: res?.output || '',
-    conversationId: res?.conversationId || conversationId || null
+    output: rawOutput,
+    ...(isVerified ? {} : { error: res?.error || 'Host exited without output or execution receipt.' }),
+    conversationId: res?.conversationId || conversationId || null,
+    executionReceipt
   };
 }
 

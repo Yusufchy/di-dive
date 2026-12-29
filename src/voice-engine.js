@@ -8,12 +8,70 @@ const root = path.join(__dirname, '..');
 const script = path.join(root, 'native', 'voice-engine.py');
 const model = path.join(root, 'assets', 'stt-small');
 
+const VOICE_STATES = Object.freeze({
+  DISCONNECTED: 'DISCONNECTED',
+  INITIALIZING: 'INITIALIZING',
+  DEVICE_SELECTED: 'DEVICE_SELECTED',
+  CAPTURE_STARTING: 'CAPTURE_STARTING',
+  FIRST_FRAME_RECEIVED: 'FIRST_FRAME_RECEIVED',
+  LISTENING: 'LISTENING',
+  SPEECH_DETECTED: 'SPEECH_DETECTED',
+  TRANSCRIBING: 'TRANSCRIBING',
+  COMMAND_ACCEPTED: 'COMMAND_ACCEPTED',
+  EXECUTING: 'EXECUTING',
+  VERIFYING: 'VERIFYING',
+  COMPLETED: 'COMPLETED',
+  FAILED: 'FAILED'
+});
+
 let _cachedPython = null;
 let _lastWorkerError = '';
 let _workerWarm = false;
 let _captureWorkerWarm = false;
 let _cachedDevices = null;
 let _cachedAutoDevice = null;
+let _captureState = VOICE_STATES.DISCONNECTED;
+let _firstFrameReceived = false;
+let _captureStateUpdatedAt = null;
+let _lastCaptureError = null;
+
+function setCaptureState(nextState, opts = {}) {
+  const valid = Object.values(VOICE_STATES).includes(nextState);
+  if (!valid) return _captureState;
+  _captureState = nextState;
+  _captureStateUpdatedAt = new Date().toISOString();
+  if (typeof opts.firstFrameReceived === 'boolean') {
+    _firstFrameReceived = opts.firstFrameReceived;
+  } else if (nextState === VOICE_STATES.FIRST_FRAME_RECEIVED) {
+    _firstFrameReceived = true;
+  } else if (
+    nextState === VOICE_STATES.DISCONNECTED ||
+    nextState === VOICE_STATES.INITIALIZING ||
+    nextState === VOICE_STATES.CAPTURE_STARTING
+  ) {
+    _firstFrameReceived = false;
+  }
+  if (opts.error !== undefined) {
+    _lastCaptureError = opts.error ? String(opts.error) : null;
+  } else if (nextState !== VOICE_STATES.FAILED) {
+    _lastCaptureError = null;
+  }
+  return _captureState;
+}
+
+function isNativeVoiceAvailable() {
+  if (!fs.existsSync(script)) return false;
+  const py = discoverPython();
+  if (!py) return false;
+  if (path.isAbsolute(py)) {
+    try {
+      return fs.existsSync(py);
+    } catch (_e) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function discoverPython() {
   if (process.env.DI_DIVE_PYTHON && fs.existsSync(process.env.DI_DIVE_PYTHON)) {
@@ -75,9 +133,13 @@ let captureWorker = null;
 
 function stopCaptureWorker() {
   const current = captureWorker;
-  if (!current) return;
+  if (!current) {
+    setCaptureState(VOICE_STATES.DISCONNECTED, { firstFrameReceived: false });
+    return;
+  }
   captureWorker = null;
   _captureWorkerWarm = false;
+  setCaptureState(VOICE_STATES.DISCONNECTED, { firstFrameReceived: false });
   clearTimeout(current.idleTimer);
   if (current.pending) current.pending.settle(new Error('Voice capture worker stopped'));
   if (current.child.exitCode === null) {
@@ -87,6 +149,9 @@ function stopCaptureWorker() {
 
 function ensureCaptureWorker() {
   if (captureWorker && captureWorker.child.exitCode === null) return captureWorker;
+  if (_captureState === VOICE_STATES.DISCONNECTED || _captureState === VOICE_STATES.FAILED) {
+    setCaptureState(VOICE_STATES.INITIALIZING, { firstFrameReceived: false });
+  }
   const python = discoverPython();
   const child = spawn(python, ['-u', script, 'daemon'], {
     windowsHide: true,
@@ -106,12 +171,21 @@ function ensureCaptureWorker() {
     if (current !== captureWorker) return;
     const errText = String(msg || current.stderr.slice(-300) || 'Voice capture worker unavailable');
     _lastWorkerError = errText;
+    setCaptureState(VOICE_STATES.FAILED, { firstFrameReceived: false, error: errText });
     const waiters = current.readyCallbacks.splice(0);
     for (const cb of waiters) {
       try { cb(new Error(errText)); } catch (_e) {}
     }
     current.pending?.settle(new Error(errText));
-    stopCaptureWorker();
+    const failed = captureWorker;
+    captureWorker = null;
+    _captureWorkerWarm = false;
+    if (failed) {
+      clearTimeout(failed.idleTimer);
+      if (failed.child.exitCode === null) {
+        try { failed.child.kill(); } catch (_e) {}
+      }
+    }
   }
 
   child.on('error', (err) => failAll(err?.message));
@@ -146,6 +220,9 @@ function ensureCaptureWorker() {
             id: event.cachedDeviceId,
             sampleRate: event.cachedSampleRate
           };
+          if (_captureState === VOICE_STATES.INITIALIZING || _captureState === VOICE_STATES.DISCONNECTED) {
+            setCaptureState(VOICE_STATES.DEVICE_SELECTED, { firstFrameReceived: false });
+          }
         }
         const waiters = current.readyCallbacks.splice(0);
         for (const cb of waiters) {
@@ -155,13 +232,30 @@ function ensureCaptureWorker() {
       }
       if (!current.pending) continue;
       if (event.type === 'error') {
+        setCaptureState(VOICE_STATES.FAILED, { error: event.message || 'Voice capture error' });
         current.pending.settle(new Error(event.message || 'Voice capture error'));
       } else if (event.type === 'cancelled') {
+        setCaptureState(VOICE_STATES.DISCONNECTED, { firstFrameReceived: false });
         current.pending.settle(new Error(event.message || 'Voice cancelled'));
       } else if (['audio', 'no_speech', 'incomplete_audio', 'devices'].includes(event.type)) {
         if (event.type === 'devices' && Array.isArray(event.devices)) _cachedDevices = event.devices;
+        if (event.type === 'incomplete_audio') {
+          setCaptureState(VOICE_STATES.FAILED, { error: event.message || 'Incomplete audio' });
+        }
         current.pending.settle(null, event);
       } else {
+        if (event.type === 'listening') {
+          setCaptureState(VOICE_STATES.LISTENING);
+        } else if (event.type === 'audio_chunk' || (event.type === 'level' && Number(event.frames) > 0)) {
+          if (!_firstFrameReceived) {
+            _firstFrameReceived = true;
+            if (_captureState === VOICE_STATES.CAPTURE_STARTING || _captureState === VOICE_STATES.DEVICE_SELECTED || _captureState === VOICE_STATES.INITIALIZING) {
+              setCaptureState(VOICE_STATES.FIRST_FRAME_RECEIVED, { firstFrameReceived: true });
+            }
+          }
+        } else if (event.type === 'speech') {
+          setCaptureState(VOICE_STATES.SPEECH_DETECTED, { firstFrameReceived: true });
+        }
         current.pending.onEvent?.(event);
       }
     }
@@ -220,6 +314,9 @@ function runViaCaptureWorker(mode, { signal, onEvent, device = 'auto', streamRat
   current.pending = { settle, onEvent };
   signal?.addEventListener('abort', abort, { once: true });
 
+  if (mode === 'capture') {
+    setCaptureState(VOICE_STATES.CAPTURE_STARTING, { firstFrameReceived: false, error: null });
+  }
   const dispatchCmd = (err) => {
     if (settled) return;
     if (err) { settle(err); return; }
@@ -476,9 +573,15 @@ function isWorkerWarm() {
 }
 
 function getVoiceEngineStatus() {
+  const nativeVoiceAvailable = isNativeVoiceAvailable();
   return {
     pythonPath: discoverPython(),
     localModelReady: localModelReady(),
+    nativeVoiceAvailable,
+    captureState: _captureState,
+    firstFrameReceived: Boolean(_firstFrameReceived),
+    captureStateUpdatedAt: _captureStateUpdatedAt,
+    lastCaptureError: _lastCaptureError,
     captureWorkerRunning: Boolean(captureWorker && captureWorker.child.exitCode === null && !captureWorker.child.killed),
     captureWorkerWarm: Boolean(
       captureWorker &&
@@ -496,6 +599,9 @@ function getVoiceEngineStatus() {
 }
 
 module.exports = {
+  VOICE_STATES,
+  setCaptureState,
+  isNativeVoiceAvailable,
   discoverPython,
   localModelReady,
   voiceProcess,

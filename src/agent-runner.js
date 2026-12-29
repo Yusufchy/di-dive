@@ -33,6 +33,7 @@ const {
   resolveCommandDeadline,
   normalizeAndGroundUtterance,
   deconstructExecutionPlan,
+  recordVerifiedSkill,
   compileOrchestratorPrompt,
   inspectToolOutputForSafetyStop
 } = require('./autonomous-orchestrator');
@@ -309,37 +310,53 @@ function matchAppKey(rawText) {
   return null;
 }
 
+function stripExplicitFilesystemPaths(text) {
+  let out = String(text || '');
+  // Strip quoted Windows/UNC filesystem paths first so embedded hyphens/dates never trigger arithmetic
+  out = out.replace(/"(?:[a-zA-Z]:[\\/]|\\\\)[^"]*"|'(?:[a-zA-Z]:[\\/]|\\\\)[^']*'/g, ' __FS_PATH__ ');
+  // Strip unquoted Windows drive paths (stopping before compound connectors or "in vscode/terminal/explorer")
+  out = out.replace(
+    /(?:^|(?<=[\s(]))[a-zA-Z]:[\\/][^\r\n;,]*?(?=\s+(?:and|then|&|in\s+(?:vs\s*code|code|terminal|explorer))\b|[.!?।]*$)/gi,
+    ' __FS_PATH__ '
+  );
+  // Strip unquoted UNC paths
+  out = out.replace(/(?:^|(?<=[\s(]))\\\\[^\s"'`,;]+/g, ' __FS_PATH__ ');
+  return out;
+}
+
 function isCompoundMultiActionCommand(rawText, strippedText = null) {
   const raw = String(rawText || '').trim();
   const s = String(strippedText || raw).trim();
   if (!s) return false;
+  const sWithoutPaths = stripExplicitFilesystemPaths(s);
+  const rawWithoutPaths = stripExplicitFilesystemPaths(raw);
   if (
-    /\b(?:and\s+(?:then\s+)?(?:please\s+)?(?:open|launch|start|run|go|visit|navigate|browse|click|press|hit|tap|write|type|enter|input|calculate|compute|solve|evaluate|add|subtract|multiply|divide|turn|set|toggle|enable|disable|copy|paste|cut|move|drag|scroll|email|mail|compose|draft|reply|forward|send|read|summarize|check|inspect|verify|create|make|new|delete|remove|erase|rename|save|export|download|upload|attach|unzip|extract|compress|zip|archive|draw|paint|sketch|crop|resize|record|print|search|find|look|filter|select|choose|install|uninstall|update|upgrade|fix|test|debug|build|close|quit|exit|maximize|minimize|snap|focus|switch|take|capture|screenshot|play|pause|watch|login|sign)|then\s+[a-z0-9\u0980-\u09ff]+|after\s+that\b)/iu.test(s)
+    /\b(?:and\s+(?:then\s+)?(?:please\s+)?(?:open|launch|start|run|go|visit|navigate|browse|click|press|hit|tap|write|type|enter|input|calculate|compute|solve|evaluate|add|subtract|multiply|divide|turn|set|toggle|enable|disable|copy|paste|cut|move|drag|scroll|email|mail|compose|draft|reply|forward|send|read|summarize|check|inspect|verify|create|make|new|delete|remove|erase|rename|save|export|download|upload|attach|unzip|extract|compress|zip|archive|draw|paint|sketch|crop|resize|record|print|search|find|look|filter|select|choose|install|uninstall|update|upgrade|fix|test|debug|build|close|quit|exit|maximize|minimize|snap|focus|switch|take|capture|screenshot|play|pause|watch|login|sign)|then\s+[a-z0-9\u0980-\u09ff]+|after\s+that\b)/iu.test(sWithoutPaths)
   ) {
     return true;
   }
   if (
-    /(?:^|\s)&\s*(?:please\s+)?(?:open|launch|start|run|calculate|compute|solve|add|subtract|multiply|divide|type|write|enter|search|find|click|press|send|create|delete|remove|unzip|extract|draw|turn|set)\b/i.test(s)
+    /(?:^|\s)&\s*(?:please\s+)?(?:open|launch|start|run|calculate|compute|solve|add|subtract|multiply|divide|type|write|enter|search|find|click|press|send|create|delete|remove|unzip|extract|draw|turn|set)\b/i.test(sWithoutPaths)
   ) {
     return true;
   }
   if (
-    /[,;]\s*(?:then\s+)?(?:please\s+)?(?:open|launch|start|run|go|visit|navigate|click|press|write|type|enter|calculate|compute|solve|add|subtract|multiply|divide|turn|set|enable|disable|copy|paste|send|read|summarize|check|create|delete|remove|rename|save|search|find|select|close|maximize|minimize|snap|focus|switch|take|capture)\b/i.test(s)
+    /[,;]\s*(?:then\s+)?(?:please\s+)?(?:open|launch|start|run|go|visit|navigate|click|press|write|type|enter|calculate|compute|solve|add|subtract|multiply|divide|turn|set|enable|disable|copy|paste|send|read|summarize|check|create|delete|remove|rename|save|search|find|select|close|maximize|minimize|snap|focus|switch|take|capture)\b/i.test(sWithoutPaths)
   ) {
     return true;
   }
   if (
-    /\bto\s+(?:calculate|compute|solve|add|subtract|multiply|divide|write|type|send|compose|search|find|check|delete|remove|rename|create|edit|turn|set|enable|disable|download|upload)\b/i.test(s)
+    /\bto\s+(?:calculate|compute|solve|add|subtract|multiply|divide|write|type|send|compose|search|find|check|delete|remove|rename|create|edit|turn|set|enable|disable|download|upload)\b/i.test(sWithoutPaths)
   ) {
     return true;
   }
   if (
-    /(?:\b(?:open|launch|start|switch|focus|calc|calculator)\b|ক্যালকুলেটর)[\s\S]*(?:\d+\s*(?:[+\-*/×÷]|plus|minus|times|multiplied\s+by|divided\s+by|যোগ|বিয়োগ|বিয়োগ|গুণ|ভাগ|প্লাস|মাইনাস)\s*\d+)/iu.test(raw)
+    /(?:\b(?:open|launch|start|switch|focus|calc|calculator)\b|ক্যালকুলেটর)[\s\S]*(?:\d+\s*(?:[+\-*/×÷]|plus|minus|times|multiplied\s+by|divided\s+by|যোগ|বিয়োগ|বিয়োগ|গুণ|ভাগ|প্লাস|মাইনাস)\s*\d+)/iu.test(rawWithoutPaths)
   ) {
     return true;
   }
   if (
-    /(?:তারপর|এরপর|এবং|আর\s+(?:ওপেন|খোল|খুল|লিখ|লেখ|টাইপ|হিসাব|যোগ|বিয়োগ|বিয়োগ|গুণ|ভাগ|সার্চ|পাঠা|ডিলিট|মুছ|বন্ধ|চালু)|খুলে|ওপেন\s*করে|চালু\s*করে|গিয়ে|গিয়ে|ঢুকে)\s*[^.!?।]+/iu.test(s)
+    /(?:তারপর|এরপর|এবং|আর\s+(?:ওপেন|খোল|খুল|লিখ|লেখ|টাইপ|হিসাব|যোগ|বিয়োগ|বিয়োগ|গুণ|ভাগ|সার্চ|পাঠা|ডিলিট|মুছ|বন্ধ|চালু)|খুলে|ওপেন\s*করে|চালু\s*করে|গিয়ে|গিয়ে|ঢুকে)\s*[^.!?।]+/iu.test(sWithoutPaths)
   ) {
     return true;
   }
@@ -498,16 +515,16 @@ function parseDeterministicCommand(prompt, preferredLang = null) {
       matched: true,
       intent: 'safety_pause',
       language: lang,
-      summary: isBn ? 'কিল সুইচ চালু — DI Drive সম্পূর্ণ বন্ধ (OFF) করা হয়েছে।' : 'Kill Switch activated — DI Drive is now OFF.',
+      summary: isBn ? 'কিল সুইচ চালু — DI Dive সম্পূর্ণ বন্ধ (OFF) করা হয়েছে।' : 'Kill Switch activated — DI Dive is now OFF.',
       replyText: isBn
-        ? 'DI Drive সম্পূর্ণ OFF (কিল সুইচ চালু) করা হয়েছে। আপনি নিজে আবার ON বাটনে ক্লিক না করা পর্যন্ত কোনো কাজ চলবে না।'
-        : 'DI Drive is now completely OFF (Kill Switch active). Nothing will run until you explicitly turn it back ON.',
+        ? 'DI Dive সম্পূর্ণ OFF (কিল সুইচ চালু) করা হয়েছে। আপনি নিজে আবার ON বাটনে ক্লিক না করা পর্যন্ত কোনো কাজ চলবে না।'
+        : 'DI Dive is now completely OFF (Kill Switch active). Nothing will run until you explicitly turn it back ON.',
       steps: [
         {
           tool: 'desktop_safety',
           params: { action: 'kill', reason: 'natural_command_kill_switch' },
           label: isBn ? 'কিল সুইচ — সব কাজ বন্ধ' : 'Hard Kill Switch — Turn OFF',
-          banner: isBn ? 'DI Drive: সম্পূর্ণ OFF (কিল সুইচ)' : 'DI Drive: HARD OFF (Kill Switch)',
+          banner: isBn ? 'DI Dive: সম্পূর্ণ OFF (কিল সুইচ)' : 'DI Dive: HARD OFF (Kill Switch)',
           target: 'Safety Guard'
         }
       ]
@@ -841,6 +858,7 @@ function parseDeterministicCommand(prompt, preferredLang = null) {
   }
 
   // Open ANY PC folder in Explorer, VS Code, or Windows Terminal (< 30ms local resolution!)
+  // Resolve explicit filesystem paths BEFORE generic compound/arithmetic classification.
   const compoundAppRequest = isCompoundMultiActionCommand(raw, bnPoliteStripped);
   const enOpenFolder = compoundAppRequest ? null : raw.match(/^(?:please\s+)?(?:open|go\s+to|show|browse)\s+(?:the\s+|my\s+)?(.+?)(?:\s+in\s+(vs\s*code|code|terminal|explorer))?[.!?]*$/i);
   const bnOpenFolder = compoundAppRequest ? null : bnPoliteStripped.match(/^(.+?)(?:[- ]?(?:তে|ে|এ))?\s+(?:খোলো|খুলো|খুলুন|ওপেন\s*করো|ওপেন\s*করুন|যাও|যান|দেখাও|দেখান)[.!?।]*$/u);
@@ -851,6 +869,7 @@ function parseDeterministicCommand(prompt, preferredLang = null) {
     (
       /^[a-zA-Z]:[\\/]/.test(folderCandRaw) ||
       /^[a-zA-Z]:$/.test(folderCandRaw) ||
+      /^\\\\/.test(folderCandRaw) ||
       /\b(?:folder|directory|dir|drive|desktop|downloads?|documents?|pictures?|videos?|music)\b/i.test(folderCandRaw) ||
       /(?:ফোল্ডার|ডিরেক্টরি|ডেস্কটপ|ডেক্সটপ|ডাউনলোড|ডকুমেন্ট|পিকচার|ভিডিও|মিউজিক|সি\s*ড্রাইভ|ডি\s*ড্রাইভ|ই\s*ড্রাইভ)/u.test(folderCandRaw)
     ) &&
@@ -2361,12 +2380,27 @@ async function runNaturalCommand(
         replyText: 'Stale command expired beyond freshness TTL; no action executed.'
       };
     }
+    const liveRuntime = {
+      diDiveOnline: true,
+      port: Number(hub?.port) > 0 ? Number(hub.port) : 17420,
+      ...(typeof hub?.native?.isReady === 'boolean' ? { nativeReady: hub.native.isReady } : {}),
+      ...(typeof hub?.autonomyMode === 'string' ? { autonomyMode: hub.autonomyMode } : {}),
+      paused: Boolean(hub?.paused),
+      killSwitchLatched: Boolean(hub?.killSwitchLatched),
+      onlineHubs: Array.isArray(hub?._chromeProbeCache?.hubs) ? hub._chromeProbeCache.hubs : [],
+      activeWindow: hub?._activeWindowCache?.win || null,
+      stateDir: hub?.stateDir || null,
+      tools: TOOLS
+    };
     const framedPrompt = compileOrchestratorPrompt({
       mode: 'text',
       normalizedState: orchestratorNorm,
       plan: orchestratorPlan,
       liveDesktopCtx,
-      deadline: commandDeadline
+      deadline: commandDeadline,
+      runtime: liveRuntime,
+      stateDir: hub?.stateDir || null,
+      foregroundApp: hub?._activeWindowCache?.win || ''
     });
 
     if (orchestratorPlan.subTasks.length > 1 || orchestratorNorm.entityHints.length > 0 || orchestratorNorm.spelledHints.length > 0) {
@@ -2431,7 +2465,6 @@ async function runNaturalCommand(
       });
 
       signal?.throwIfAborted();
-      if (hostRes?.ok === false) throw new Error(hostRes.output || `${hostLabel} did not confirm task completion.`);
       if (hub && hostId === 'antigravity') {
         hub._activeAntigravityConvoId = null;
         hub._antigravityTurnNeedsStop = false;
@@ -2444,10 +2477,85 @@ async function runNaturalCommand(
         }
       }
 
+      const rawHostOutput = String(hostRes?.output || '').trim();
       const totalDurationMs = Date.now() - startedAll;
-      const reply =
-        String(hostRes?.output || '').trim() ||
-        (isBn ? `${hostLabel}-এর মাধ্যমে কাজটি সম্পন্ন হয়েছে।` : `Completed via ${hostLabel}.`);
+      const isHostUnverified =
+        hostRes?.status === 'unverified' ||
+        hostRes?.outcome === 'unverified' ||
+        (hostRes?.ok !== false && rawHostOutput.length === 0);
+      if (hostRes?.ok === false && !isHostUnverified) {
+        throw new Error(hostRes.error || hostRes.output || `${hostLabel} did not confirm task completion.`);
+      }
+      if (isHostUnverified) {
+        const unverifiedErr = hostRes?.error || 'Host exited without output or execution receipt.';
+        const unverifiedReceipt = hostRes?.executionReceipt || {
+          accepted: true,
+          hostAcknowledged: true,
+          executionStarted: false,
+          actionCount: 0,
+          verifiedActionCount: 0,
+          status: 'unverified'
+        };
+        emitHubActivity(hub, {
+          type: 'run_done',
+          runId,
+          mode: modeTag,
+          model: modelTag,
+          language,
+          ok: false,
+          durationMs: totalDurationMs,
+          narration: unverifiedErr
+        });
+        return {
+          ok: false,
+          status: 'unverified',
+          outcome: 'unverified',
+          runId,
+          mode: modeTag,
+          activeHost: hostId,
+          hostTurns: 1,
+          model: modelTag,
+          conversationId: hostRes?.conversationId || null,
+          language,
+          prompt: cleanPrompt,
+          normalizedCommand: orchestratorNorm.normalizedTranscript,
+          orchestratorPlan,
+          durationMs: totalDurationMs,
+          steps: hostSteps,
+          screenshot: null,
+          output: '',
+          error: unverifiedErr,
+          executionReceipt: unverifiedReceipt,
+          summary: unverifiedErr,
+          replyText: unverifiedErr
+        };
+      }
+
+      const reply = rawHostOutput;
+      const verifiedReceipt = hostRes?.executionReceipt || {
+        accepted: true,
+        hostAcknowledged: true,
+        executionStarted: true,
+        actionCount: hostSteps.length,
+        verifiedActionCount: hostSteps.length,
+        status: 'verified'
+      };
+
+      // Safely record verified procedural skill ONLY after verified non-tainted execution
+      const hubTainted = Boolean(
+        hub?._lastTaintState?.tainted ||
+        (typeof hub?._getActiveTaintState === 'function' && hub._getActiveTaintState()?.tainted)
+      );
+      if (hub?.stateDir && !hubTainted && !hub.paused && !hub.killSwitchLatched && cleanPrompt.length >= 6) {
+        try {
+          recordVerifiedSkill(hub.stateDir, {
+            intentPattern: orchestratorNorm.normalizedTranscript || cleanPrompt,
+            app: hub?._activeWindowCache?.win?.processName || hostId,
+            steps: hostSteps.length ? hostSteps.map((s) => s.label || s.tool) : [`Verified via ${hostLabel}`],
+            toolHint: hostSteps[0]?.tool || modeTag
+          });
+        } catch (_skillErr) {}
+      }
 
       if (hub) {
         if (!Array.isArray(hub._conversationMemory)) hub._conversationMemory = [];
@@ -2490,6 +2598,9 @@ async function runNaturalCommand(
 
       return {
         ok: true,
+        status: 'verified',
+        outcome: 'verified',
+        executionReceipt: verifiedReceipt,
         runId,
         mode: modeTag,
         activeHost: hostId,
@@ -3213,11 +3324,11 @@ async function runVoiceAudioCommand(
             await hub.executeTool('desktop_safety', { action: 'kill', reason: 'voice_emergency_stop' }).catch(() => {});
           }
           const stopSummary = stopIsBn
-            ? 'কিল সুইচ চালু — DI Drive সম্পূর্ণ বন্ধ (OFF) করা হয়েছে।'
-            : 'Kill Switch activated — DI Drive is now OFF.';
+            ? 'কিল সুইচ চালু — DI Dive সম্পূর্ণ বন্ধ (OFF) করা হয়েছে।'
+            : 'Kill Switch activated — DI Dive is now OFF.';
           const stopReply = stopIsBn
-            ? 'DI Drive সম্পূর্ণ OFF (কিল সুইচ চালু) করা হয়েছে। আপনি নিজে আবার ON বাটনে ক্লিক না করা পর্যন্ত কোনো কাজ চলবে না।'
-            : 'DI Drive is now completely OFF (Kill Switch active). Nothing will run until you explicitly turn it back ON.';
+            ? 'DI Dive সম্পূর্ণ OFF (কিল সুইচ চালু) করা হয়েছে। আপনি নিজে আবার ON বাটনে ক্লিক না করা পর্যন্ত কোনো কাজ চলবে না।'
+            : 'DI Dive is now completely OFF (Kill Switch active). Nothing will run until you explicitly turn it back ON.';
           trace('TASK_COMPLETED', {
             component: 'safety_guard',
             provider: 'local_whisper_fast',
@@ -3303,6 +3414,18 @@ async function runVoiceAudioCommand(
       return buildExpiredVoiceReply();
     }
     const audioDeadline = effectiveDeadline || createCommandDeadline(DEFAULT_COMMAND_TTL_MS);
+    const liveAudioRuntime = {
+      diDiveOnline: true,
+      port: Number(hub?.port) > 0 ? Number(hub.port) : 17420,
+      ...(typeof hub?.native?.isReady === 'boolean' ? { nativeReady: hub.native.isReady } : {}),
+      ...(typeof hub?.autonomyMode === 'string' ? { autonomyMode: hub.autonomyMode } : {}),
+      paused: Boolean(hub?.paused),
+      killSwitchLatched: Boolean(hub?.killSwitchLatched),
+      onlineHubs: Array.isArray(hub?._chromeProbeCache?.hubs) ? hub._chromeProbeCache.hubs : [],
+      activeWindow: hub?._activeWindowCache?.win || null,
+      stateDir: hub?.stateDir || null,
+      tools: TOOLS
+    };
     const singlePassPrompt = compileOrchestratorPrompt({
       mode: 'audio',
       clipPath: normalizedPath,
@@ -3310,7 +3433,10 @@ async function runVoiceAudioCommand(
       normalizedState: preNormalizedState,
       liveDesktopCtx,
       isExplicit,
-      deadline: audioDeadline
+      deadline: audioDeadline,
+      runtime: liveAudioRuntime,
+      stateDir: hub?.stateDir || null,
+      foregroundApp: hub?._activeWindowCache?.win || ''
     });
 
     const agSteps = [];
@@ -3384,9 +3510,16 @@ async function runVoiceAudioCommand(
         }
       }
       signal?.throwIfAborted();
-      if (agRes?.ok === false) throw new Error(agRes.output || 'Antigravity multimodal voice turn failed.');
-
       const parsedOut = parseHeardAndReply(agRes?.output);
+      const totalDurationMs = Date.now() - startedAll;
+      const isAgUnverified =
+        agRes?.status === 'unverified' ||
+        agRes?.outcome === 'unverified' ||
+        (agRes?.ok !== false && !parsedOut.ignoredAmbient && !parsedOut.reply);
+
+      if (agRes?.ok === false && !isAgUnverified) {
+        throw new Error(agRes.error || agRes.output || 'Antigravity multimodal voice turn failed.');
+      }
       pruneOldVoiceClipsAsync(voiceDir, 10);
 
       if (parsedOut.ignoredAmbient) {
@@ -3402,6 +3535,51 @@ async function runVoiceAudioCommand(
         };
       }
 
+      if (isAgUnverified) {
+        const unverifiedErr = agRes?.error || 'Host exited without output or execution receipt.';
+        const unverifiedReceipt = agRes?.executionReceipt || {
+          accepted: true,
+          hostAcknowledged: true,
+          executionStarted: false,
+          actionCount: 0,
+          verifiedActionCount: 0,
+          status: 'unverified'
+        };
+        emitHubActivity(hub, {
+          type: 'run_done',
+          runId,
+          mode: 'antigravity_host',
+          model: 'antigravity-subscription',
+          language: detectLanguage(preTranscript || '', lang),
+          ok: false,
+          durationMs: totalDurationMs,
+          narration: unverifiedErr
+        });
+        trace('TASK_FAILED', { component: 'hub', provider: 'antigravity', result: 'unverified', error: unverifiedErr, durationMs: totalDurationMs });
+        return {
+          ok: false,
+          status: 'unverified',
+          outcome: 'unverified',
+          runId,
+          mode: 'antigravity_host',
+          activeHost: 'antigravity',
+          hostTurns: 1,
+          voiceEngine: preTranscript ? 'local_whisper_pretranscribed_antigravity' : 'antigravity_multimodal_direct',
+          model: 'antigravity-subscription',
+          conversationId: agRes?.conversationId || null,
+          language: detectLanguage(preTranscript || '', lang),
+          transcript: parsedOut.transcript || preTranscript || '',
+          output: '',
+          error: unverifiedErr,
+          executionReceipt: unverifiedReceipt,
+          clipPath,
+          durationMs: totalDurationMs,
+          steps: agSteps,
+          summary: unverifiedErr,
+          replyText: unverifiedErr
+        };
+      }
+
       const resolvedTranscript = parsedOut.transcript || preTranscript || '';
       const postNorm = resolvedTranscript
         ? normalizeAndGroundUtterance(resolvedTranscript, {
@@ -3410,8 +3588,30 @@ async function runVoiceAudioCommand(
           })
         : null;
       const detectedLang = detectLanguage(parsedOut.reply || resolvedTranscript || '', lang);
-      const totalDurationMs = Date.now() - startedAll;
-      const finalReply = parsedOut.reply || (detectedLang === 'bn' ? 'কাজটি সম্পন্ন হয়েছে।' : 'Completed.');
+      const finalReply = parsedOut.reply;
+      const verifiedReceipt = agRes?.executionReceipt || {
+        accepted: true,
+        hostAcknowledged: true,
+        executionStarted: true,
+        actionCount: agSteps.length,
+        verifiedActionCount: agSteps.length,
+        status: 'verified'
+      };
+
+      const audioHubTainted = Boolean(
+        hub?._lastTaintState?.tainted ||
+        (typeof hub?._getActiveTaintState === 'function' && hub._getActiveTaintState()?.tainted)
+      );
+      if (hub?.stateDir && !audioHubTainted && !hub.paused && !hub.killSwitchLatched && resolvedTranscript.length >= 6) {
+        try {
+          recordVerifiedSkill(hub.stateDir, {
+            intentPattern: postNorm?.normalizedTranscript || resolvedTranscript,
+            app: hub?._activeWindowCache?.win?.processName || 'antigravity',
+            steps: agSteps.length ? agSteps.map((s) => s.label || s.tool) : ['Verified via Antigravity voice turn'],
+            toolHint: 'antigravity_host'
+          });
+        } catch (_skillErr) {}
+      }
 
       if (hub) {
         if (!Array.isArray(hub._conversationMemory)) hub._conversationMemory = [];
@@ -3451,6 +3651,9 @@ async function runVoiceAudioCommand(
 
       return {
         ok: true,
+        status: 'verified',
+        outcome: 'verified',
+        executionReceipt: verifiedReceipt,
         runId,
         mode: 'antigravity_host',
         activeHost: 'antigravity',

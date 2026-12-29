@@ -64,13 +64,40 @@ function compileSlice(swiftc, targetTriple, outPath, quiet, sdkPath) {
   });
 }
 
-function ensureMacNativeBuilt({ force = false, quiet = false } = {}) {
+function verifyUniversalBinary(binaryPath, quiet) {
+  try {
+    execFileSync('lipo', ['-verify_arch', 'arm64', 'x86_64', binaryPath], {
+      stdio: quiet ? 'pipe' : 'inherit'
+    });
+  } catch (err) {
+    let archInfo = '';
+    try {
+      archInfo = execFileSync('lipo', ['-info', binaryPath], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe']
+      }).trim();
+    } catch (_infoErr) {}
+    throw new Error(
+      `Universal2 verification failed for ${binaryPath} (required architectures: arm64, x86_64)` +
+      `${archInfo ? `; found: ${archInfo}` : ''}: ${err.message}`
+    );
+  }
+}
+
+function ensureMacNativeBuilt({ force = false, quiet = false, requireUniversal = false } = {}) {
   if (process.platform !== 'darwin') {
     throw new Error(
       `DI Drive macOS native daemon compilation requires macOS (darwin); current platform is "${process.platform}".`
     );
   }
   if (!fs.existsSync(MAC_SOURCE_PATH)) {
+    if (fs.existsSync(MAC_BINARY_PATH)) {
+      if (requireUniversal) {
+        verifyUniversalBinary(MAC_BINARY_PATH, quiet);
+      }
+      if (!quiet) console.log(`✔ Using prebuilt native macOS engine: ${MAC_BINARY_PATH}`);
+      return MAC_BINARY_PATH;
+    }
     throw new Error(`macOS Swift source not found at ${MAC_SOURCE_PATH}`);
   }
 
@@ -80,8 +107,18 @@ function ensureMacNativeBuilt({ force = false, quiet = false } = {}) {
   if (!force && fs.existsSync(MAC_BINARY_PATH) && fs.existsSync(MAC_HASH_PATH)) {
     const prevHash = fs.readFileSync(MAC_HASH_PATH, 'utf8').trim();
     if (prevHash === srcHash) {
-      if (!quiet) console.log(`✔ Native macOS engine up-to-date: ${MAC_BINARY_PATH}`);
-      return MAC_BINARY_PATH;
+      let cacheValid = true;
+      if (requireUniversal) {
+        try {
+          verifyUniversalBinary(MAC_BINARY_PATH, quiet);
+        } catch (_archMismatch) {
+          cacheValid = false;
+        }
+      }
+      if (cacheValid) {
+        if (!quiet) console.log(`✔ Native macOS engine up-to-date: ${MAC_BINARY_PATH}`);
+        return MAC_BINARY_PATH;
+      }
     }
   }
 
@@ -95,18 +132,32 @@ function ensureMacNativeBuilt({ force = false, quiet = false } = {}) {
   let builtArch = 'universal2';
   try {
     let universalOk = false;
+    let universalErr = null;
     try {
       compileSlice(swiftc, 'arm64-apple-macos13.0', armOut, quiet, sdkPath);
       compileSlice(swiftc, 'x86_64-apple-macos13.0', x64Out, quiet, sdkPath);
       execFileSync('lipo', ['-create', armOut, x64Out, '-output', tmpOut], { stdio: quiet ? 'pipe' : 'inherit' });
+      verifyUniversalBinary(tmpOut, quiet);
       universalOk = true;
-    } catch (_universalErr) {
+    } catch (err) {
+      universalErr = err;
+      if (requireUniversal) {
+        throw new Error(
+          `Universal2 (arm64 + x86_64) build required (--require-universal) but failed: ${err.message}`
+        );
+      }
       if (!quiet) {
         console.warn('⚠ Universal2 build unavailable; falling back to native host architecture.');
       }
     }
 
     if (!universalOk) {
+      if (requireUniversal) {
+        throw new Error(
+          `Universal2 (arm64 + x86_64) build required (--require-universal) and single-architecture fallback is disabled` +
+          `${universalErr ? `: ${universalErr.message}` : '.'}`
+        );
+      }
       const hostArch = process.arch === 'arm64' ? 'arm64' : 'x86_64';
       builtArch = hostArch;
       try {
@@ -118,6 +169,9 @@ function ensureMacNativeBuilt({ force = false, quiet = false } = {}) {
 
     fs.chmodSync(tmpOut, 0o755);
     fs.renameSync(tmpOut, MAC_BINARY_PATH);
+    if (requireUniversal) {
+      verifyUniversalBinary(MAC_BINARY_PATH, quiet);
+    }
   } finally {
     for (const f of [armOut, x64Out, tmpOut]) {
       try {
@@ -136,8 +190,9 @@ function ensureMacNativeBuilt({ force = false, quiet = false } = {}) {
 
 if (require.main === module) {
   const force = process.argv.includes('--force');
+  const requireUniversal = process.argv.includes('--require-universal');
   try {
-    ensureMacNativeBuilt({ force, quiet: false });
+    ensureMacNativeBuilt({ force, quiet: false, requireUniversal });
   } catch (err) {
     console.error(`✖ ${err.message}`);
     process.exit(1);
@@ -146,6 +201,7 @@ if (require.main === module) {
 
 module.exports = {
   ensureMacNativeBuilt,
+  verifyUniversalBinary,
   MAC_BINARY_PATH,
   MAC_SOURCE_PATH,
   MAC_HASH_PATH

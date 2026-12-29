@@ -18,7 +18,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { TOOLS, TOOLSETS, getToolsForProfile, normalizeParams } = require('./tools');
+const { TOOLS, TOOLSETS, getToolByName, getToolsForProfile, normalizeParams, validateToolArgs } = require('./tools');
 const { spotlightUntrustedText } = require('./security');
 
 const COMPANION_APP_URI = 'ui://di-dive/companion.html';
@@ -279,6 +279,7 @@ function createMcpDispatcher({
   onProgressNotification
 }) {
   const activeTools = getToolsForProfile(toolsetProfile);
+  const activeToolMap = new Map(activeTools.map((t) => [t.name, t]));
   const inFlightRequests = new Map();
 
   async function readResource(uri) {
@@ -368,9 +369,35 @@ function createMcpDispatcher({
 
       case 'tools/call': {
         const name = params.name;
-        const tool = TOOLS.find((t) => t.name === name);
+        const tool = activeToolMap.get(name);
         if (!tool) {
           return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } };
+        }
+        const rawArgs = params.arguments || {};
+        if (rawArgs === null || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: `Invalid arguments for "${name}": expected a JSON object.` }]
+            }
+          };
+        }
+        const prepared = normalizeParams(name, rawArgs);
+        const validation = validateToolArgs(name, prepared);
+        if (!validation.ok) {
+          if (validation.unknownTool) {
+            return { jsonrpc: '2.0', id, error: { code: -32602, message: validation.error } };
+          }
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: validation.error }]
+            }
+          };
         }
         const ctrl = new AbortController();
         inFlightRequests.set(id, ctrl);
@@ -391,8 +418,6 @@ function createMcpDispatcher({
               }
             : null;
         try {
-          const rawArgs = params.arguments || {};
-          const prepared = normalizeParams(name, rawArgs);
           const callTimeout = Math.max(30000, Number(prepared.timeoutMs) || 30000);
           const result = await executeTool(name, prepared, callTimeout, { onProgress, signal: ctrl.signal });
           return { jsonrpc: '2.0', id, result: formatToolResult(name, result, rawArgs) };
@@ -453,6 +478,8 @@ module.exports = {
   SUPPORTED_PROTOCOLS,
   RESOURCES,
   PROMPTS,
+  getToolByName,
+  validateToolArgs,
   formatToolResult,
   renderPromptMessages,
   createMcpDispatcher

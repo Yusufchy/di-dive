@@ -6,7 +6,7 @@
   <channel>
     <title>DI Dive for macOS Updates</title>
     <link>https://digitalintelligence.review/didive</link>
-    <description>Sparkle 2 EdDSA-signed update feed for DI Dive Universal2 (Apple Silicon &amp; Intel).</description>
+    <description>Sparkle 2 update feed for DI Dive Universal2 (Apple Silicon &amp; Intel).</description>
     <language>en</language>
     <item>
       <title>DI Dive {{VERSION}}</title>

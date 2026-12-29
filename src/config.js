@@ -12,6 +12,7 @@ const crypto = require('node:crypto');
 const { hardenTokenFileAcl } = require('./security');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
+const PROTOCOL_VERSION = '2025-11-25';
 
 function readPackageVersion() {
   try {
@@ -23,7 +24,52 @@ function readPackageVersion() {
   return '0.1.0';
 }
 
+function readBuildCommit() {
+  try {
+    const envCommit = String(process.env.DI_DRIVE_BUILD_COMMIT || '').trim();
+    if (envCommit) return envCommit;
+  } catch (_e) {}
+  try {
+    const manifestPath = path.join(PROJECT_ROOT, 'release-manifest.json');
+    if (fs.existsSync(manifestPath)) {
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      const c = manifest?.buildCommit || manifest?.commit || manifest?.gitCommit || null;
+      if (typeof c === 'string' && c.trim()) return c.trim();
+    }
+  } catch (_e) {}
+  try {
+    const gitDir = path.join(PROJECT_ROOT, '.git');
+    const headPath = path.join(gitDir, 'HEAD');
+    if (fs.existsSync(headPath)) {
+      const head = fs.readFileSync(headPath, 'utf8').trim();
+      if (head.startsWith('ref:')) {
+        const refName = head.slice(4).trim();
+        const refPath = path.join(gitDir, ...refName.split('/'));
+        if (fs.existsSync(refPath)) {
+          const sha = fs.readFileSync(refPath, 'utf8').trim();
+          if (/^[0-9a-f]{7,40}$/i.test(sha)) return sha;
+        }
+        const packedPath = path.join(gitDir, 'packed-refs');
+        if (fs.existsSync(packedPath)) {
+          const lines = fs.readFileSync(packedPath, 'utf8').split(/\r?\n/);
+          for (const line of lines) {
+            if (!line || line.startsWith('#') || line.startsWith('^')) continue;
+            const parts = line.trim().split(/\s+/);
+            if (parts.length >= 2 && parts[1] === refName && /^[0-9a-f]{7,40}$/i.test(parts[0])) {
+              return parts[0];
+            }
+          }
+        }
+      } else if (/^[0-9a-f]{7,40}$/i.test(head)) {
+        return head;
+      }
+    }
+  } catch (_e) {}
+  return null;
+}
+
 const VERSION = readPackageVersion();
+const BUILD_COMMIT = readBuildCommit();
 const SERVICE_NAME = 'di-drive';
 const STATE_DIR = process.env.DI_DRIVE_STATE_DIR
   ? path.resolve(process.env.DI_DRIVE_STATE_DIR)
@@ -94,6 +140,10 @@ function getHubToken(stateDir = STATE_DIR) {
 module.exports = {
   SERVICE_NAME,
   VERSION,
+  BUILD_COMMIT,
+  PROTOCOL_VERSION,
+  readPackageVersion,
+  readBuildCommit,
   PROJECT_ROOT,
   STATE_DIR,
   TOKEN_FILE,

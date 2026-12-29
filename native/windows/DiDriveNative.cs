@@ -91,6 +91,7 @@ namespace DiDriveNative
         public const int WM_LBUTTONUP = 0x0202;
         public const int WM_RBUTTONDOWN = 0x0204;
         public const int WM_MBUTTONDOWN = 0x0207;
+        public const uint GA_ROOT = 2;
 
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
         public delegate IntPtr LowLevelHookProc(int nCode, IntPtr wParam, IntPtr lParam);
@@ -233,6 +234,9 @@ namespace DiDriveNative
         [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] public static extern bool UnhookWindowsHookEx(IntPtr hhk);
         [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)] public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
         [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)] public static extern IntPtr GetModuleHandle(string lpModuleName);
+        [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+        [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT Point);
+        [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
     }
 
     // --- Pure COM P/Invoke for Native WASAPI Loopback System Audio Capture ---
@@ -245,6 +249,7 @@ namespace DiDriveNative
         public const uint AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
         public const uint AUDCLNT_BUFFERFLAGS_SILENT = 0x00000002;
         public const int AUDCLNT_S_BUFFER_EMPTY = 0x08890001;
+        public const int AUDCLNT_E_DEVICE_INVALIDATED = unchecked((int)0x88890004);
 
         public const ushort WAVE_FORMAT_PCM = 1;
         public const ushort WAVE_FORMAT_IEEE_FLOAT = 3;
@@ -336,6 +341,9 @@ namespace DiDriveNative
         private long _lastPhysicalClickTicks = -100000;
         private bool _lastKeyWasPhysical = false;
         private long _lastPhysicalApproveKeyTicks = -100000;
+        private int _syntheticWarningScheduled = 0;
+        private volatile string _lastSyntheticDetail = "";
+        private Rectangle _cachedBounds = Rectangle.Empty;
 
         public bool Approved { get; private set; }
         public bool PhysicalInputVerified { get; private set; }
@@ -567,12 +575,26 @@ namespace DiDriveNative
             }
         }
 
+        protected override void OnLocationChanged(EventArgs e)
+        {
+            base.OnLocationChanged(e);
+            _cachedBounds = Bounds;
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            _cachedBounds = Bounds;
+        }
+
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            _cachedBounds = Bounds;
             InstallHooks();
             _pollTimer.Start();
             NativeWin32.SetWindowPos(Handle, new IntPtr(-1), Left, Top, Width, Height, 0x0040);
+            _cachedBounds = Bounds;
             Activate();
             BringToFront();
             _btnCancel.Focus();
@@ -589,9 +611,31 @@ namespace DiDriveNative
 
         private void FlashSyntheticWarning(string detail)
         {
-            if (IsDisposed) return;
+            if (IsDisposed || !IsHandleCreated) return;
             _lblWarning.ForeColor = Color.FromArgb(255, 251, 191, 36);
             _lblWarning.Text = string.Format("Blocked synthetic input ({0}) — use real mouse/key!", SyntheticRejectedCount);
+        }
+
+        private void ScheduleSyntheticWarning(string detail)
+        {
+            _lastSyntheticDetail = detail ?? "";
+            if (!IsHandleCreated || IsDisposed) return;
+            if (Interlocked.Exchange(ref _syntheticWarningScheduled, 1) != 0) return;
+            try
+            {
+                BeginInvoke(new Action(delegate
+                {
+                    Interlocked.Exchange(ref _syntheticWarningScheduled, 0);
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        FlashSyntheticWarning(_lastSyntheticDetail);
+                    }
+                }));
+            }
+            catch
+            {
+                Interlocked.Exchange(ref _syntheticWarningScheduled, 0);
+            }
         }
 
         private bool IsRecentPhysicalApprovalInput()
@@ -695,8 +739,8 @@ namespace DiDriveNative
                         SyntheticRejectedCount++;
                         _lastMouseWasPhysical = false;
                         _lastEventWasSynthetic = true;
-                        FlashSyntheticWarning("mouse");
-                        if (Bounds.Contains(ms.pt.X, ms.pt.Y))
+                        ScheduleSyntheticWarning("mouse");
+                        if (_cachedBounds.Contains(ms.pt.X, ms.pt.Y))
                         {
                             return new IntPtr(1);
                         }
@@ -730,7 +774,7 @@ namespace DiDriveNative
                         SyntheticRejectedCount++;
                         _lastKeyWasPhysical = false;
                         _lastEventWasSynthetic = true;
-                        FlashSyntheticWarning("keyboard");
+                        ScheduleSyntheticWarning("keyboard");
                         if (vk == 0x0D || vk == 0x20)
                         {
                             return new IntPtr(1);
@@ -3067,6 +3111,37 @@ namespace DiDriveNative
         private static CompanionDockForm _companionDock;
         private static ManualResetEvent _uiReady = new ManualResetEvent(false);
 
+        private sealed class ClipboardSnapshot
+        {
+            public string SnapshotId;
+            public uint SequenceNumber;
+            public uint ExpectedSequenceNumber;
+            public bool HadData;
+            public List<string> Formats = new List<string>();
+            public string UnicodeText;
+            public bool HasUnicodeText;
+            public string AnsiText;
+            public bool HasAnsiText;
+            public string HtmlText;
+            public byte[] HtmlBytes;
+            public bool HasHtml;
+            public string RtfText;
+            public byte[] RtfBytes;
+            public bool HasRtf;
+            public string[] FileDrop;
+            public bool HasFileDrop;
+            public byte[] BitmapPngBytes;
+            public bool HasBitmap;
+            public byte[] DibBytes;
+            public bool HasDib;
+            public DateTime CapturedAtUtc;
+        }
+
+        private static readonly Dictionary<string, ClipboardSnapshot> _clipboardSnapshots = new Dictionary<string, ClipboardSnapshot>();
+        private static readonly List<string> _clipboardSnapshotOrder = new List<string>();
+        private static string _lastClipboardSnapshotId = "";
+        private const int MaxClipboardSnapshots = 8;
+
         private static string ResolveSafetyStatePath()
         {
             if (!string.IsNullOrEmpty(_safetyStatePath)) return _safetyStatePath;
@@ -4587,11 +4662,11 @@ namespace DiDriveNative
             }
 
             bool dialogClosed = !NativeWin32.IsWindow(dlgHwnd) || !NativeWin32.IsWindowVisible(dlgHwnd);
+            bool buttonInvoked = false;
             if (confirm)
             {
                 Thread.Sleep(40);
                 AutomationElement confirmBtn = FindDialogConfirmButton(dlgRoot);
-                bool invoked = false;
                 if (confirmBtn != null)
                 {
                     try
@@ -4600,12 +4675,12 @@ namespace DiDriveNative
                         if (confirmBtn.TryGetCurrentPattern(InvokePattern.Pattern, out invObj) && invObj != null)
                         {
                             ((InvokePattern)invObj).Invoke();
-                            invoked = true;
+                            buttonInvoked = true;
                         }
                     }
                     catch { }
                 }
-                if (!invoked)
+                if (!buttonInvoked)
                 {
                     EnsureWindowForeground(dlgHwnd);
                     SendKeyChord("Enter");
@@ -4623,15 +4698,28 @@ namespace DiDriveNative
                 }
             }
 
-            return new Dictionary<string, object>
+            bool selectionVerified = dialogClosed;
+            bool ok = (!confirm || dialogClosed);
+            bool confirmed = confirm && dialogClosed;
+
+            Dictionary<string, object> result = new Dictionary<string, object>
             {
-                { "ok", true },
+                { "ok", ok },
                 { "dialogHwnd", dlgHwnd.ToInt64() },
+                { "confirmationRequested", confirm },
+                { "buttonInvoked", buttonInvoked },
                 { "dialogClosed", dialogClosed },
+                { "selectionVerified", selectionVerified },
                 { "filePath", filePath },
                 { "setMode", setMode },
-                { "confirmed", confirm }
+                { "confirmed", confirmed }
             };
+            if (!ok)
+            {
+                result["reason"] = "dialog_still_open";
+                result["error"] = "File dialog remained open after confirmation attempt; file selection was not verified.";
+            }
+            return result;
         }
 
         private static void MoveMouseAbsolute(int x, int y)
@@ -5177,6 +5265,34 @@ namespace DiDriveNative
             }
         }
 
+        private static IntPtr ResolveWindowAtPoint(int x, int y)
+        {
+            IntPtr overlayHandle = _overlayForm != null && !_overlayForm.IsDisposed ? _overlayForm.Handle : IntPtr.Zero;
+            IntPtr hkHandle = _hotkeyWindow != null && !_hotkeyWindow.IsDisposed ? _hotkeyWindow.Handle : IntPtr.Zero;
+            IntPtr dockHandle = _companionDock != null && !_companionDock.IsDisposed ? _companionDock.Handle : IntPtr.Zero;
+
+            try
+            {
+                NativeWin32.POINT pt = new NativeWin32.POINT { X = x, Y = y };
+                IntPtr ptHwnd = NativeWin32.WindowFromPoint(pt);
+                if (ptHwnd != IntPtr.Zero)
+                {
+                    IntPtr rootHwnd = NativeWin32.GetAncestor(ptHwnd, NativeWin32.GA_ROOT);
+                    IntPtr candidate = rootHwnd != IntPtr.Zero ? rootHwnd : ptHwnd;
+                    if (candidate != IntPtr.Zero &&
+                        candidate != overlayHandle &&
+                        candidate != hkHandle &&
+                        candidate != dockHandle &&
+                        NativeWin32.IsWindow(candidate))
+                    {
+                        return candidate;
+                    }
+                }
+            }
+            catch { }
+            return NativeWin32.GetForegroundWindow();
+        }
+
         private static Bitmap CaptureRegionToBitmap(
             Dictionary<string, object> p,
             out int originX,
@@ -5187,16 +5303,33 @@ namespace DiDriveNative
             out string captureEngine,
             out long captureMs)
         {
+            IntPtr ignoredHwnd;
+            return CaptureRegionToBitmap(p, out originX, out originY, out capW, out capH, out targetKey, out captureEngine, out captureMs, out ignoredHwnd);
+        }
+
+        private static Bitmap CaptureRegionToBitmap(
+            Dictionary<string, object> p,
+            out int originX,
+            out int originY,
+            out int capW,
+            out int capH,
+            out string targetKey,
+            out string captureEngine,
+            out long captureMs,
+            out IntPtr resolvedTargetHwnd)
+        {
             originX = NativeWin32.GetSystemMetrics(NativeWin32.SM_XVIRTUALSCREEN);
             originY = NativeWin32.GetSystemMetrics(NativeWin32.SM_YVIRTUALSCREEN);
             capW = NativeWin32.GetSystemMetrics(NativeWin32.SM_CXVIRTUALSCREEN);
             capH = NativeWin32.GetSystemMetrics(NativeWin32.SM_CYVIRTUALSCREEN);
             targetKey = "screen";
+            resolvedTargetHwnd = IntPtr.Zero;
 
             IntPtr targetHwnd = IntPtr.Zero;
             if (p.ContainsKey("hwnd") || p.ContainsKey("titleContains") || p.ContainsKey("processName") || GetBool(p, "activeWindowOnly", false))
             {
                 targetHwnd = ResolveTargetHwnd(p);
+                resolvedTargetHwnd = targetHwnd;
                 if (targetHwnd != IntPtr.Zero)
                 {
                     NativeWin32.RECT rc;
@@ -5219,6 +5352,11 @@ namespace DiDriveNative
                 capW = Math.Max(16, GetInt(reg, "width", capW));
                 capH = Math.Max(16, GetInt(reg, "height", capH));
                 targetKey = "region";
+                resolvedTargetHwnd = ResolveWindowAtPoint(originX + (capW / 2), originY + (capH / 2));
+            }
+            else
+            {
+                resolvedTargetHwnd = NativeWin32.GetForegroundWindow();
             }
 
             Bitmap rawBmp = new Bitmap(Math.Max(1, capW), Math.Max(1, capH), PixelFormat.Format24bppRgb);
@@ -5578,10 +5716,351 @@ namespace DiDriveNative
             return snapshot;
         }
 
+        private static byte[] ReadStreamToBytes(Stream stream)
+        {
+            if (stream == null) return null;
+            if (stream.CanSeek)
+            {
+                try { stream.Position = 0; } catch { }
+            }
+            using (MemoryStream ms = new MemoryStream())
+            {
+                byte[] buf = new byte[8192];
+                int read;
+                while ((read = stream.Read(buf, 0, buf.Length)) > 0)
+                {
+                    ms.Write(buf, 0, read);
+                }
+                return ms.ToArray();
+            }
+        }
+
+        private static System.Windows.Forms.IDataObject GetClipboardDataObjectWithRetry()
+        {
+            Exception lastEx = null;
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    return System.Windows.Forms.Clipboard.GetDataObject();
+                }
+                catch (ExternalException ex)
+                {
+                    lastEx = ex;
+                    Thread.Sleep(25);
+                }
+            }
+            if (lastEx != null) throw lastEx;
+            return null;
+        }
+
+        private static void AdvanceMatchingSnapshotSequences(uint seqBefore, uint seqAfter)
+        {
+            foreach (ClipboardSnapshot snap in _clipboardSnapshots.Values)
+            {
+                if (snap != null && snap.ExpectedSequenceNumber == seqBefore)
+                {
+                    snap.ExpectedSequenceNumber = seqAfter;
+                }
+            }
+        }
+
+        private static ClipboardSnapshot CaptureClipboardSnapshotOnSta()
+        {
+            uint seq = NativeWin32.GetClipboardSequenceNumber();
+            System.Windows.Forms.IDataObject dataObj = GetClipboardDataObjectWithRetry();
+
+            ClipboardSnapshot snap = new ClipboardSnapshot
+            {
+                SnapshotId = "clip_" + Guid.NewGuid().ToString("N").Substring(0, 12),
+                SequenceNumber = seq,
+                ExpectedSequenceNumber = seq,
+                CapturedAtUtc = DateTime.UtcNow
+            };
+
+            if (dataObj != null)
+            {
+                try
+                {
+                    if (dataObj.GetDataPresent(System.Windows.Forms.DataFormats.UnicodeText, false))
+                    {
+                        object o = dataObj.GetData(System.Windows.Forms.DataFormats.UnicodeText, false);
+                        if (o is string)
+                        {
+                            snap.UnicodeText = (string)o;
+                            snap.HasUnicodeText = true;
+                            snap.Formats.Add("UnicodeText");
+                        }
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    if (dataObj.GetDataPresent(System.Windows.Forms.DataFormats.Text, false))
+                    {
+                        object o = dataObj.GetData(System.Windows.Forms.DataFormats.Text, false);
+                        if (o is string)
+                        {
+                            snap.AnsiText = (string)o;
+                            snap.HasAnsiText = true;
+                            snap.Formats.Add("Text");
+                        }
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    if (dataObj.GetDataPresent(System.Windows.Forms.DataFormats.Html, false))
+                    {
+                        object o = dataObj.GetData(System.Windows.Forms.DataFormats.Html, false);
+                        if (o is string)
+                        {
+                            snap.HtmlText = (string)o;
+                            snap.HasHtml = true;
+                            snap.Formats.Add("Html");
+                        }
+                        else if (o is Stream)
+                        {
+                            snap.HtmlBytes = ReadStreamToBytes((Stream)o);
+                            if (snap.HtmlBytes != null && snap.HtmlBytes.Length > 0)
+                            {
+                                snap.HasHtml = true;
+                                snap.Formats.Add("Html");
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    if (dataObj.GetDataPresent(System.Windows.Forms.DataFormats.Rtf, false))
+                    {
+                        object o = dataObj.GetData(System.Windows.Forms.DataFormats.Rtf, false);
+                        if (o is string)
+                        {
+                            snap.RtfText = (string)o;
+                            snap.HasRtf = true;
+                            snap.Formats.Add("Rtf");
+                        }
+                        else if (o is Stream)
+                        {
+                            snap.RtfBytes = ReadStreamToBytes((Stream)o);
+                            if (snap.RtfBytes != null && snap.RtfBytes.Length > 0)
+                            {
+                                snap.HasRtf = true;
+                                snap.Formats.Add("Rtf");
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    if (dataObj.GetDataPresent(System.Windows.Forms.DataFormats.FileDrop, false))
+                    {
+                        object o = dataObj.GetData(System.Windows.Forms.DataFormats.FileDrop, false);
+                        string[] files = o as string[];
+                        if (files != null && files.Length > 0)
+                        {
+                            snap.FileDrop = (string[])files.Clone();
+                            snap.HasFileDrop = true;
+                            snap.Formats.Add("FileDrop");
+                        }
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    if (dataObj.GetDataPresent(System.Windows.Forms.DataFormats.Bitmap, false))
+                    {
+                        object o = dataObj.GetData(System.Windows.Forms.DataFormats.Bitmap, false);
+                        Image img = o as Image;
+                        if (img != null)
+                        {
+                            using (MemoryStream ms = new MemoryStream())
+                            {
+                                img.Save(ms, ImageFormat.Png);
+                                snap.BitmapPngBytes = ms.ToArray();
+                                snap.HasBitmap = snap.BitmapPngBytes.Length > 0;
+                                if (snap.HasBitmap) snap.Formats.Add("Bitmap");
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    if (dataObj.GetDataPresent(System.Windows.Forms.DataFormats.Dib, false))
+                    {
+                        object o = dataObj.GetData(System.Windows.Forms.DataFormats.Dib, false);
+                        if (o is Stream)
+                        {
+                            snap.DibBytes = ReadStreamToBytes((Stream)o);
+                            if (snap.DibBytes != null && snap.DibBytes.Length > 0)
+                            {
+                                snap.HasDib = true;
+                                snap.Formats.Add("Dib");
+                            }
+                        }
+                        else if (o is byte[])
+                        {
+                            byte[] raw = (byte[])o;
+                            if (raw.Length > 0)
+                            {
+                                snap.DibBytes = (byte[])raw.Clone();
+                                snap.HasDib = true;
+                                snap.Formats.Add("Dib");
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            if (!snap.HasBitmap && !snap.HasDib)
+            {
+                try
+                {
+                    if (System.Windows.Forms.Clipboard.ContainsImage())
+                    {
+                        using (Image img = System.Windows.Forms.Clipboard.GetImage())
+                        {
+                            if (img != null)
+                            {
+                                using (MemoryStream ms = new MemoryStream())
+                                {
+                                    img.Save(ms, ImageFormat.Png);
+                                    snap.BitmapPngBytes = ms.ToArray();
+                                    snap.HasBitmap = snap.BitmapPngBytes.Length > 0;
+                                    if (snap.HasBitmap) snap.Formats.Add("Bitmap");
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            snap.HadData = snap.Formats.Count > 0;
+
+            _clipboardSnapshots[snap.SnapshotId] = snap;
+            _clipboardSnapshotOrder.Add(snap.SnapshotId);
+            _lastClipboardSnapshotId = snap.SnapshotId;
+            while (_clipboardSnapshotOrder.Count > MaxClipboardSnapshots)
+            {
+                string evictId = _clipboardSnapshotOrder[0];
+                _clipboardSnapshotOrder.RemoveAt(0);
+                _clipboardSnapshots.Remove(evictId);
+            }
+            return snap;
+        }
+
+        private static List<string> RestoreClipboardSnapshotOnSta(ClipboardSnapshot snap)
+        {
+            List<string> restoredFormats = new List<string>();
+            if (!snap.HadData)
+            {
+                System.Windows.Forms.Clipboard.Clear();
+                return restoredFormats;
+            }
+
+            System.Windows.Forms.DataObject restoreObj = new System.Windows.Forms.DataObject();
+            List<IDisposable> disposables = new List<IDisposable>();
+            try
+            {
+                if (snap.HasUnicodeText && snap.UnicodeText != null)
+                {
+                    restoreObj.SetData(System.Windows.Forms.DataFormats.UnicodeText, false, snap.UnicodeText);
+                    restoredFormats.Add("UnicodeText");
+                }
+                if (snap.HasAnsiText && snap.AnsiText != null)
+                {
+                    restoreObj.SetData(System.Windows.Forms.DataFormats.Text, false, snap.AnsiText);
+                    restoredFormats.Add("Text");
+                }
+                if (snap.HasHtml)
+                {
+                    if (snap.HtmlText != null)
+                    {
+                        restoreObj.SetData(System.Windows.Forms.DataFormats.Html, false, snap.HtmlText);
+                        restoredFormats.Add("Html");
+                    }
+                    else if (snap.HtmlBytes != null && snap.HtmlBytes.Length > 0)
+                    {
+                        MemoryStream hms = new MemoryStream(snap.HtmlBytes);
+                        disposables.Add(hms);
+                        restoreObj.SetData(System.Windows.Forms.DataFormats.Html, false, hms);
+                        restoredFormats.Add("Html");
+                    }
+                }
+                if (snap.HasRtf)
+                {
+                    if (snap.RtfText != null)
+                    {
+                        restoreObj.SetData(System.Windows.Forms.DataFormats.Rtf, false, snap.RtfText);
+                        restoredFormats.Add("Rtf");
+                    }
+                    else if (snap.RtfBytes != null && snap.RtfBytes.Length > 0)
+                    {
+                        MemoryStream rms = new MemoryStream(snap.RtfBytes);
+                        disposables.Add(rms);
+                        restoreObj.SetData(System.Windows.Forms.DataFormats.Rtf, false, rms);
+                        restoredFormats.Add("Rtf");
+                    }
+                }
+                if (snap.HasFileDrop && snap.FileDrop != null && snap.FileDrop.Length > 0)
+                {
+                    restoreObj.SetData(System.Windows.Forms.DataFormats.FileDrop, false, (string[])snap.FileDrop.Clone());
+                    restoredFormats.Add("FileDrop");
+                }
+                if (snap.HasBitmap && snap.BitmapPngBytes != null && snap.BitmapPngBytes.Length > 0)
+                {
+                    using (MemoryStream bms = new MemoryStream(snap.BitmapPngBytes))
+                    using (Image tmpImg = Image.FromStream(bms))
+                    {
+                        Bitmap bmpClone = new Bitmap(tmpImg);
+                        disposables.Add(bmpClone);
+                        restoreObj.SetData(System.Windows.Forms.DataFormats.Bitmap, false, bmpClone);
+                        restoredFormats.Add("Bitmap");
+                    }
+                }
+                if (snap.HasDib && snap.DibBytes != null && snap.DibBytes.Length > 0)
+                {
+                    MemoryStream dms = new MemoryStream(snap.DibBytes);
+                    disposables.Add(dms);
+                    restoreObj.SetData(System.Windows.Forms.DataFormats.Dib, false, dms);
+                    restoredFormats.Add("Dib");
+                }
+
+                if (restoredFormats.Count > 0)
+                {
+                    System.Windows.Forms.Clipboard.SetDataObject(restoreObj, true, 5, 50);
+                }
+                else
+                {
+                    System.Windows.Forms.Clipboard.Clear();
+                }
+            }
+            finally
+            {
+                for (int i = 0; i < disposables.Count; i++)
+                {
+                    try { disposables[i].Dispose(); } catch { }
+                }
+            }
+            return restoredFormats;
+        }
+
         private static Dictionary<string, object> HandleClipboard(Dictionary<string, object> p)
         {
             string action = GetStr(p, "action", "get").ToLowerInvariant();
-            string resultText = "";
+            Dictionary<string, object> result = null;
             Exception capEx = null;
             _hotkeyWindow.Invoke(new Action(delegate
             {
@@ -5590,20 +6069,188 @@ namespace DiDriveNative
                     if (action == "set")
                     {
                         EnsureNotPaused();
+                        uint seqBefore = NativeWin32.GetClipboardSequenceNumber();
                         string val = GetStr(p, "text", "");
-                        if (string.IsNullOrEmpty(val)) Clipboard.Clear();
-                        else Clipboard.SetText(val, TextDataFormat.UnicodeText);
-                        resultText = val;
+                        if (string.IsNullOrEmpty(val)) System.Windows.Forms.Clipboard.Clear();
+                        else System.Windows.Forms.Clipboard.SetText(val, System.Windows.Forms.TextDataFormat.UnicodeText);
+                        uint seqAfter = NativeWin32.GetClipboardSequenceNumber();
+                        AdvanceMatchingSnapshotSequences(seqBefore, seqAfter);
+                        result = new Dictionary<string, object>
+                        {
+                            { "ok", true },
+                            { "action", "set" },
+                            { "text", val },
+                            { "length", val.Length },
+                            { "previousSequenceNumber", (long)seqBefore },
+                            { "sequenceNumber", (long)seqAfter }
+                        };
+                    }
+                    else if (action == "clear")
+                    {
+                        EnsureNotPaused();
+                        uint seqBefore = NativeWin32.GetClipboardSequenceNumber();
+                        System.Windows.Forms.Clipboard.Clear();
+                        uint seqAfter = NativeWin32.GetClipboardSequenceNumber();
+                        AdvanceMatchingSnapshotSequences(seqBefore, seqAfter);
+                        result = new Dictionary<string, object>
+                        {
+                            { "ok", true },
+                            { "action", "clear" },
+                            { "text", "" },
+                            { "length", 0 },
+                            { "previousSequenceNumber", (long)seqBefore },
+                            { "sequenceNumber", (long)seqAfter }
+                        };
+                    }
+                    else if (action == "snapshot")
+                    {
+                        ClipboardSnapshot snap = CaptureClipboardSnapshotOnSta();
+                        string textPreview = snap.HasUnicodeText
+                            ? (snap.UnicodeText ?? "")
+                            : (snap.HasAnsiText ? (snap.AnsiText ?? "") : "");
+                        result = new Dictionary<string, object>
+                        {
+                            { "ok", true },
+                            { "action", "snapshot" },
+                            { "snapshotId", snap.SnapshotId },
+                            { "sequenceNumber", (long)snap.SequenceNumber },
+                            { "formats", snap.Formats },
+                            { "formatCount", snap.Formats.Count },
+                            { "hadData", snap.HadData },
+                            { "isEmpty", !snap.HadData },
+                            { "hasText", snap.HasUnicodeText || snap.HasAnsiText },
+                            { "hasHtml", snap.HasHtml },
+                            { "hasRtf", snap.HasRtf },
+                            { "hasFileDrop", snap.HasFileDrop },
+                            { "hasImage", snap.HasBitmap || snap.HasDib },
+                            { "text", textPreview },
+                            { "length", textPreview.Length }
+                        };
+                    }
+                    else if (action == "restore_snapshot" || action == "restore")
+                    {
+                        EnsureNotKillSwitched();
+                        string snapshotId = GetStr(p, "snapshotId", "");
+                        if (string.IsNullOrWhiteSpace(snapshotId)) snapshotId = _lastClipboardSnapshotId;
+                        uint currentSeq = NativeWin32.GetClipboardSequenceNumber();
+
+                        ClipboardSnapshot snap;
+                        if (string.IsNullOrWhiteSpace(snapshotId) || !_clipboardSnapshots.TryGetValue(snapshotId, out snap) || snap == null)
+                        {
+                            result = new Dictionary<string, object>
+                            {
+                                { "ok", false },
+                                { "action", action },
+                                { "snapshotId", snapshotId ?? "" },
+                                { "restored", false },
+                                { "skipped", true },
+                                { "reason", "snapshot_not_found" },
+                                { "currentSequenceNumber", (long)currentSeq },
+                                { "formatsRestored", new List<string>() }
+                            };
+                            return;
+                        }
+
+                        bool forceRestore = GetBool(p, "force", false);
+                        bool hasExplicitExpected = p.ContainsKey("expectedSequenceNumber") && p["expectedSequenceNumber"] != null;
+                        bool hasExplicitSeq = p.ContainsKey("sequenceNumber") && p["sequenceNumber"] != null;
+                        long explicitExpected = hasExplicitExpected ? GetLong(p, "expectedSequenceNumber", -1) : -1;
+                        long explicitSeq = hasExplicitSeq ? GetLong(p, "sequenceNumber", -1) : -1;
+
+                        bool sequenceMatches;
+                        long checkedExpectedSeq = (long)snap.ExpectedSequenceNumber;
+                        if (forceRestore)
+                        {
+                            sequenceMatches = true;
+                        }
+                        else if (hasExplicitExpected && explicitExpected >= 0)
+                        {
+                            checkedExpectedSeq = explicitExpected;
+                            sequenceMatches = ((long)currentSeq == explicitExpected);
+                        }
+                        else if (hasExplicitSeq && explicitSeq >= 0)
+                        {
+                            sequenceMatches = ((long)currentSeq == explicitSeq) ||
+                                (explicitSeq == (long)snap.SequenceNumber && currentSeq == snap.ExpectedSequenceNumber);
+                        }
+                        else
+                        {
+                            sequenceMatches = (currentSeq == snap.ExpectedSequenceNumber) || (currentSeq == snap.SequenceNumber);
+                        }
+
+                        if (!sequenceMatches)
+                        {
+                            result = new Dictionary<string, object>
+                            {
+                                { "ok", true },
+                                { "action", action },
+                                { "snapshotId", snap.SnapshotId },
+                                { "restored", false },
+                                { "skipped", true },
+                                { "reason", "clipboard_modified_by_user" },
+                                { "snapshotSequenceNumber", (long)snap.SequenceNumber },
+                                { "expectedSequenceNumber", checkedExpectedSeq },
+                                { "currentSequenceNumber", (long)currentSeq },
+                                { "formatsRestored", new List<string>() }
+                            };
+                            return;
+                        }
+
+                        List<string> restoredFormats = RestoreClipboardSnapshotOnSta(snap);
+                        uint afterRestoreSeq = NativeWin32.GetClipboardSequenceNumber();
+                        bool keepSnapshot = GetBool(p, "keep", false);
+                        if (!keepSnapshot)
+                        {
+                            _clipboardSnapshots.Remove(snap.SnapshotId);
+                            _clipboardSnapshotOrder.Remove(snap.SnapshotId);
+                            if (_lastClipboardSnapshotId == snap.SnapshotId)
+                            {
+                                _lastClipboardSnapshotId = _clipboardSnapshotOrder.Count > 0
+                                    ? _clipboardSnapshotOrder[_clipboardSnapshotOrder.Count - 1]
+                                    : "";
+                            }
+                        }
+                        else
+                        {
+                            snap.ExpectedSequenceNumber = afterRestoreSeq;
+                        }
+
+                        result = new Dictionary<string, object>
+                        {
+                            { "ok", true },
+                            { "action", action },
+                            { "snapshotId", snap.SnapshotId },
+                            { "restored", true },
+                            { "skipped", false },
+                            { "hadData", snap.HadData },
+                            { "snapshotSequenceNumber", (long)snap.SequenceNumber },
+                            { "expectedSequenceNumber", checkedExpectedSeq },
+                            { "previousSequenceNumber", (long)currentSeq },
+                            { "sequenceNumber", (long)afterRestoreSeq },
+                            { "formatsRestored", restoredFormats },
+                            { "formatCount", restoredFormats.Count }
+                        };
                     }
                     else
                     {
-                        resultText = Clipboard.ContainsText() ? Clipboard.GetText(TextDataFormat.UnicodeText) : "";
+                        uint seq = NativeWin32.GetClipboardSequenceNumber();
+                        string resultText = System.Windows.Forms.Clipboard.ContainsText()
+                            ? System.Windows.Forms.Clipboard.GetText(System.Windows.Forms.TextDataFormat.UnicodeText)
+                            : "";
+                        result = new Dictionary<string, object>
+                        {
+                            { "ok", true },
+                            { "action", action },
+                            { "text", resultText },
+                            { "length", resultText.Length },
+                            { "sequenceNumber", (long)seq }
+                        };
                     }
                 }
                 catch (Exception ex) { capEx = ex; }
             }));
             if (capEx != null) throw capEx;
-            return new Dictionary<string, object> { { "action", action }, { "text", resultText }, { "length", resultText.Length } };
+            return result;
         }
 
         private static string ResolveStateDir()
@@ -5676,6 +6323,12 @@ namespace DiDriveNative
             IntPtr pFormat = IntPtr.Zero;
             bool started = false;
             bool abortedByKillSwitch = false;
+            int captureErrorHr = 0;
+            string captureStatus = "ok";
+            string captureErrorDetail = "";
+            long capturedFrames = 0;
+            long requestedDurationMs = targetMs;
+            long actualDurationMs = 0;
 
             int srcSampleRate = 48000;
             int srcChannels = 2;
@@ -5777,152 +6430,214 @@ namespace DiDriveNative
                     0,
                     pFormat,
                     IntPtr.Zero);
-                if (hr < 0)
+                if (hr == WasapiInterop.AUDCLNT_E_DEVICE_INVALIDATED)
+                {
+                    captureErrorHr = hr;
+                    captureStatus = "device_invalidated";
+                    captureErrorDetail = string.Format("WASAPI IAudioClient.Initialize(loopback) device invalidated (HRESULT 0x{0:X8}).", hr);
+                }
+                else if (hr < 0)
                 {
                     throw new Exception(string.Format("WASAPI IAudioClient.Initialize(loopback) failed (HRESULT 0x{0:X8}).", hr));
                 }
 
-                Guid iidCapture = WasapiInterop.IID_IAudioCaptureClient;
-                hr = audioClient.GetService(ref iidCapture, out captureClientObj);
-                if (hr < 0 || captureClientObj == null)
+                if (captureErrorHr == 0)
                 {
-                    throw new Exception(string.Format("WASAPI GetService(IAudioCaptureClient) failed (HRESULT 0x{0:X8}).", hr));
-                }
-                captureClient = (WasapiInterop.IAudioCaptureClient)captureClientObj;
-
-                hr = audioClient.Start();
-                if (hr < 0)
-                {
-                    throw new Exception(string.Format("WASAPI IAudioClient.Start failed (HRESULT 0x{0:X8}).", hr));
-                }
-                started = true;
-
-                byte[] packetBuf = new byte[srcBlockAlign * 4096];
-                Stopwatch sw = Stopwatch.StartNew();
-                long lastPacketMs = 0;
-                long lastSafetySyncMs = 0;
-
-                while (sw.ElapsedMilliseconds < targetMs)
-                {
-                    long nowMs = sw.ElapsedMilliseconds;
-                    if (nowMs - lastSafetySyncMs >= 50)
+                    Guid iidCapture = WasapiInterop.IID_IAudioCaptureClient;
+                    hr = audioClient.GetService(ref iidCapture, out captureClientObj);
+                    if (hr == WasapiInterop.AUDCLNT_E_DEVICE_INVALIDATED)
                     {
-                        SyncSharedSafetyState();
-                        lastSafetySyncMs = nowMs;
+                        captureErrorHr = hr;
+                        captureStatus = "device_invalidated";
+                        captureErrorDetail = string.Format("WASAPI GetService(IAudioCaptureClient) device invalidated (HRESULT 0x{0:X8}).", hr);
                     }
-                    if (_killSwitchLatched || _paused)
+                    else if (hr < 0 || captureClientObj == null)
                     {
-                        abortedByKillSwitch = true;
-                        break;
-                    }
-
-                    uint packetLength = 0;
-                    hr = captureClient.GetNextPacketSize(out packetLength);
-                    if (hr < 0)
-                    {
-                        break;
-                    }
-
-                    bool gotFrames = false;
-                    while (packetLength > 0)
-                    {
-                        if (_killSwitchLatched || _paused)
-                        {
-                            abortedByKillSwitch = true;
-                            break;
-                        }
-                        IntPtr dataPtr;
-                        uint numFramesRead;
-                        uint flags;
-                        ulong devPos;
-                        ulong qpcPos;
-                        hr = captureClient.GetBuffer(out dataPtr, out numFramesRead, out flags, out devPos, out qpcPos);
-                        if (hr == WasapiInterop.AUDCLNT_S_BUFFER_EMPTY || hr < 0)
-                        {
-                            break;
-                        }
-                        try
-                        {
-                            if (numFramesRead > 0)
-                            {
-                                gotFrames = true;
-                                if ((flags & WasapiInterop.AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == IntPtr.Zero)
-                                {
-                                    for (uint f = 0; f < numFramesRead; f++) monoSrc.Add(0f);
-                                }
-                                else
-                                {
-                                    int bytesToCopy = (int)(numFramesRead * (uint)srcBlockAlign);
-                                    if (packetBuf.Length < bytesToCopy) packetBuf = new byte[bytesToCopy];
-                                    Marshal.Copy(dataPtr, packetBuf, 0, bytesToCopy);
-
-                                    for (uint f = 0; f < numFramesRead; f++)
-                                    {
-                                        int frameOff = (int)f * srcBlockAlign;
-                                        float sum = 0f;
-                                        for (int ch = 0; ch < srcChannels; ch++)
-                                        {
-                                            float s = 0f;
-                                            if (isFloat)
-                                            {
-                                                s = BitConverter.ToSingle(packetBuf, frameOff + ch * 4);
-                                                if (float.IsNaN(s) || float.IsInfinity(s)) s = 0f;
-                                            }
-                                            else if (srcBitsPerSample == 16)
-                                            {
-                                                s = BitConverter.ToInt16(packetBuf, frameOff + ch * 2) / 32768.0f;
-                                            }
-                                            else if (srcBitsPerSample == 32)
-                                            {
-                                                s = BitConverter.ToInt32(packetBuf, frameOff + ch * 4) / 2147483648.0f;
-                                            }
-                                            else if (srcBitsPerSample == 24)
-                                            {
-                                                int b0 = packetBuf[frameOff + ch * 3];
-                                                int b1 = packetBuf[frameOff + ch * 3 + 1];
-                                                int b2 = (sbyte)packetBuf[frameOff + ch * 3 + 2];
-                                                int v24 = (b2 << 16) | (b1 << 8) | b0;
-                                                s = v24 / 8388608.0f;
-                                            }
-                                            sum += s;
-                                        }
-                                        float mono = sum / srcChannels;
-                                        if (mono > 1.0f) mono = 1.0f;
-                                        else if (mono < -1.0f) mono = -1.0f;
-                                        monoSrc.Add(mono);
-                                    }
-                                }
-                            }
-                        }
-                        finally
-                        {
-                            captureClient.ReleaseBuffer(numFramesRead);
-                        }
-
-                        if (sw.ElapsedMilliseconds >= targetMs) break;
-                        hr = captureClient.GetNextPacketSize(out packetLength);
-                        if (hr < 0) break;
-                    }
-
-                    if (abortedByKillSwitch) break;
-
-                    if (gotFrames)
-                    {
-                        lastPacketMs = sw.ElapsedMilliseconds;
+                        throw new Exception(string.Format("WASAPI GetService(IAudioCaptureClient) failed (HRESULT 0x{0:X8}).", hr));
                     }
                     else
                     {
-                        long idleMs = sw.ElapsedMilliseconds - lastPacketMs;
-                        if (idleMs >= 120)
-                        {
-                            int silenceChunkFrames = Math.Max(1, srcSampleRate / 10);
-                            for (int s = 0; s < silenceChunkFrames; s++) monoSrc.Add(0f);
-                            lastPacketMs += 100;
-                        }
-                        Thread.Sleep(10);
+                        captureClient = (WasapiInterop.IAudioCaptureClient)captureClientObj;
                     }
                 }
-                sw.Stop();
+
+                if (captureErrorHr == 0)
+                {
+                    hr = audioClient.Start();
+                    if (hr == WasapiInterop.AUDCLNT_E_DEVICE_INVALIDATED)
+                    {
+                        captureErrorHr = hr;
+                        captureStatus = "device_invalidated";
+                        captureErrorDetail = string.Format("WASAPI IAudioClient.Start device invalidated (HRESULT 0x{0:X8}).", hr);
+                    }
+                    else if (hr < 0)
+                    {
+                        throw new Exception(string.Format("WASAPI IAudioClient.Start failed (HRESULT 0x{0:X8}).", hr));
+                    }
+                    else
+                    {
+                        started = true;
+                    }
+                }
+
+                if (started && captureErrorHr == 0)
+                {
+                    byte[] packetBuf = new byte[srcBlockAlign * 4096];
+                    Stopwatch sw = Stopwatch.StartNew();
+                    long lastPacketMs = 0;
+                    long lastSafetySyncMs = 0;
+
+                    while (sw.ElapsedMilliseconds < targetMs)
+                    {
+                        long nowMs = sw.ElapsedMilliseconds;
+                        if (nowMs - lastSafetySyncMs >= 50)
+                        {
+                            SyncSharedSafetyState();
+                            lastSafetySyncMs = nowMs;
+                        }
+                        if (_killSwitchLatched || _paused)
+                        {
+                            abortedByKillSwitch = true;
+                            captureStatus = "aborted_kill_switch";
+                            captureErrorDetail = "System audio capture aborted by kill switch or pause.";
+                            break;
+                        }
+
+                        uint packetLength = 0;
+                        hr = captureClient.GetNextPacketSize(out packetLength);
+                        if (hr < 0)
+                        {
+                            captureErrorHr = hr;
+                            captureStatus = (hr == WasapiInterop.AUDCLNT_E_DEVICE_INVALIDATED) ? "device_invalidated" : "capture_error";
+                            captureErrorDetail = string.Format("WASAPI GetNextPacketSize failed (HRESULT 0x{0:X8}).", hr);
+                            break;
+                        }
+
+                        bool gotFrames = false;
+                        while (packetLength > 0)
+                        {
+                            if (_killSwitchLatched || _paused)
+                            {
+                                abortedByKillSwitch = true;
+                                captureStatus = "aborted_kill_switch";
+                                captureErrorDetail = "System audio capture aborted by kill switch or pause.";
+                                break;
+                            }
+                            IntPtr dataPtr;
+                            uint numFramesRead;
+                            uint flags;
+                            ulong devPos;
+                            ulong qpcPos;
+                            hr = captureClient.GetBuffer(out dataPtr, out numFramesRead, out flags, out devPos, out qpcPos);
+                            if (hr == WasapiInterop.AUDCLNT_S_BUFFER_EMPTY)
+                            {
+                                break;
+                            }
+                            if (hr < 0)
+                            {
+                                captureErrorHr = hr;
+                                captureStatus = (hr == WasapiInterop.AUDCLNT_E_DEVICE_INVALIDATED) ? "device_invalidated" : "capture_error";
+                                captureErrorDetail = string.Format("WASAPI GetBuffer failed (HRESULT 0x{0:X8}).", hr);
+                                break;
+                            }
+                            try
+                            {
+                                if (numFramesRead > 0)
+                                {
+                                    gotFrames = true;
+                                    capturedFrames += (long)numFramesRead;
+                                    if ((flags & WasapiInterop.AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == IntPtr.Zero)
+                                    {
+                                        for (uint f = 0; f < numFramesRead; f++) monoSrc.Add(0f);
+                                    }
+                                    else
+                                    {
+                                        int bytesToCopy = (int)(numFramesRead * (uint)srcBlockAlign);
+                                        if (packetBuf.Length < bytesToCopy) packetBuf = new byte[bytesToCopy];
+                                        Marshal.Copy(dataPtr, packetBuf, 0, bytesToCopy);
+
+                                        for (uint f = 0; f < numFramesRead; f++)
+                                        {
+                                            int frameOff = (int)f * srcBlockAlign;
+                                            float sum = 0f;
+                                            for (int ch = 0; ch < srcChannels; ch++)
+                                            {
+                                                float s = 0f;
+                                                if (isFloat)
+                                                {
+                                                    s = BitConverter.ToSingle(packetBuf, frameOff + ch * 4);
+                                                    if (float.IsNaN(s) || float.IsInfinity(s)) s = 0f;
+                                                }
+                                                else if (srcBitsPerSample == 16)
+                                                {
+                                                    s = BitConverter.ToInt16(packetBuf, frameOff + ch * 2) / 32768.0f;
+                                                }
+                                                else if (srcBitsPerSample == 32)
+                                                {
+                                                    s = BitConverter.ToInt32(packetBuf, frameOff + ch * 4) / 2147483648.0f;
+                                                }
+                                                else if (srcBitsPerSample == 24)
+                                                {
+                                                    int b0 = packetBuf[frameOff + ch * 3];
+                                                    int b1 = packetBuf[frameOff + ch * 3 + 1];
+                                                    int b2 = (sbyte)packetBuf[frameOff + ch * 3 + 2];
+                                                    int v24 = (b2 << 16) | (b1 << 8) | b0;
+                                                    s = v24 / 8388608.0f;
+                                                }
+                                                sum += s;
+                                            }
+                                            float mono = sum / srcChannels;
+                                            if (mono > 1.0f) mono = 1.0f;
+                                            else if (mono < -1.0f) mono = -1.0f;
+                                            monoSrc.Add(mono);
+                                        }
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                int relHr = captureClient.ReleaseBuffer(numFramesRead);
+                                if (relHr < 0 && captureErrorHr == 0)
+                                {
+                                    captureErrorHr = relHr;
+                                    captureStatus = (relHr == WasapiInterop.AUDCLNT_E_DEVICE_INVALIDATED) ? "device_invalidated" : "capture_error";
+                                    captureErrorDetail = string.Format("WASAPI ReleaseBuffer failed (HRESULT 0x{0:X8}).", relHr);
+                                }
+                            }
+
+                            if (captureErrorHr < 0) break;
+                            if (sw.ElapsedMilliseconds >= targetMs) break;
+                            hr = captureClient.GetNextPacketSize(out packetLength);
+                            if (hr < 0)
+                            {
+                                captureErrorHr = hr;
+                                captureStatus = (hr == WasapiInterop.AUDCLNT_E_DEVICE_INVALIDATED) ? "device_invalidated" : "capture_error";
+                                captureErrorDetail = string.Format("WASAPI GetNextPacketSize failed (HRESULT 0x{0:X8}).", hr);
+                                break;
+                            }
+                        }
+
+                        if (abortedByKillSwitch || captureErrorHr < 0) break;
+
+                        if (gotFrames)
+                        {
+                            lastPacketMs = sw.ElapsedMilliseconds;
+                        }
+                        else
+                        {
+                            long idleMs = sw.ElapsedMilliseconds - lastPacketMs;
+                            if (idleMs >= 120)
+                            {
+                                int silenceChunkFrames = Math.Max(1, srcSampleRate / 10);
+                                for (int s = 0; s < silenceChunkFrames; s++) monoSrc.Add(0f);
+                                lastPacketMs += 100;
+                            }
+                            Thread.Sleep(10);
+                        }
+                    }
+                    sw.Stop();
+                    actualDurationMs = sw.ElapsedMilliseconds;
+                }
             }
             finally
             {
@@ -5986,13 +6701,25 @@ namespace DiDriveNative
             double peakRounded = Math.Round(peak, 6);
             bool silent = peak < 0.005;
 
-            WriteMono16kWav(outputPath, pcmOut);
-            long fileBytes = new FileInfo(outputPath).Length;
+            bool captureOk = (captureErrorHr == 0 && !abortedByKillSwitch);
+            bool recoverable = (captureErrorHr < 0);
+            long fileBytes = 0;
+            if (captureOk || outCount > 0)
+            {
+                WriteMono16kWav(outputPath, pcmOut);
+                fileBytes = new FileInfo(outputPath).Length;
+            }
             long durationMs = (long)Math.Round(outCount * 1000.0 / targetRate);
 
-            return new Dictionary<string, object>
+            Dictionary<string, object> audioRes = new Dictionary<string, object>
             {
-                { "ok", true },
+                { "ok", captureOk },
+                { "captureStatus", captureStatus },
+                { "captureErrorHr", captureErrorHr },
+                { "recoverable", recoverable },
+                { "capturedFrames", capturedFrames },
+                { "requestedDurationMs", requestedDurationMs },
+                { "actualDurationMs", actualDurationMs },
                 { "path", outputPath },
                 { "durationMs", durationMs },
                 { "sampleRate", targetRate },
@@ -6004,6 +6731,18 @@ namespace DiDriveNative
                 { "abortedByKillSwitch", abortedByKillSwitch },
                 { "engine", "wasapi_loopback" }
             };
+            if (captureErrorHr != 0)
+            {
+                audioRes["captureErrorHrHex"] = string.Format("0x{0:X8}", captureErrorHr);
+            }
+            if (!captureOk)
+            {
+                audioRes["reason"] = captureStatus;
+                audioRes["error"] = string.IsNullOrEmpty(captureErrorDetail)
+                    ? ("WASAPI loopback capture ended with status: " + captureStatus)
+                    : captureErrorDetail;
+            }
+            return audioRes;
         }
 
         private static Dictionary<string, object> HandleRequestConfirm(Dictionary<string, object> p)
@@ -6114,13 +6853,30 @@ namespace DiDriveNative
             string targetKey;
             string captureEngine;
             long captureMs;
+            IntPtr resolvedTargetHwnd;
+            Dictionary<string, object> capturedWindow = null;
             string tempPng = Path.Combine(Path.GetTempPath(), "di_drive_ocr_" + Guid.NewGuid().ToString("N") + ".png");
 
             try
             {
-                Bitmap rawBmp = CaptureRegionToBitmap(p, out originX, out originY, out capW, out capH, out targetKey, out captureEngine, out captureMs);
+                Bitmap rawBmp = CaptureRegionToBitmap(p, out originX, out originY, out capW, out capH, out targetKey, out captureEngine, out captureMs, out resolvedTargetHwnd);
                 try
                 {
+                    capturedWindow = GetWindowInfo(resolvedTargetHwnd);
+                    if (capturedWindow == null)
+                    {
+                        capturedWindow = GetWindowInfo(NativeWin32.GetForegroundWindow());
+                    }
+                    if (capturedWindow == null)
+                    {
+                        capturedWindow = new Dictionary<string, object>
+                        {
+                            { "hwnd", 0L },
+                            { "title", "" },
+                            { "processName", "" },
+                            { "pid", 0 }
+                        };
+                    }
                     rawBmp.Save(tempPng, ImageFormat.Png);
                 }
                 finally
@@ -6255,7 +7011,17 @@ namespace DiDriveNative
                     { "lines", linesList },
                     { "language", usedLanguage },
                     { "elapsedMs", sw.ElapsedMilliseconds },
-                    { "engine", "windows_winrt_ocr" }
+                    { "engine", "windows_winrt_ocr" },
+                    { "captureEngine", captureEngine },
+                    { "targetKey", targetKey },
+                    { "window", capturedWindow },
+                    { "bounds", new Dictionary<string, object>
+                    {
+                        { "x", originX },
+                        { "y", originY },
+                        { "width", capW },
+                        { "height", capH }
+                    }}
                 };
             }
             finally

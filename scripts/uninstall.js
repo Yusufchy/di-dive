@@ -17,6 +17,7 @@ const path = require('node:path');
 
 const {
   getHostTargets,
+  resolveBundledNodePath,
   TOML_START_MARKER,
   TOML_END_MARKER,
   YAML_START_MARKER,
@@ -238,7 +239,9 @@ function runUninstall(options = {}) {
 if (require.main === module) {
   const argv = process.argv.slice(2);
   const report = runUninstall({
-    dryRun: argv.includes('--dry-run')
+    dryRun: argv.includes('--dry-run'),
+    skipShortcut: argv.includes('--skip-shortcut') || argv.includes('--no-shortcut'),
+    quiet: argv.includes('--quiet')
   });
   if (report.errors.length > 0) {
     process.exitCode = 1;
@@ -247,6 +250,7 @@ if (require.main === module) {
 
 module.exports = {
   runUninstall,
+  resolveBundledNodePath,
   removeCodexTomlBlock,
   removeDeepSeekCordisYamlBlock,
   removeJsonMcpEntry

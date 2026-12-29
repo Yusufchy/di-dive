@@ -429,6 +429,7 @@ function dispatchViaAgyStream({ info, prompt, conversationId, model, onChunk, on
     let stderrBuf = '';
     let finalText = '';
     let resolvedId = conversationId || null;
+    let actionCount = 0;
 
     child.stdout.on('data', (chunk) => {
       stdoutBuf += chunk.toString('utf8');
@@ -443,6 +444,7 @@ function dispatchViaAgyStream({ info, prompt, conversationId, model, onChunk, on
             resolvedId = ev.conversation_id || ev.conversationId || ev.session_id;
           }
           if (ev.type === 'tool_call' || ev.tool_name) {
+            actionCount += 1;
             onChunk?.(`Running ${ev.tool_name || ev.name || 'tool'}...`);
           } else if (typeof ev.result === 'string' && ev.result.trim()) {
             finalText = ev.result.trim();
@@ -466,8 +468,40 @@ function dispatchViaAgyStream({ info, prompt, conversationId, model, onChunk, on
         reject(new Error('Cancelled by user.'));
         return;
       }
-      if (code === 0 || finalText) {
-        resolve({ ok: true, output: finalText || 'Completed.', conversationId: resolvedId });
+      const trimmedFinal = String(finalText || '').trim();
+      if (trimmedFinal) {
+        resolve({
+          ok: true,
+          status: 'verified',
+          outcome: 'verified',
+          output: trimmedFinal,
+          conversationId: resolvedId,
+          executionReceipt: {
+            accepted: true,
+            hostAcknowledged: true,
+            executionStarted: true,
+            actionCount,
+            verifiedActionCount: actionCount,
+            status: 'verified'
+          }
+        });
+      } else if (code === 0) {
+        resolve({
+          ok: false,
+          status: 'unverified',
+          outcome: 'unverified',
+          output: '',
+          error: 'Host exited without output or execution receipt.',
+          conversationId: resolvedId,
+          executionReceipt: {
+            accepted: true,
+            hostAcknowledged: true,
+            executionStarted: false,
+            actionCount: 0,
+            verifiedActionCount: 0,
+            status: 'unverified'
+          }
+        });
       } else {
         reject(new Error(redactSecrets(stderrBuf.trim() || `agy exited with code ${code}`)));
       }
@@ -622,8 +656,23 @@ function dispatchOnce({ info, daemon, prompt, conversationId, title, model, onCh
             if (typeof onChunk === 'function') onChunk('Antigravity is reasoning...');
             replyText = await waitForTranscriptReply(resolvedConvoId, baseline, onChunk, timeoutMs, signal);
           }
-          if (replyText) {
-            resolve({ ok: true, output: replyText, conversationId: resolvedConvoId });
+          if (replyText && String(replyText).trim()) {
+            const trimmedReply = String(replyText).trim();
+            resolve({
+              ok: true,
+              status: 'verified',
+              outcome: 'verified',
+              output: trimmedReply,
+              conversationId: resolvedConvoId,
+              executionReceipt: {
+                accepted: true,
+                hostAcknowledged: true,
+                executionStarted: true,
+                actionCount: 0,
+                verifiedActionCount: 0,
+                status: 'verified'
+              }
+            });
             return;
           }
         } catch (transcriptErr) {
@@ -633,9 +682,21 @@ function dispatchOnce({ info, daemon, prompt, conversationId, title, model, onCh
       }
 
       resolve({
-        ok: false, pending: true,
-        output: 'Antigravity accepted the command but did not return a verified final reply. Check the existing session; no duplicate task was submitted.',
-        conversationId: resolvedConvoId
+        ok: false,
+        pending: true,
+        status: 'unverified',
+        outcome: 'unverified',
+        output: '',
+        error: 'Antigravity accepted the command but did not return a verified final reply. Check the existing session; no duplicate task was submitted.',
+        conversationId: resolvedConvoId,
+        executionReceipt: {
+          accepted: true,
+          hostAcknowledged: true,
+          executionStarted: false,
+          actionCount: 0,
+          verifiedActionCount: 0,
+          status: 'unverified'
+        }
       });
     });
   });
@@ -860,16 +921,35 @@ function evaluateArchiveSafety(conversation, options = {}) {
   if (opts.canonicalPinnedId && convId && convId === String(opts.canonicalPinnedId).trim()) {
     return { safe: false, allowed: false, blocked: true, reason: 'canonical_pinned_session_protected' };
   }
+  const stateObj = conversation.state && typeof conversation.state === 'object' ? conversation.state : null;
+  const rawUpdateTime =
+    stateObj?.updateTime ??
+    stateObj?.updatedAt ??
+    stateObj?.lastModifiedTime ??
+    conversation.updateTime ??
+    conversation.updatedAt ??
+    conversation.lastModifiedTime;
+
+  const hasMetadataContainer = Boolean(
+    stateObj ||
+    conversation.updateTime !== undefined ||
+    conversation.updatedAt !== undefined ||
+    conversation.lastModifiedTime !== undefined
+  );
+  if (!hasMetadataContainer || rawUpdateTime === undefined || rawUpdateTime === null || String(rawUpdateTime).trim() === '') {
+    return { safe: false, allowed: false, blocked: true, reason: 'archive_metadata_incomplete' };
+  }
+  const updatedMs = typeof rawUpdateTime === 'number' ? rawUpdateTime : Date.parse(String(rawUpdateTime));
+  if (!Number.isFinite(updatedMs)) {
+    return { safe: false, allowed: false, blocked: true, reason: 'archive_metadata_incomplete' };
+  }
+
   const minIdleMs = opts.minIdleMs !== undefined && opts.minIdleMs !== null && Number.isFinite(Number(opts.minIdleMs)) && Number(opts.minIdleMs) >= 0
     ? Number(opts.minIdleMs)
     : DEFAULT_ARCHIVE_MIN_IDLE_MS;
   const nowMs = opts.nowMs !== undefined && Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
-  const rawUpdateTime = conversation.state?.updateTime;
-  if (rawUpdateTime !== undefined && rawUpdateTime !== null && String(rawUpdateTime).trim() !== '') {
-    const updatedMs = typeof rawUpdateTime === 'number' ? rawUpdateTime : Date.parse(String(rawUpdateTime));
-    if (Number.isFinite(updatedMs) && (nowMs - updatedMs) < minIdleMs) {
-      return { safe: false, allowed: false, blocked: true, reason: 'recently_active_conversation_protected' };
-    }
+  if ((nowMs - updatedMs) < minIdleMs) {
+    return { safe: false, allowed: false, blocked: true, reason: 'recently_active_conversation_protected' };
   }
   return { safe: true, allowed: true, blocked: false, reason: null };
 }
@@ -1093,6 +1173,7 @@ module.exports = {
   MAX_CONVERSATION_STEPS,
   sendEmergencyStopToAntigravity,
   sendToAntigravity,
+  dispatchViaAgyStream,
   DEFAULT_ASSISTANT_TITLE,
   GEMINI_DIR,
   APP_DATA_DIR,

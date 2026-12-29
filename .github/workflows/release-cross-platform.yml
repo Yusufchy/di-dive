@@ -11,9 +11,9 @@ on:
         required: false
         type: string
       prerelease:
-        description: 'Publish GitHub release as prerelease'
+        description: 'Publish GitHub release as prerelease (default false so /releases/latest/download/* resolves)'
         required: false
-        default: true
+        default: false
         type: boolean
 
 permissions:
@@ -25,9 +25,14 @@ concurrency:
 
 jobs:
   release-windows:
-    name: Build & Release Windows Installer (x64)
+    name: Build Windows Installer & Velopack Feed (x64)
     runs-on: windows-latest
     timeout-minutes: 30
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      signed: ${{ steps.azure_cfg.outputs.enabled }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -37,7 +42,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Resolve release version
+      - name: Resolve and enforce release version parity
         id: meta
         shell: pwsh
         env:
@@ -45,17 +50,30 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
         run: |
-          if ($env:INPUT_VERSION) {
+          $pkgVer = [string](Get-Content -Path package.json -Raw | ConvertFrom-Json).version
+          if ($env:REF_TYPE -eq 'tag' -and $env:REF_NAME -match '^v') {
+            $tagVer = $env:REF_NAME.TrimStart('v')
+            if ($tagVer -ne $pkgVer) {
+              throw "Release tag version ($env:REF_NAME -> $tagVer) MUST exactly match package.json version ($pkgVer)."
+            }
+            $ver = $tagVer
+          } elseif ($env:INPUT_VERSION) {
             $ver = $env:INPUT_VERSION.TrimStart('v')
-          } elseif ($env:REF_TYPE -eq 'tag' -and $env:REF_NAME -match '^v') {
-            $ver = $env:REF_NAME.TrimStart('v')
           } else {
-            $ver = (Get-Content -Path package.json -Raw | ConvertFrom-Json).version
+            $ver = $pkgVer
           }
-          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "tag=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          if ($ver -notmatch '^(\d+\.\d+\.\d+)') {
+            throw "Invalid semantic version '$ver' (expected major.minor.patch)."
+          }
+          $numericVer = "$($Matches[1]).0"
           $isPre = if ($ver -match '-') { 'true' } else { 'false' }
+
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "numeric_version=$numericVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "prerelease=$isPre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Resolved Windows release version: $ver (numeric $numericVer, tag v$ver, prerelease=$isPre)"
 
       - name: Check Azure Trusted Signing secrets availability
         id: azure_cfg
@@ -71,22 +89,34 @@ jobs:
           $ready = ($env:AZURE_TENANT_ID -and $env:AZURE_CLIENT_ID -and $env:AZURE_CLIENT_SECRET -and $env:AZURE_SIGN_ENDPOINT -and $env:AZURE_SIGN_ACCOUNT -and $env:AZURE_SIGN_PROFILE)
           "enabled=$($ready.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           if (-not $ready) {
-            Write-Host '::warning::Azure Trusted Signing secrets not configured; Windows binaries will be released unsigned.'
+            Write-Host '::warning::Azure Trusted Signing secrets not configured; Windows binaries will be released as unsigned community previews.'
           }
 
-      - name: Compile native Win64 daemon (csc.exe)
-        run: npm run build:native
+      - name: Compile native Win64 daemon and DI-Dive.exe GUI launcher
+        shell: pwsh
+        run: |
+          npm run build:native
+          if ($LASTEXITCODE -ne 0) { throw "npm run build:native failed with exit code $LASTEXITCODE" }
+          foreach ($bin in @('native/windows/bin/di-drive-native.exe', 'native/windows/bin/DI-Dive.exe')) {
+            if (-not (Test-Path $bin)) {
+              throw "Expected compiled Win64 binary not found after npm run build:native: $bin"
+            }
+          }
 
       - name: Run unit & security test suite
         run: npm run test:unit
 
-      - name: Verify packaging manifests & stage Windows bundle
+      - name: Verify manifests, stage bundle with embedded Node.js runtime & verify staged output
         shell: pwsh
         run: |
           node scripts/build-sea.js --verify
-          node scripts/build-sea.js --stage
+          if ($LASTEXITCODE -ne 0) { throw "build-sea.js --verify failed ($LASTEXITCODE)" }
+          node scripts/build-sea.js --stage --bundle-node
+          if ($LASTEXITCODE -ne 0) { throw "build-sea.js --stage --bundle-node failed ($LASTEXITCODE)" }
+          node scripts/build-sea.js --verify-staged
+          if ($LASTEXITCODE -ne 0) { throw "build-sea.js --verify-staged failed ($LASTEXITCODE)" }
 
-      - name: Sign native Win64 daemon with Azure Trusted Signing
+      - name: Sign staged native Win64 daemon with Azure Trusted Signing
         if: steps.azure_cfg.outputs.enabled == 'true'
         uses: azure/trusted-signing-action@v1
         with:
@@ -102,10 +132,27 @@ jobs:
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
 
-      - name: Build Inno Setup 6 user-scope installer
+      - name: Sign staged DI-Dive.exe GUI launcher with Azure Trusted Signing
+        if: steps.azure_cfg.outputs.enabled == 'true'
+        uses: azure/trusted-signing-action@v1
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGN_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGN_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGN_PROFILE }}
+          files-folder: dist/windows/DI-Dive
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Build Inno Setup 6 user-scope installer & stable download alias
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          NUMERIC_VERSION: ${{ steps.meta.outputs.numeric_version }}
         run: |
           $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
           if (-not $iscc) {
@@ -119,8 +166,12 @@ jobs:
           } else {
             $isccPath = $iscc.Source
           }
-          & $isccPath "/DMyAppVersion=$env:RELEASE_VERSION" installer\windows\di-dive-setup.iss
+          & $isccPath "/DMyAppVersion=$env:RELEASE_VERSION" "/DMyAppNumericVersion=$env:NUMERIC_VERSION" installer\windows\di-dive-setup.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          $versionedSetup = "dist/windows/installer/DI-Dive-Setup-x64-$env:RELEASE_VERSION.exe"
+          $stableSetup = "dist/windows/installer/DI-Dive-Setup-x64.exe"
+          if (-not (Test-Path $versionedSetup)) { throw "Missing compiled Inno Setup binary: $versionedSetup" }
+          Copy-Item -Path $versionedSetup -Destination $stableSetup -Force
 
       - name: Install Velopack CLI (vpk) and build Velopack installer & delta feed
         shell: pwsh
@@ -131,7 +182,8 @@ jobs:
             dotnet tool install -g vpk
             $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
           }
-          & installer\windows\build-velopack.ps1 -Version $env:RELEASE_VERSION -SkipStage
+          & installer\windows\build-velopack.ps1 -Version $env:RELEASE_VERSION -MainExe 'DI-Dive.exe' -SkipStage
+          if ($LASTEXITCODE -ne 0) { throw "build-velopack.ps1 failed with exit code $LASTEXITCODE" }
 
       - name: Sign Windows setup executables with Azure Trusted Signing
         if: steps.azure_cfg.outputs.enabled == 'true'
@@ -143,61 +195,107 @@ jobs:
           endpoint: ${{ secrets.AZURE_SIGN_ENDPOINT }}
           trusted-signing-account-name: ${{ secrets.AZURE_SIGN_ACCOUNT }}
           certificate-profile-name: ${{ secrets.AZURE_SIGN_PROFILE }}
-          files-folder: dist/windows
+          files-folder: dist/windows/installer
           files-folder-filter: exe
-          files-folder-recurse: true
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
 
-      - name: Generate Windows SHA256SUMS-windows.txt
+      - name: Sign Velopack setup executable with Azure Trusted Signing
+        if: steps.azure_cfg.outputs.enabled == 'true'
+        uses: azure/trusted-signing-action@v1
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGN_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGN_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGN_PROFILE }}
+          files-folder: dist/windows/velopack
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Stage authoritative Windows release assets & generate strict SHA256SUMS-windows.txt
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          $artifacts = @()
-          foreach ($dir in @('dist/windows/installer', 'dist/windows/velopack')) {
-            if (Test-Path $dir) {
-              $artifacts += Get-ChildItem -Path $dir -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' }
+          $ver = $env:RELEASE_VERSION
+          $outDir = 'dist/windows/release-assets'
+          if (Test-Path $outDir) { Remove-Item -Path $outDir -Recurse -Force }
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+
+          $versionedSetupName = "DI-Dive-Setup-x64-$ver.exe"
+          $stableSetupName = 'DI-Dive-Setup-x64.exe'
+          $veloSetupName = 'DI-Dive-win-Setup.exe'
+          $expectedNupkgName = "DigitalIntelligenceReview.DIDive-$ver-win-x64-full.nupkg"
+
+          Copy-Item -Path "dist/windows/installer/$versionedSetupName" -Destination (Join-Path $outDir $versionedSetupName) -Force
+          Copy-Item -Path "dist/windows/installer/$stableSetupName" -Destination (Join-Path $outDir $stableSetupName) -Force
+          Copy-Item -Path "dist/windows/velopack/$veloSetupName" -Destination (Join-Path $outDir $veloSetupName) -Force
+
+          $nupkgSrc = Join-Path 'dist/windows/velopack' $expectedNupkgName
+          if (-not (Test-Path $nupkgSrc)) {
+            $fallbackNupkg = @(Get-ChildItem -Path 'dist/windows/velopack' -Filter '*-full.nupkg' -File | Sort-Object LastWriteTime -Descending)
+            if ($fallbackNupkg.Count -eq 0) {
+              throw "Missing Velopack full .nupkg in dist/windows/velopack/"
+            }
+            $nupkgSrc = $fallbackNupkg[0].FullName
+          }
+          $nupkgDest = Join-Path $outDir $expectedNupkgName
+          Copy-Item -Path $nupkgSrc -Destination $nupkgDest -Force
+
+          $releasesSrc = 'dist/windows/velopack/RELEASES'
+          $releasesDest = Join-Path $outDir 'RELEASES'
+          if ((Test-Path $releasesSrc) -and ((Split-Path -Leaf $nupkgSrc) -eq $expectedNupkgName)) {
+            Copy-Item -Path $releasesSrc -Destination $releasesDest -Force
+          } else {
+            $sha1 = (Get-FileHash -Path $nupkgDest -Algorithm SHA1).Hash.ToUpperInvariant()
+            $len = (Get-Item -Path $nupkgDest).Length
+            [System.IO.File]::WriteAllText($releasesDest, "$sha1 $expectedNupkgName $len`n", [System.Text.UTF8Encoding]::new($false))
+          }
+
+          $requiredAssets = @(
+            $versionedSetupName,
+            $stableSetupName,
+            $veloSetupName,
+            $expectedNupkgName,
+            'RELEASES'
+          )
+          foreach ($name in $requiredAssets) {
+            $p = Join-Path $outDir $name
+            if (-not (Test-Path $p)) {
+              throw "Missing required Windows release asset in ${outDir}: $name"
             }
           }
-          $lines = $artifacts | Sort-Object Name | ForEach-Object {
+
+          # Generate SHA256SUMS-windows.txt strictly from the exact files in dist/windows/release-assets/ (LF-only for Linux sha256sum -c)
+          $lines = Get-ChildItem -Path $outDir -File | Where-Object { $_.Name -ne 'SHA256SUMS-windows.txt' } | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($_.Name)"
           }
-          Set-Content -Path dist/windows/SHA256SUMS-windows.txt -Value $lines -Encoding ASCII
+          $sumPath = Join-Path (Resolve-Path $outDir) 'SHA256SUMS-windows.txt'
+          [System.IO.File]::WriteAllText($sumPath, (($lines -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
+          Get-Content -Path $sumPath
 
-      - name: Upload Windows build artifacts
+      - name: Upload Windows release assets artifact
         uses: actions/upload-artifact@v4
         with:
           name: di-dive-windows-${{ steps.meta.outputs.version }}
-          path: |
-            dist/windows/installer/*.exe
-            dist/windows/velopack/*.exe
-            dist/windows/velopack/*.nupkg
-            dist/windows/velopack/RELEASES
-            dist/windows/velopack/assets.win.json
-            dist/windows/SHA256SUMS-windows.txt
-          if-no-files-found: warn
-
-      - name: Publish Windows assets to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          prerelease: ${{ inputs.prerelease || steps.meta.outputs.prerelease == 'true' }}
-          generate_release_notes: true
-          fail_on_unmatched_files: false
-          files: |
-            dist/windows/installer/*.exe
-            dist/windows/velopack/*.exe
-            dist/windows/velopack/*.nupkg
-            dist/windows/velopack/RELEASES
-            dist/windows/velopack/assets.win.json
-            dist/windows/SHA256SUMS-windows.txt
+          path: dist/windows/release-assets/*
+          if-no-files-found: error
 
   release-macos:
-    name: Build & Release macOS Universal2 DMG
+    name: Build macOS Universal2 DMG (Apple Silicon + Intel)
     runs-on: macos-15-intel
     timeout-minutes: 30
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      signed: ${{ steps.apple_cfg.outputs.sign_enabled }}
+      notarized: ${{ steps.apple_cfg.outputs.notary_enabled }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -207,7 +305,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Resolve release version
+      - name: Resolve and enforce release version parity
         id: meta
         shell: bash
         env:
@@ -215,12 +313,18 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
         run: |
-          if [[ -n "${INPUT_VERSION}" ]]; then
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if [[ "${REF_TYPE}" == "tag" && "${REF_NAME}" == v* ]]; then
+            TAG_VER="${REF_NAME#v}"
+            if [[ "${TAG_VER}" != "${PKG_VER}" ]]; then
+              echo "::error::Release tag version (${REF_NAME} -> ${TAG_VER}) MUST exactly match package.json version (${PKG_VER})." >&2
+              exit 1
+            fi
+            VER="${TAG_VER}"
+          elif [[ -n "${INPUT_VERSION}" ]]; then
             VER="${INPUT_VERSION#v}"
-          elif [[ "${REF_TYPE}" == "tag" && "${REF_NAME}" == v* ]]; then
-            VER="${REF_NAME#v}"
           else
-            VER="$(node -p "require('./package.json').version")"
+            VER="${PKG_VER}"
           fi
           echo "version=${VER}" >> "${GITHUB_OUTPUT}"
           echo "tag=v${VER}" >> "${GITHUB_OUTPUT}"
@@ -229,6 +333,7 @@ jobs:
           else
             echo "prerelease=false" >> "${GITHUB_OUTPUT}"
           fi
+          echo "Resolved macOS release version: ${VER} (tag v${VER})"
 
       - name: Check Apple Developer signing & notarization secrets
         id: apple_cfg
@@ -245,7 +350,7 @@ jobs:
             echo "sign_enabled=true" >> "${GITHUB_OUTPUT}"
           else
             echo "sign_enabled=false" >> "${GITHUB_OUTPUT}"
-            echo "::warning::Apple Developer ID certificate secrets not configured; macOS DMG will be built unsigned."
+            echo "::warning::Apple Developer ID certificate secrets not configured; macOS DMG will be built as an unsigned community preview."
           fi
           if [[ -n "${APPLE_NOTARY_KEY_B64}" && -n "${APPLE_NOTARY_KEY_ID}" && -n "${APPLE_NOTARY_ISSUER}" ]]; then
             echo "notary_enabled=true" >> "${GITHUB_OUTPUT}"
@@ -284,16 +389,12 @@ jobs:
           chmod 600 "${KEY_PATH}"
           echo "NOTARY_KEY_PATH=${KEY_PATH}" >> "${GITHUB_ENV}"
 
-      - name: Build Universal2 di-drive-macos native daemon
+      - name: Build Universal2 di-drive-macos native daemon (arm64 + x86_64)
         shell: bash
         run: |
-          if [[ -f native/macos/build.js ]]; then
-            node native/macos/build.js
-          else
-            echo "::warning::native/macos/build.js not present yet (Stage II); packaging JS/UI shell only."
-          fi
+          node native/macos/build.js --require-universal
 
-      - name: Assemble, sign, notarize Universal2 DMG & generate Sparkle appcast.xml
+      - name: Assemble Universal2 DMG with bundled Node, verify arch slices & generate strict SHA256SUMS-macos.txt
         shell: bash
         env:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
@@ -302,10 +403,21 @@ jobs:
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
         run: |
           chmod +x installer/macos/build-dmg.sh
-          ./installer/macos/build-dmg.sh --version "${RELEASE_VERSION}"
-          cp dist/macos/SHA256SUMS.txt dist/macos/SHA256SUMS-macos.txt
+          NODE_BIN_PATH="$(command -v node)" ./installer/macos/build-dmg.sh --version "${RELEASE_VERSION}" --require-native
+          lipo -verify_arch arm64 x86_64 "dist/macos/DI Dive.app/Contents/Resources/bin/di-drive-macos"
+
+          rm -rf dist/macos/release-assets
+          mkdir -p dist/macos/release-assets
+          cp dist/macos/DI-Dive-Universal.dmg dist/macos/release-assets/DI-Dive-Universal.dmg
+          cp dist/macos/appcast.xml dist/macos/release-assets/appcast.xml
+          (
+            cd dist/macos/release-assets
+            shasum -a 256 DI-Dive-Universal.dmg appcast.xml > SHA256SUMS-macos.txt
+          )
+          cat dist/macos/release-assets/SHA256SUMS-macos.txt
 
       - name: Cleanup temporary signing keychain and notary key
         if: always()
@@ -316,25 +428,90 @@ jobs:
             security delete-keychain "${RUNNER_TEMP}/di-dive-signing.keychain-db" || true
           fi
 
-      - name: Upload macOS build artifacts
+      - name: Upload macOS release assets artifact
         uses: actions/upload-artifact@v4
         with:
           name: di-dive-macos-${{ steps.meta.outputs.version }}
-          path: |
-            dist/macos/DI-Dive-Universal.dmg
-            dist/macos/appcast.xml
-            dist/macos/SHA256SUMS-macos.txt
-          if-no-files-found: warn
+          path: dist/macos/release-assets/*
+          if-no-files-found: error
 
-      - name: Publish macOS assets to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+  publish-release:
+    name: Verify Checksums & Publish Coordinated GitHub Release
+    needs: [release-windows, release-macos]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download Windows release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: di-dive-windows-${{ needs.release-windows.outputs.version }}
+          path: release-bundle
+
+      - name: Download macOS release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: di-dive-macos-${{ needs.release-macos.outputs.version }}
+          path: release-bundle
+
+      - name: Verify cross-platform version parity & SHA-256 checksums (zero missing files)
+        shell: bash
+        env:
+          WIN_VER: ${{ needs.release-windows.outputs.version }}
+          MAC_VER: ${{ needs.release-macos.outputs.version }}
+        run: |
+          if [[ "${WIN_VER}" != "${MAC_VER}" ]]; then
+            echo "::error::Windows version (${WIN_VER}) and macOS version (${MAC_VER}) mismatch." >&2
+            exit 1
+          fi
+          cd release-bundle
+          ls -la
+          sha256sum -c --strict SHA256SUMS-windows.txt
+          sha256sum -c --strict SHA256SUMS-macos.txt
+
+      - name: Build coordinated release notes
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.release-windows.outputs.version }}
+          WIN_SIGNED: ${{ needs.release-windows.outputs.signed }}
+          MAC_SIGNED: ${{ needs.release-macos.outputs.signed }}
+          MAC_NOTARIZED: ${{ needs.release-macos.outputs.notarized }}
+        run: |
+          cat > release-body.md <<EOF
+          ## DI Dive v${RELEASE_VERSION}
+
+          ### Direct 1-Click Downloads (Zero Node.js Prerequisite)
+          - **Windows 10/11 (x64, zero-UAC user-scope installer with bundled Node.js & \`DI-Dive.exe\` GUI launcher):**
+            - Stable URL: \`https://github.com/Yusufchy/di-dive/releases/latest/download/DI-Dive-Setup-x64.exe\`
+            - Versioned installer: \`DI-Dive-Setup-x64-${RELEASE_VERSION}.exe\`
+            - Velopack installer & delta feed: \`DI-Dive-win-Setup.exe\`, \`DigitalIntelligenceReview.DIDive-${RELEASE_VERSION}-win-x64-full.nupkg\`, \`RELEASES\`
+          - **macOS 13+ Universal2 (Apple Silicon + Intel, bundled Node.js):**
+            - Stable URL: \`https://github.com/Yusufchy/di-dive/releases/latest/download/DI-Dive-Universal.dmg\`
+
+          ### Code Signing Status
+          - **Windows signing:** $(if [[ "${WIN_SIGNED}" == "true" ]]; then echo "Signed via Azure Trusted Signing"; else echo "**Unsigned community preview** (until Azure Trusted Signing secrets are configured; Windows SmartScreen may show an unknown publisher prompt)"; fi)
+          - **macOS signing / notarization:** $(if [[ "${MAC_SIGNED}" == "true" && "${MAC_NOTARIZED}" == "true" ]]; then echo "Developer ID signed & Apple notarized"; else echo "**Unsigned community preview** (until Apple Developer ID & Notarization secrets are configured; right-click -> Open or allow in Privacy & Security on first launch)"; fi)
+
+          ### Integrity Verification
+          Every published file is verified before release against \`SHA256SUMS-windows.txt\` and \`SHA256SUMS-macos.txt\`.
+          EOF
+
+      - name: Publish coordinated GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          prerelease: ${{ inputs.prerelease || steps.meta.outputs.prerelease == 'true' }}
+          tag_name: ${{ needs.release-windows.outputs.tag }}
+          name: DI Dive v${{ needs.release-windows.outputs.version }}
+          prerelease: ${{ (github.event_name == 'workflow_dispatch' && inputs.prerelease) || needs.release-windows.outputs.prerelease == 'true' }}
+          body_path: release-body.md
           generate_release_notes: true
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true
           files: |
-            dist/macos/DI-Dive-Universal.dmg
-            dist/macos/appcast.xml
-            dist/macos/SHA256SUMS-macos.txt
+            release-bundle/DI-Dive-Setup-x64-${{ needs.release-windows.outputs.version }}.exe
+            release-bundle/DI-Dive-Setup-x64.exe
+            release-bundle/DI-Dive-win-Setup.exe
+            release-bundle/DigitalIntelligenceReview.DIDive-${{ needs.release-windows.outputs.version }}-win-x64-full.nupkg
+            release-bundle/RELEASES
+            release-bundle/SHA256SUMS-windows.txt
+            release-bundle/DI-Dive-Universal.dmg
+            release-bundle/appcast.xml
+            release-bundle/SHA256SUMS-macos.txt

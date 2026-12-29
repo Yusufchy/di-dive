@@ -612,7 +612,7 @@
         el.chromeBadge.textContent = 'Chrome Hubs: ' + onlineHubs.length + '/' + (hubs.length || 4);
         el.chromeBadge.className = 'badge ' + (onlineHubs.length > 0 ? 'ok' : '');
 
-        el.metricTools.textContent = String(s.toolCount || 22);
+        el.metricTools.textContent = String(s.toolCount || 27);
         if (s.telemetry) {
           el.metricEff.textContent = (s.telemetry.uiaEfficiencyPct ?? 100) + '%';
           el.metricP50.textContent = (s.telemetry.p50Ms ?? 0) + ' ms';
@@ -780,7 +780,7 @@
         if (isEmbeddedMcpApp) {
           try {
             const initRes = await postRpc('ui/initialize', {
-              appInfo: { name: 'DI Dive Companion', version: '0.2.0-preview.8' },
+              appInfo: { name: 'DI Dive Companion', version: '0.4.1' },
               appCapabilities: {},
               protocolVersion: '2026-01-26'
             });

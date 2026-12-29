@@ -38,6 +38,30 @@ const TOML_END_MARKER = '# <<< di-drive mcp end <<<';
 const YAML_START_MARKER = '# >>> di-drive mcp start >>>';
 const YAML_END_MARKER = '# <<< di-drive mcp end <<<';
 
+function resolveBundledNodePath(rootDir = ROOT, platform = process.platform) {
+  const exeName = platform === 'win32' ? 'node.exe' : 'node';
+  const candidates = [
+    path.join(rootDir, 'runtime', exeName),
+    path.join(rootDir, exeName)
+  ];
+  if (platform === 'darwin') {
+    candidates.push(path.resolve(rootDir, '..', 'bin', 'node'));
+  }
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function resolveNodeCommand({ rootDir = ROOT, platform = process.platform, nodeCommand } = {}) {
+  if (nodeCommand && typeof nodeCommand === 'string') {
+    return nodeCommand;
+  }
+  return resolveBundledNodePath(rootDir, platform) || 'node';
+}
+
 function resolveVsCodeUserDir(homeDir, env, platform) {
   if (env.VSCODE_USER_DIR) {
     return path.resolve(env.VSCODE_USER_DIR);
@@ -87,7 +111,12 @@ function discoverDeepSeekProfiles(dshDir) {
   return found;
 }
 
-function getHostTargets(homeDir = os.homedir(), env = process.env, platform = process.platform) {
+function getHostTargets(homeDir = os.homedir(), env = process.env, platform = process.platform, options = {}) {
+  const nodeCommand = resolveNodeCommand({
+    rootDir: options.rootDir || ROOT,
+    platform,
+    nodeCommand: options.nodeCommand
+  });
   const geminiDir = env.GEMINI_DIR || path.join(homeDir, '.gemini');
   const antigravityConfigDir = path.join(geminiDir, 'config');
   const antigravityPrimaryPath = path.join(antigravityConfigDir, 'mcp_config.json');
@@ -118,7 +147,7 @@ function getHostTargets(homeDir = os.homedir(), env = process.env, platform = pr
         configPath: antigravityPrimaryPath,
         detect: () => fs.existsSync(antigravityConfigDir) || fs.existsSync(antigravityPrimaryPath),
         entry: {
-          command: 'node',
+          command: nodeCommand,
           args: [MCP_SERVER_PATH]
         }
       },
@@ -132,7 +161,7 @@ function getHostTargets(homeDir = os.homedir(), env = process.env, platform = pr
         detect: () => fs.existsSync(antigravityLegacyPath),
         skipReason: 'legacy mcp_config.json not present (not creating unused duplicate)',
         entry: {
-          command: 'node',
+          command: nodeCommand,
           args: [MCP_SERVER_PATH]
         }
       },
@@ -145,7 +174,7 @@ function getHostTargets(homeDir = os.homedir(), env = process.env, platform = pr
         configPath: path.join(geminiDir, 'settings.json'),
         detect: () => fs.existsSync(geminiDir),
         entry: {
-          command: 'node',
+          command: nodeCommand,
           args: [MCP_SERVER_PATH]
         }
       },
@@ -159,7 +188,7 @@ function getHostTargets(homeDir = os.homedir(), env = process.env, platform = pr
         detect: () => fs.existsSync(claudeDir) || fs.existsSync(claudeJson),
         entry: {
           type: 'stdio',
-          command: 'node',
+          command: nodeCommand,
           args: [MCP_SERVER_PATH]
         }
       },
@@ -173,7 +202,7 @@ function getHostTargets(homeDir = os.homedir(), env = process.env, platform = pr
         detect: () => fs.existsSync(path.dirname(claudeDesktopConfig)),
         skipReason: 'Claude Desktop config directory not found',
         entry: {
-          command: 'node',
+          command: nodeCommand,
           args: [MCP_SERVER_PATH]
         }
       },
@@ -186,7 +215,7 @@ function getHostTargets(homeDir = os.homedir(), env = process.env, platform = pr
         jsonPath: path.join(codexDir, 'mcp_config.json'),
         detect: () => fs.existsSync(codexDir),
         entry: {
-          command: 'node',
+          command: nodeCommand,
           args: [MCP_SERVER_PATH]
         }
       },
@@ -209,7 +238,7 @@ function getHostTargets(homeDir = os.homedir(), env = process.env, platform = pr
         configPath: path.join(windsurfDir, 'mcp_config.json'),
         detect: () => fs.existsSync(windsurfDir),
         entry: {
-          command: 'node',
+          command: nodeCommand,
           args: [MCP_SERVER_PATH]
         }
       },
@@ -223,7 +252,7 @@ function getHostTargets(homeDir = os.homedir(), env = process.env, platform = pr
         detect: () => fs.existsSync(vscodeUserDir),
         entry: {
           type: 'stdio',
-          command: 'node',
+          command: nodeCommand,
           args: [MCP_SERVER_PATH]
         }
       }
@@ -265,19 +294,19 @@ function escapeTomlString(value) {
   return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
-function buildCodexTomlBlock(mcpServerPath) {
+function buildCodexTomlBlock(mcpServerPath, nodeCommand = 'node') {
   return [
     TOML_START_MARKER,
     '[mcp_servers.di-drive]',
-    'command = "node"',
+    `command = "${escapeTomlString(nodeCommand)}"`,
     `args = ["${escapeTomlString(mcpServerPath)}"]`,
     'startup_timeout_sec = 30',
     TOML_END_MARKER
   ].join('\n');
 }
 
-function upsertCodexToml(existingContent, mcpServerPath) {
-  const block = buildCodexTomlBlock(mcpServerPath);
+function upsertCodexToml(existingContent, mcpServerPath, nodeCommand = 'node') {
+  const block = buildCodexTomlBlock(mcpServerPath, nodeCommand);
   const markerRe = new RegExp(
     `${escapeRegExp(TOML_START_MARKER)}[\\s\\S]*?${escapeRegExp(TOML_END_MARKER)}`,
     'm'
@@ -385,7 +414,10 @@ function runInstall(options = {}) {
   const homeDir = options.homeDir || os.homedir();
   const env = options.env || process.env;
   const platform = options.platform || process.platform;
-  const nodePath = options.nodePath || process.execPath;
+  const rootDir = options.rootDir || ROOT;
+  const bundledNode = resolveBundledNodePath(rootDir, platform);
+  const nodeCommand = resolveNodeCommand({ rootDir, platform, nodeCommand: options.nodeCommand });
+  const nodePath = options.nodePath || bundledNode || process.execPath;
 
   const log = quiet ? () => {} : (msg) => console.log(msg);
   const step = (msg) => log(`\n▶ ${msg}`);
@@ -433,7 +465,7 @@ function runInstall(options = {}) {
 
   // 2. Register MCP Server `"di-drive"` across detected AI hosts -------------
   step('Registering MCP server "di-drive" across detected AI panels');
-  const targets = getHostTargets(homeDir, env, platform);
+  const targets = getHostTargets(homeDir, env, platform, { rootDir, nodeCommand });
 
   for (const host of targets.mcpConfigs) {
     if (!host.detect()) {
@@ -463,7 +495,7 @@ function runInstall(options = {}) {
         const hasJson = fs.existsSync(host.jsonPath);
         if (hasToml || !hasJson) {
           const current = hasToml ? fs.readFileSync(host.tomlPath, 'utf8') : '';
-          const updated = upsertCodexToml(current, MCP_SERVER_PATH);
+          const updated = upsertCodexToml(current, MCP_SERVER_PATH, nodeCommand);
           if (!dryRun) {
             if (hasToml) fs.copyFileSync(host.tomlPath, `${host.tomlPath}.bak-di-drive`);
             fs.writeFileSync(host.tomlPath, updated, 'utf8');
@@ -568,7 +600,7 @@ function runInstall(options = {}) {
   log(`
 ══════════════════════════════════════════════════════════════════════
  DI Dive v${PKG.version} ${dryRun ? 'Dry-Run Summary' : (report.errors.length ? 'Installation Failed' : 'Installation Complete')}
-  • MCP Server:     node ${MCP_SERVER_PATH}
+  • MCP Server:     ${nodeCommand} ${MCP_SERVER_PATH}
   • Command HUD:    http://127.0.0.1:17420/hud  (run: npm run hud)
   • Panels Wired:   ${report.mcpRegistered.length}
   • Skills Synced:  ${report.skillsInstalled.length}
@@ -597,7 +629,8 @@ if (require.main === module) {
     dryRun: argv.includes('--dry-run'),
     skipBuild: argv.includes('--skip-build'),
     forceBuild: argv.includes('--force-build'),
-    skipShortcut: !argv.includes('--with-shortcut') || argv.includes('--no-shortcut')
+    skipShortcut: argv.includes('--skip-shortcut') || !argv.includes('--with-shortcut') || argv.includes('--no-shortcut'),
+    quiet: argv.includes('--quiet')
   });
   if (report.errors.length > 0) {
     process.exitCode = 1;
@@ -659,10 +692,13 @@ function listHostConnectorStatuses({ homeDir = os.homedir(), env = process.env, 
     });
 }
 
-function connectHostTarget(hostId = 'all', { dryRun = false, homeDir = os.homedir(), env = process.env, platform = process.platform, nodePath = process.execPath } = {}) {
+function connectHostTarget(hostId = 'all', { dryRun = false, homeDir = os.homedir(), env = process.env, platform = process.platform, rootDir = ROOT, nodeCommand, nodePath } = {}) {
+  const bundledNode = resolveBundledNodePath(rootDir, platform);
+  const effectiveNodeCommand = resolveNodeCommand({ rootDir, platform, nodeCommand });
+  const effectiveNodePath = nodePath || bundledNode || process.execPath;
   const clean = String(hostId || 'all').trim().toLowerCase();
   if (clean === 'all') {
-    return runInstall({ dryRun, skipBuild: true, skipShortcut: true, quiet: true, homeDir, env, platform, nodePath });
+    return runInstall({ dryRun, skipBuild: true, skipShortcut: true, quiet: true, homeDir, env, platform, rootDir, nodeCommand: effectiveNodeCommand, nodePath: effectiveNodePath });
   }
   const aliasMap = {
     agy: ['antigravity'],
@@ -674,7 +710,7 @@ function connectHostTarget(hostId = 'all', { dryRun = false, homeDir = os.homedi
     code: ['vscode']
   };
   const wanted = new Set(aliasMap[clean] || [clean]);
-  const targets = getHostTargets(homeDir, env, platform);
+  const targets = getHostTargets(homeDir, env, platform, { rootDir, nodeCommand: effectiveNodeCommand });
   const matched = targets.mcpConfigs.filter((h) => wanted.has(h.id));
   if (matched.length === 0) {
     throw new Error(`Unknown host target "${hostId}".`);
@@ -689,7 +725,7 @@ function connectHostTarget(hostId = 'all', { dryRun = false, homeDir = os.homedi
         if (!dryRun) fs.mkdirSync(host.parentDir, { recursive: true });
         const hasToml = fs.existsSync(host.tomlPath);
         const current = hasToml ? fs.readFileSync(host.tomlPath, 'utf8') : '';
-        const updated = upsertCodexToml(current, MCP_SERVER_PATH);
+        const updated = upsertCodexToml(current, MCP_SERVER_PATH, effectiveNodeCommand);
         if (!dryRun) {
           if (hasToml) fs.copyFileSync(host.tomlPath, `${host.tomlPath}.bak-di-drive`);
           fs.writeFileSync(host.tomlPath, updated, 'utf8');
@@ -703,7 +739,7 @@ function connectHostTarget(hostId = 'all', { dryRun = false, homeDir = os.homedi
         }
         for (const cfgPath of targetPaths) {
           const current = fs.readFileSync(cfgPath, 'utf8');
-          const res = upsertDeepSeekCordisYaml(current, nodePath, MCP_SERVER_PATH);
+          const res = upsertDeepSeekCordisYaml(current, effectiveNodePath, MCP_SERVER_PATH);
           if (!dryRun) {
             fs.copyFileSync(cfgPath, `${cfgPath}.bak-di-drive`);
             fs.writeFileSync(cfgPath, res.content, 'utf8');
@@ -720,6 +756,8 @@ function connectHostTarget(hostId = 'all', { dryRun = false, homeDir = os.homedi
 
 module.exports = {
   runInstall,
+  resolveBundledNodePath,
+  resolveNodeCommand,
   getHostTargets,
   listHostConnectorStatuses,
   connectHostTarget,

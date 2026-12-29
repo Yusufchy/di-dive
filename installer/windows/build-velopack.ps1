@@ -17,6 +17,7 @@ param(
   [string]$PreviousReleasesDir = '',
   [switch]$SignAzure,
   [switch]$SkipStage,
+  [switch]$AllowDaemonFallback,
   [switch]$DryRun
 )
 
@@ -96,10 +97,10 @@ Write-Info ("OutputDir : {0}" -f $OutputDir)
 Write-Info ("Channel   : {0}" -f $Channel)
 
 if (-not $SkipStage) {
-  Write-Info 'Staging bundle via scripts/build-sea.js --stage...'
+  Write-Info 'Staging bundle via scripts/build-sea.js --stage --bundle-node...'
   if (-not $DryRun) {
     $stageScript = Join-Path $RepoRoot 'scripts\build-sea.js'
-    & node $stageScript --stage --out-dir $StageDir
+    & node $stageScript --stage --bundle-node --out-dir $StageDir
     if ($LASTEXITCODE -ne 0) {
       throw "scripts/build-sea.js --stage failed (exit $LASTEXITCODE)"
     }
@@ -107,16 +108,21 @@ if (-not $SkipStage) {
 }
 
 if (-not $MainExe) {
+  $guiLauncherExe = Join-Path $StageDir 'DI-Dive.exe'
   $seaExe = Join-Path $StageDir 'di-drive-core.exe'
   $nativeExe = Join-Path $StageDir 'native\windows\bin\di-drive-native.exe'
-  if (Test-Path $seaExe) {
+  if (Test-Path $guiLauncherExe) {
+    $MainExe = 'DI-Dive.exe'
+  } elseif (Test-Path $seaExe) {
     $MainExe = 'di-drive-core.exe'
-  } elseif (Test-Path $nativeExe) {
+  } elseif ($AllowDaemonFallback -and (Test-Path $nativeExe)) {
     $MainExe = 'native\windows\bin\di-drive-native.exe'
-    Write-Warning 'di-drive-core.exe not found; using native\windows\bin\di-drive-native.exe as Velopack mainExe fallback.'
+    Write-Warning 'DI-Dive.exe and di-drive-core.exe not found; using native\windows\bin\di-drive-native.exe because -AllowDaemonFallback was explicitly specified.'
+  } elseif ($DryRun) {
+    $MainExe = 'DI-Dive.exe'
+    Write-Warning "Dry-run: DI-Dive.exe not yet staged in $StageDir; previewing vpk pack with --mainExe DI-Dive.exe."
   } else {
-    $MainExe = 'di-dive-launcher.cmd'
-    Write-Warning 'Using di-dive-launcher.cmd as Velopack mainExe placeholder until SEA binary is compiled.'
+    throw "Missing GUI/SEA launcher executable in $StageDir (expected DI-Dive.exe or di-drive-core.exe). Run npm run build:native and scripts/build-sea.js --stage --bundle-node first, or pass -AllowDaemonFallback explicitly."
   }
 }
 
@@ -163,6 +169,7 @@ if ($DryRun) {
 
 if ($SignAzure) {
   $preSignTargets = @(
+    (Join-Path $StageDir 'DI-Dive.exe'),
     (Join-Path $StageDir 'di-drive-core.exe'),
     (Join-Path $StageDir 'native\windows\bin\di-drive-native.exe')
   )
@@ -176,13 +183,17 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # Provide canonical friendly filename DI-Dive-win-Setup.exe alongside Velopack feed output
-$generatedSetups = @(Get-ChildItem -Path $OutputDir -Filter '*-Setup.exe' -File | Sort-Object LastWriteTime -Descending)
+$friendlySetup = Join-Path $OutputDir 'DI-Dive-win-Setup.exe'
+$generatedSetups = @(
+  Get-ChildItem -Path $OutputDir -Filter '*-Setup.exe' -File |
+    Where-Object { $_.Name -ne 'DI-Dive-win-Setup.exe' } |
+    Sort-Object LastWriteTime -Descending
+)
 if ($generatedSetups.Count -gt 0) {
-  $friendlySetup = Join-Path $OutputDir 'DI-Dive-win-Setup.exe'
-  if ($generatedSetups[0].FullName -ne $friendlySetup) {
-    Copy-Item -Path $generatedSetups[0].FullName -Destination $friendlySetup -Force
-    Write-Info ("Copied friendly installer alias: {0}" -f $friendlySetup)
-  }
+  Copy-Item -Path $generatedSetups[0].FullName -Destination $friendlySetup -Force
+  Write-Info ("Copied friendly installer alias: {0}" -f $friendlySetup)
+} elseif (-not (Test-Path $friendlySetup)) {
+  throw "Velopack pack completed but no *-Setup.exe was found in $OutputDir to create DI-Dive-win-Setup.exe."
 }
 
 # Ensure RELEASES feed exists for legacy Velopack/Squirrel clients when vpk emits assets.win.json
