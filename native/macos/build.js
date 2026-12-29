@@ -38,13 +38,30 @@ function resolveSwiftc() {
   return 'swiftc';
 }
 
-function compileSlice(swiftc, targetTriple, outPath, quiet) {
-  const args = ['-O'];
+function resolveMacSdkPath() {
+  try {
+    const found = execFileSync('xcrun', ['--sdk', 'macosx', '--show-sdk-path'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe']
+    }).trim();
+    if (found) return found;
+  } catch (_e) {}
+  return process.env.SDKROOT || '';
+}
+
+function compileSlice(swiftc, targetTriple, outPath, quiet, sdkPath) {
+  const args = ['-O', '-swift-version', '5'];
+  if (sdkPath) {
+    args.push('-sdk', sdkPath);
+  }
   if (targetTriple) {
     args.push('-target', targetTriple);
   }
   args.push(...BASE_FRAMEWORKS, '-o', outPath, MAC_SOURCE_PATH);
-  execFileSync(swiftc, args, { stdio: quiet ? 'pipe' : 'inherit' });
+  execFileSync(swiftc, args, {
+    stdio: quiet ? 'pipe' : 'inherit',
+    env: sdkPath ? { ...process.env, SDKROOT: sdkPath } : process.env
+  });
 }
 
 function ensureMacNativeBuilt({ force = false, quiet = false } = {}) {
@@ -70,6 +87,7 @@ function ensureMacNativeBuilt({ force = false, quiet = false } = {}) {
 
   fs.mkdirSync(BIN_DIR, { recursive: true });
   const swiftc = resolveSwiftc();
+  const sdkPath = resolveMacSdkPath();
   const armOut = path.join(BIN_DIR, `di-drive-macos.arm64.tmp.${process.pid}`);
   const x64Out = path.join(BIN_DIR, `di-drive-macos.x64.tmp.${process.pid}`);
   const tmpOut = path.join(BIN_DIR, `di-drive-macos.tmp.${process.pid}`);
@@ -78,8 +96,8 @@ function ensureMacNativeBuilt({ force = false, quiet = false } = {}) {
   try {
     let universalOk = false;
     try {
-      compileSlice(swiftc, 'arm64-apple-macos13.0', armOut, quiet);
-      compileSlice(swiftc, 'x86_64-apple-macos13.0', x64Out, quiet);
+      compileSlice(swiftc, 'arm64-apple-macos13.0', armOut, quiet, sdkPath);
+      compileSlice(swiftc, 'x86_64-apple-macos13.0', x64Out, quiet, sdkPath);
       execFileSync('lipo', ['-create', armOut, x64Out, '-output', tmpOut], { stdio: quiet ? 'pipe' : 'inherit' });
       universalOk = true;
     } catch (_universalErr) {
@@ -92,9 +110,9 @@ function ensureMacNativeBuilt({ force = false, quiet = false } = {}) {
       const hostArch = process.arch === 'arm64' ? 'arm64' : 'x86_64';
       builtArch = hostArch;
       try {
-        compileSlice(swiftc, `${hostArch}-apple-macos13.0`, tmpOut, quiet);
+        compileSlice(swiftc, `${hostArch}-apple-macos13.0`, tmpOut, quiet, sdkPath);
       } catch (_targetedErr) {
-        compileSlice(swiftc, null, tmpOut, quiet);
+        compileSlice(swiftc, null, tmpOut, quiet, sdkPath);
       }
     }
 

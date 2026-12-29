@@ -475,6 +475,8 @@ describe('Cross-Platform NativeBridge & macOS DiDriveMac.swift Contract', () => 
 
     const macBuildSrc = fs.readFileSync(path.join(REPO_ROOT, 'native', 'macos', 'build.js'), 'utf8');
     assert.match(macBuildSrc, /'-Xlinker',\s*'-weak_framework',\s*'-Xlinker',\s*'ScreenCaptureKit'/, 'native/macos/build.js must pass -weak_framework via -Xlinker for swiftc');
+    assert.match(macBuildSrc, /--show-sdk-path/, 'native/macos/build.js must resolve macOS SDK path via xcrun --show-sdk-path');
+    assert.match(macBuildSrc, /'-sdk',\s*sdkPath/, 'native/macos/build.js must pass -sdk to swiftc');
   });
 });
 
