@@ -1,0 +1,793 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DI Dive Companion</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: var(--color-background-primary, #070b12);
+      --surface: var(--color-background-secondary, #0d131f);
+      --surface-2: var(--color-background-tertiary, #131b2b);
+      --text: var(--color-text-primary, #f8fafc);
+      --muted: var(--color-text-secondary, #94a3b8);
+      --border: var(--color-border-primary, rgba(255, 255, 255, 0.1));
+      --border-strong: rgba(255, 255, 255, 0.18);
+      --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 24px rgba(0, 0, 0, 0.32);
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --ok: #22c55e;
+      --ok-bg: rgba(34, 197, 94, 0.12);
+      --warn: #f59e0b;
+      --warn-bg: rgba(245, 158, 11, 0.12);
+      --danger: #ef4444;
+      --danger-bg: rgba(239, 68, 68, 0.14);
+      --font: var(--font-sans, "Segoe UI Variable", "Segoe UI", "Nirmala UI", system-ui, -apple-system, sans-serif);
+      --mono: "Cascadia Code", Consolas, monospace;
+    }
+
+    @media (prefers-color-scheme: light) {
+      :root:not([data-theme="dark"]) {
+        --bg: var(--color-background-primary, #f5f7fb);
+        --surface: var(--color-background-secondary, #ffffff);
+        --surface-2: var(--color-background-tertiary, #eef2f8);
+        --text: var(--color-text-primary, #0a0e17);
+        --muted: var(--color-text-secondary, #475569);
+        --border: var(--color-border-primary, rgba(15, 23, 42, 0.1));
+        --border-strong: rgba(15, 23, 42, 0.2);
+        --card-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+        --accent: #0284c7;
+        --accent-soft: rgba(2, 132, 199, 0.1);
+      }
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      background-image: radial-gradient(120% 55% at 50% 0%, rgba(56, 189, 248, 0.07), transparent 62%);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 13px;
+      line-height: 1.45;
+      letter-spacing: -0.006em;
+      min-height: 100%;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .shell {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      padding: 14px;
+      max-width: 560px;
+      margin: 0 auto;
+    }
+
+    .hero {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: linear-gradient(180deg, rgba(19, 27, 43, 0.92), var(--surface));
+      border: 1px solid var(--border);
+      box-shadow: var(--card-shadow);
+      border-radius: 14px;
+      padding: 12px 14px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      min-width: 0;
+    }
+
+    .orb {
+      width: 36px;
+      height: 36px;
+      border-radius: 11px;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 12.5px;
+      letter-spacing: -0.02em;
+      background: linear-gradient(180deg, #162033 0%, #0a0e17 100%);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 4px 12px rgba(0, 0, 0, 0.35);
+      color: #f8fafc;
+      position: relative;
+      flex: 0 0 auto;
+    }
+
+    .orb::after {
+      content: "";
+      position: absolute;
+      right: -2px;
+      top: -2px;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      border: 2px solid var(--surface);
+      background: var(--ok);
+      box-shadow: 0 0 8px rgba(34, 197, 94, 0.65);
+    }
+
+    .orb.is-off::after { background: var(--danger); box-shadow: 0 0 8px rgba(239, 68, 68, 0.6); }
+    .orb.is-paused::after { background: var(--warn); box-shadow: 0 0 8px rgba(245, 158, 11, 0.6); }
+
+    .brand-title {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .brand-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8.5px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+    }
+
+    .badge.ok { color: var(--ok); background: var(--ok-bg); border-color: rgba(34, 197, 94, 0.32); }
+    .badge.warn { color: var(--warn); background: var(--warn-bg); border-color: rgba(245, 158, 11, 0.32); }
+    .badge.danger { color: var(--danger); background: var(--danger-bg); border-color: rgba(239, 68, 68, 0.36); }
+
+    button {
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 9px;
+      padding: 6.5px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      transition: transform 100ms ease, background 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+    }
+
+    button:hover:not(:disabled) {
+      border-color: var(--border-strong);
+      background: rgba(56, 189, 248, 0.08);
+    }
+
+    button:active:not(:disabled) { transform: scale(0.985); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .btn-kill {
+      min-width: 94px;
+      padding: 7.5px 13px;
+      border-radius: 10px;
+      font-weight: 650;
+      background: var(--danger-bg);
+      color: var(--danger);
+      border-color: rgba(239, 68, 68, 0.38);
+    }
+
+    .btn-kill:hover:not(:disabled) {
+      background: rgba(239, 68, 68, 0.22);
+      border-color: rgba(239, 68, 68, 0.55);
+    }
+
+    .btn-kill.is-off {
+      background: var(--ok-bg);
+      color: var(--ok);
+      border-color: rgba(34, 197, 94, 0.38);
+    }
+
+    .btn-kill.is-off:hover:not(:disabled) {
+      background: rgba(34, 197, 94, 0.2);
+      border-color: rgba(34, 197, 94, 0.55);
+    }
+
+    .btn-accent {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: rgba(56, 189, 248, 0.38);
+    }
+
+    .btn-accent:hover:not(:disabled) {
+      background: rgba(56, 189, 248, 0.22);
+      border-color: rgba(56, 189, 248, 0.6);
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      box-shadow: var(--card-shadow);
+      border-radius: 14px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .card-title {
+      font-size: 12.5px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+
+    .card-note {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin: 0;
+    }
+
+    .segmented {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      padding: 3px;
+      border-radius: 11px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+    }
+
+    .segmented button {
+      border-color: transparent;
+      background: transparent;
+      border-radius: 8px;
+      color: var(--muted);
+    }
+
+    .segmented button:hover:not(:disabled) {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.04);
+      border-color: transparent;
+    }
+
+    .segmented button.active {
+      background: var(--surface-2);
+      color: var(--text);
+      border-color: var(--border-strong);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+    }
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      align-items: center;
+    }
+
+    .host-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .host-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 11px;
+      border-radius: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+
+    .host-meta {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .host-name {
+      font-weight: 600;
+      font-size: 12.5px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .host-sub {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: var(--mono);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--muted);
+      flex: 0 0 auto;
+    }
+    .dot.on { background: var(--ok); box-shadow: 0 0 8px rgba(34, 197, 94, 0.6); }
+    .dot.warn { background: var(--warn); }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .metric {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+    }
+
+    .metric-label { font-size: 10.5px; color: var(--muted); }
+    .metric-val { font-size: 14px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+    .banner {
+      padding: 7.5px 10px;
+      border-radius: 10px;
+      font-size: 11.5px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+
+    .banner.ok { color: var(--ok); background: var(--ok-bg); border-color: rgba(34, 197, 94, 0.28); }
+    .banner.danger { color: var(--danger); background: var(--danger-bg); border-color: rgba(239, 68, 68, 0.32); }
+
+    .tip {
+      font-size: 11.5px;
+      color: var(--muted);
+      padding: 9px 12px;
+      border-radius: 11px;
+      background: var(--surface);
+      border: 1px solid rgba(56, 189, 248, 0.22);
+      box-shadow: inset 2px 0 0 var(--accent);
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <div class="brand">
+        <div id="brandOrb" class="orb" aria-hidden="true">Di</div>
+        <div style="min-width:0">
+          <div class="brand-title">
+            <span>DI Dive</span>
+            <span id="statusBadge" class="badge ok">ON · Auto</span>
+          </div>
+          <div id="activeSub" class="brand-sub">Host-Native Voice · Skydive Desktop Control</div>
+        </div>
+      </div>
+      <button id="btnKill" class="btn-kill" type="button">Turn OFF</button>
+    </header>
+
+    <div class="tip">
+      <strong>Host-Native Voice Ready:</strong> Speak directly in <strong>Antigravity</strong>, <strong>Claude</strong>, <strong>Codex/ChatGPT</strong>, or <strong>DeepSeek</strong> — DI Dive executes with smooth Skydive mouse animations and zero separate voice HUD.
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Permission Mode</span>
+        <span id="hotkeyHint" class="badge">Ctrl+Alt+Shift+P · Double-Esc</span>
+      </div>
+      <div class="segmented" role="group" aria-label="Autonomy Mode">
+        <button type="button" data-mode="auto" class="active">Auto</button>
+        <button type="button" data-mode="ask">Ask</button>
+        <button type="button" data-mode="read_only">Read-Only</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Skydive Side-Dock &amp; Animated Cursor</span>
+        <span id="dockStateBadge" class="badge">Dock: Auto</span>
+      </div>
+      <p class="card-note">Floats beside your active AI host window without stealing focus, plus smooth Bezier mouse animation.</p>
+      <div class="row">
+        <button type="button" id="btnDockRight" class="btn-accent">Dock Right</button>
+        <button type="button" id="btnDockLeft">Dock Left</button>
+        <button type="button" id="btnDockHide">Hide Dock</button>
+        <button type="button" id="btnCursorDemo">Test Animated Mouse</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Connected AI Tools (Universal Setup)</span>
+        <div class="row">
+          <button type="button" id="btnConnectAll">Connect All</button>
+          <button type="button" id="btnRefresh">Refresh</button>
+        </div>
+      </div>
+      <p class="card-note">Connect or pair DI Dive with any AI host in one click (Antigravity, Claude, Codex, DeepSeek all versions, Windsurf, VS Code).</p>
+      <div id="hostList" class="host-list">
+        <div class="banner">Loading connected hosts…</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Live Desktop &amp; Chrome Federation</span>
+        <span id="chromeBadge" class="badge">Chrome Hubs: —</span>
+      </div>
+      <div class="metrics">
+        <div class="metric">
+          <div class="metric-label">Tools</div>
+          <div class="metric-val" id="metricTools">22</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">UIA Efficiency</div>
+          <div class="metric-val" id="metricEff">100%</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">P50 Latency</div>
+          <div class="metric-val" id="metricP50">—</div>
+        </div>
+      </div>
+      <div id="feedbackBanner" class="banner" role="status" aria-live="polite">Ready.</div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const DI_TOKEN = '{{DI_DRIVE_TOKEN}}';
+      const isEmbeddedMcpApp = window.parent && window.parent !== window;
+      let rpcSeq = 1;
+      const pendingRpc = new Map();
+      let mcpConnected = false;
+      let latestState = null;
+
+      const el = {
+        brandOrb: document.getElementById('brandOrb'),
+        statusBadge: document.getElementById('statusBadge'),
+        activeSub: document.getElementById('activeSub'),
+        btnKill: document.getElementById('btnKill'),
+        modeBtns: Array.from(document.querySelectorAll('[data-mode]')),
+        dockStateBadge: document.getElementById('dockStateBadge'),
+        btnDockRight: document.getElementById('btnDockRight'),
+        btnDockLeft: document.getElementById('btnDockLeft'),
+        btnDockHide: document.getElementById('btnDockHide'),
+        btnCursorDemo: document.getElementById('btnCursorDemo'),
+        btnConnectAll: document.getElementById('btnConnectAll'),
+        btnRefresh: document.getElementById('btnRefresh'),
+        hostList: document.getElementById('hostList'),
+        chromeBadge: document.getElementById('chromeBadge'),
+        metricTools: document.getElementById('metricTools'),
+        metricEff: document.getElementById('metricEff'),
+        metricP50: document.getElementById('metricP50'),
+        feedbackBanner: document.getElementById('feedbackBanner')
+      };
+
+      function setBanner(text, tone) {
+        el.feedbackBanner.textContent = text;
+        el.feedbackBanner.className = 'banner' + (tone ? (' ' + tone) : '');
+      }
+
+      function applyHostContext(ctx) {
+        if (!ctx || typeof ctx !== 'object') return;
+        if (ctx.theme) {
+          document.documentElement.setAttribute('data-theme', ctx.theme);
+        }
+        const vars = ctx.styles && ctx.styles.variables;
+        if (vars && typeof vars === 'object') {
+          for (const [k, v] of Object.entries(vars)) {
+            if (typeof k === 'string' && k.startsWith('--') && typeof v === 'string') {
+              document.documentElement.style.setProperty(k, v);
+            }
+          }
+        }
+      }
+
+      function postRpc(method, params) {
+        const id = rpcSeq++;
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            pendingRpc.delete(id);
+            reject(new Error('MCP App host timeout for ' + method));
+          }, 15000);
+          pendingRpc.set(id, {
+            resolve: (val) => { clearTimeout(timer); resolve(val); },
+            reject: (err) => { clearTimeout(timer); reject(err); }
+          });
+          window.parent.postMessage({ jsonrpc: '2.0', id, method, params: params || {} }, '*');
+        });
+      }
+
+      function postNotification(method, params) {
+        window.parent.postMessage({ jsonrpc: '2.0', method, params: params || {} }, '*');
+      }
+
+      window.addEventListener('message', (event) => {
+        const msg = event.data;
+        if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+        if (msg.id !== undefined && msg.method === 'ping') {
+          window.parent.postMessage({ jsonrpc: '2.0', id: msg.id, result: {} }, '*');
+          return;
+        }
+        if (msg.id !== undefined && pendingRpc.has(msg.id)) {
+          const waiter = pendingRpc.get(msg.id);
+          pendingRpc.delete(msg.id);
+          if (msg.error) waiter.reject(new Error(msg.error.message || 'RPC error'));
+          else waiter.resolve(msg.result);
+          return;
+        }
+        if (msg.method === 'ui/notifications/host-context-changed') {
+          applyHostContext(msg.params);
+        } else if (msg.method === 'ui/notifications/tool-result') {
+          const sc = msg.params && (msg.params.structuredContent || msg.params);
+          if (sc && typeof sc === 'object') renderStatus(sc);
+        }
+      });
+
+      async function callTool(name, args) {
+        if (isEmbeddedMcpApp && mcpConnected) {
+          const res = await postRpc('tools/call', { name, arguments: args || {} });
+          if (res && res.isError) {
+            const errTxt = (res.content && res.content[0] && res.content[0].text) || 'Tool failed';
+            throw new Error(errTxt);
+          }
+          if (res && res.structuredContent) return res.structuredContent;
+          if (res && res.content && res.content[0] && res.content[0].text) {
+            try { return JSON.parse(res.content[0].text); } catch (_e) { return { text: res.content[0].text }; }
+          }
+          return res || {};
+        }
+        const headers = { 'Content-Type': 'application/json' };
+        if (DI_TOKEN && DI_TOKEN.indexOf('{{') === -1) {
+          headers['Authorization'] = 'Bearer ' + DI_TOKEN;
+        }
+        const resp = await fetch('/api/tool', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ tool: name, params: args || {} })
+        });
+        const data = await resp.json();
+        if (!resp.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + resp.status));
+        return data.result || data;
+      }
+
+      function renderStatus(s) {
+        if (!s || typeof s !== 'object') return;
+        latestState = s;
+        const isOff = Boolean(s.killSwitchLatched);
+        const isPaused = Boolean(s.paused && !isOff);
+        const mode = String(s.autonomyMode || 'auto');
+
+        el.brandOrb.className = 'orb' + (isOff ? ' is-off' : (isPaused ? ' is-paused' : ''));
+        el.statusBadge.className = 'badge ' + (isOff ? 'danger' : (isPaused ? 'warn' : 'ok'));
+        el.statusBadge.textContent = isOff
+          ? 'OFF · Kill Switch'
+          : (isPaused ? 'PAUSED' : ('ON · ' + mode.replace('_', ' ').toUpperCase()));
+
+        el.btnKill.textContent = (isOff || isPaused) ? 'Turn ON' : 'Turn OFF';
+        el.btnKill.className = 'btn-kill' + ((isOff || isPaused) ? ' is-off' : '');
+
+        for (const btn of el.modeBtns) {
+          btn.classList.toggle('active', btn.dataset.mode === mode);
+        }
+
+        const activeWin = s.activeWindow && s.activeWindow.title ? s.activeWindow.title : 'Windows Desktop';
+        el.activeSub.textContent = 'Active: ' + activeWin;
+
+        if (s.companionDock) {
+          const d = s.companionDock;
+          el.dockStateBadge.textContent = d.visible
+            ? ('Dock: ' + String(d.side || 'right').toUpperCase() + ' · ' + String(d.host || 'auto'))
+            : 'Dock: Hidden';
+        }
+
+        const hubs = Array.isArray(s.chromeHubs) ? s.chromeHubs : [];
+        const onlineHubs = hubs.filter((h) => h && h.online);
+        el.chromeBadge.textContent = 'Chrome Hubs: ' + onlineHubs.length + '/' + (hubs.length || 4);
+        el.chromeBadge.className = 'badge ' + (onlineHubs.length > 0 ? 'ok' : '');
+
+        el.metricTools.textContent = String(s.toolCount || 22);
+        if (s.telemetry) {
+          el.metricEff.textContent = (s.telemetry.uiaEfficiencyPct ?? 100) + '%';
+          el.metricP50.textContent = (s.telemetry.p50Ms ?? 0) + ' ms';
+        }
+
+        renderHosts(s.connectors || []);
+      }
+
+      function renderHosts(connectors) {
+        el.hostList.innerHTML = '';
+        if (!Array.isArray(connectors) || connectors.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'banner';
+          empty.textContent = 'No host connector info returned yet. Click Refresh.';
+          el.hostList.appendChild(empty);
+          return;
+        }
+        for (const h of connectors) {
+          const row = document.createElement('div');
+          row.className = 'host-row';
+
+          const meta = document.createElement('div');
+          meta.className = 'host-meta';
+
+          const name = document.createElement('div');
+          name.className = 'host-name';
+          const dot = document.createElement('span');
+          dot.className = 'dot' + (h.connected ? ' on' : (h.detected ? ' warn' : ''));
+          const title = document.createElement('span');
+          title.textContent = h.label || h.id;
+          name.appendChild(dot);
+          name.appendChild(title);
+
+          if (h.paired) {
+            const pBadge = document.createElement('span');
+            pBadge.className = 'badge ok';
+            pBadge.textContent = 'Docked';
+            name.appendChild(pBadge);
+          }
+
+          const sub = document.createElement('div');
+          sub.className = 'host-sub';
+          const statusStr = h.connected ? 'MCP Connected' : (h.detected ? 'Detected · Not wired' : 'Not installed');
+          sub.textContent = statusStr + (h.version ? (' · v' + h.version) : '');
+
+          meta.appendChild(name);
+          meta.appendChild(sub);
+
+          const actions = document.createElement('div');
+          actions.className = 'row';
+
+          const btnPair = document.createElement('button');
+          btnPair.type = 'button';
+          btnPair.textContent = h.connected ? 'Dock Here' : 'Connect';
+          if (h.connected) btnPair.className = 'btn-accent';
+          btnPair.addEventListener('click', async () => {
+            try {
+              setBanner((h.connected ? 'Docking beside ' : 'Connecting ') + h.label + '…');
+              const res = await callTool('desktop_safety', {
+                action: h.connected ? 'dock_show' : 'connect_host',
+                host: h.id
+              });
+              setBanner((h.connected ? 'Docked beside ' : 'Connected ') + h.label + '!', 'ok');
+              await refreshStatus();
+            } catch (err) {
+              setBanner('Error: ' + err.message, 'danger');
+            }
+          });
+          actions.appendChild(btnPair);
+
+          row.appendChild(meta);
+          row.appendChild(actions);
+          el.hostList.appendChild(row);
+        }
+      }
+
+      async function refreshStatus() {
+        try {
+          const s = await callTool('desktop_status', { probeChrome: true });
+          renderStatus(s);
+          setBanner('Synced · ' + new Date().toLocaleTimeString(), 'ok');
+        } catch (err) {
+          setBanner('Status error: ' + err.message, 'danger');
+        }
+      }
+
+      el.btnKill.addEventListener('click', async () => {
+        const isStopped = latestState && (latestState.killSwitchLatched || latestState.paused);
+        try {
+          await callTool('desktop_safety', {
+            action: isStopped ? 'resume' : 'kill',
+            reason: isStopped ? 'companion_turn_on' : 'companion_kill_switch'
+          });
+          await refreshStatus();
+        } catch (err) {
+          setBanner('Safety toggle failed: ' + err.message, 'danger');
+        }
+      });
+
+      for (const btn of el.modeBtns) {
+        btn.addEventListener('click', async () => {
+          try {
+            await callTool('desktop_safety', { action: 'set_mode', mode: btn.dataset.mode });
+            await refreshStatus();
+          } catch (err) {
+            setBanner('Mode switch failed: ' + err.message, 'danger');
+          }
+        });
+      }
+
+      el.btnDockRight.addEventListener('click', async () => {
+        try {
+          await callTool('desktop_safety', { action: 'dock_show', side: 'right', host: 'auto' });
+          setBanner('Skydive side-dock active on right edge.', 'ok');
+          await refreshStatus();
+        } catch (err) {
+          setBanner('Dock failed: ' + err.message, 'danger');
+        }
+      });
+
+      el.btnDockLeft.addEventListener('click', async () => {
+        try {
+          await callTool('desktop_safety', { action: 'dock_show', side: 'left', host: 'auto' });
+          setBanner('Skydive side-dock active on left edge.', 'ok');
+          await refreshStatus();
+        } catch (err) {
+          setBanner('Dock failed: ' + err.message, 'danger');
+        }
+      });
+
+      el.btnDockHide.addEventListener('click', async () => {
+        try {
+          await callTool('desktop_safety', { action: 'dock_hide' });
+          setBanner('Floating side-dock hidden.');
+          await refreshStatus();
+        } catch (err) {
+          setBanner('Hide dock failed: ' + err.message, 'danger');
+        }
+      });
+
+      el.btnCursorDemo.addEventListener('click', async () => {
+        try {
+          setBanner('Running smooth Skydive cursor animation…');
+          await callTool('desktop_safety', { action: 'cursor_demo' });
+          setBanner('Smooth animated cursor verified!', 'ok');
+        } catch (err) {
+          setBanner('Cursor test blocked: ' + err.message, 'danger');
+        }
+      });
+
+      el.btnConnectAll.addEventListener('click', async () => {
+        try {
+          setBanner('Connecting DI Dive to all detected AI tools…');
+          await callTool('desktop_safety', { action: 'connect_host', host: 'all' });
+          setBanner('All detected AI tools wired cleanly!', 'ok');
+          await refreshStatus();
+        } catch (err) {
+          setBanner('Connect all failed: ' + err.message, 'danger');
+        }
+      });
+
+      el.btnRefresh.addEventListener('click', refreshStatus);
+
+      async function boot() {
+        if (isEmbeddedMcpApp) {
+          try {
+            const initRes = await postRpc('ui/initialize', {
+              appInfo: { name: 'DI Dive Companion', version: '0.2.0-preview.8' },
+              appCapabilities: {},
+              protocolVersion: '2026-01-26'
+            });
+            mcpConnected = true;
+            if (initRes && initRes.hostContext) applyHostContext(initRes.hostContext);
+            postNotification('ui/notifications/initialized', {});
+          } catch (_e) {
+            mcpConnected = false;
+          }
+        }
+        await refreshStatus();
+      }
+
+      boot();
+    })();
+  </script>
+</body>
+</html>

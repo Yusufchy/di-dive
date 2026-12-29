@@ -1,0 +1,3806 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DI Dive</title>
+  <link rel="icon" href="/favicon.ico" type="image/x-icon">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg-canvas: #f3f4f6;
+      --bg-surface: rgba(255, 255, 255, 0.78);
+      --bg-surface-strong: rgba(255, 255, 255, 0.92);
+      --bg-subtle: rgba(17, 24, 39, 0.04);
+      --bg-hover: rgba(17, 24, 39, 0.07);
+      --border: rgba(17, 24, 39, 0.10);
+      --border-strong: rgba(17, 24, 39, 0.18);
+      --text-primary: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #6b7280;
+      --accent-bg: #111827;
+      --accent-fg: #ffffff;
+      --accent-hover: #1f2937;
+      --ok: #15803d;
+      --ok-bg: rgba(21, 128, 61, 0.10);
+      --warn: #b45309;
+      --warn-bg: rgba(180, 83, 9, 0.10);
+      --danger: #b91c1c;
+      --danger-bg: rgba(185, 28, 28, 0.10);
+      --shadow-card: 0 8px 30px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+      --radius-lg: 16px;
+      --radius-md: 11px;
+      --radius-sm: 8px;
+      --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+      --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg-canvas: #0f1012;
+        --bg-surface: rgba(24, 25, 28, 0.78);
+        --bg-surface-strong: rgba(28, 30, 34, 0.92);
+        --bg-subtle: rgba(255, 255, 255, 0.05);
+        --bg-hover: rgba(255, 255, 255, 0.09);
+        --border: rgba(255, 255, 255, 0.10);
+        --border-strong: rgba(255, 255, 255, 0.18);
+        --text-primary: #f3f4f6;
+        --text-secondary: #a1a1aa;
+        --text-muted: #71717a;
+        --accent-bg: #f3f4f6;
+        --accent-fg: #111827;
+        --accent-hover: #ffffff;
+        --ok: #4ade80;
+        --ok-bg: rgba(74, 222, 128, 0.12);
+        --warn: #fbbf24;
+        --warn-bg: rgba(251, 191, 36, 0.12);
+        --danger: #f87171;
+        --danger-bg: rgba(248, 113, 113, 0.14);
+        --shadow-card: 0 10px 36px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, select {
+      font: inherit;
+      color: inherit;
+    }
+
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 32px;
+      padding: 6px 11px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-primary);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+
+    button:hover:not(:disabled) {
+      background: var(--bg-hover);
+      border-color: var(--border-strong);
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
+      outline: 2px solid var(--text-primary);
+      outline-offset: 2px;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .icon {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .hud-shell {
+      max-width: 680px;
+      margin: 0 auto;
+      padding: 20px 16px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .glass-panel {
+      background: var(--bg-surface);
+      backdrop-filter: blur(22px) saturate(140%);
+      -webkit-backdrop-filter: blur(22px) saturate(140%);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-card);
+    }
+
+    /* Minimal Top Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      flex-wrap: wrap;
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 24px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+    }
+
+    .status-pill .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--text-muted);
+    }
+
+    .status-connected { color: var(--ok); background: var(--ok-bg); }
+    .status-connected .dot { background: var(--ok); }
+    .status-paused { color: var(--warn); background: var(--warn-bg); }
+    .status-paused .dot { background: var(--warn); }
+    .status-kill, .status-offline { color: var(--danger); background: var(--danger-bg); }
+    .status-kill .dot, .status-offline .dot { background: var(--danger); }
+
+    .topbar-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .mode-group {
+      display: inline-flex;
+      padding: 2px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+    }
+
+    .mode-btn {
+      min-height: 26px;
+      padding: 2px 9px;
+      border: 0;
+      border-radius: 6px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .mode-btn[aria-pressed="true"] {
+      background: var(--bg-surface-strong);
+      color: var(--text-primary);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+
+    .btn-emergency {
+      min-height: 30px;
+      padding: 4px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--danger);
+      border-color: rgba(185, 28, 28, 0.28);
+      background: var(--danger-bg);
+    }
+
+    .btn-emergency.is-paused {
+      color: #ffffff;
+      border-color: var(--danger);
+      background: var(--danger);
+    }
+
+    .btn-emergency.is-paused:hover:not(:disabled) {
+      background: #991b1b;
+      border-color: #991b1b;
+    }
+
+    .banner-alert {
+      display: none;
+      padding: 9px 12px;
+      border-radius: var(--radius-md);
+      font-size: 12.5px;
+      color: var(--danger);
+      background: var(--danger-bg);
+      border: 1px solid var(--danger);
+    }
+    .banner-alert.visible { display: block; }
+
+    /* Core Command Card */
+    .command-card {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .agent-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .agent-input {
+      flex: 1 1 auto;
+      min-width: 0;
+      min-height: 40px;
+      padding: 8px 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--bg-surface-strong);
+      color: var(--text-primary);
+      font-size: 13.5px;
+    }
+
+    .agent-input::placeholder {
+      color: var(--text-muted);
+    }
+
+    .btn-primary {
+      background: var(--accent-bg);
+      color: var(--accent-fg);
+      border-color: var(--accent-bg);
+      min-height: 40px;
+      padding: 8px 15px;
+      font-weight: 600;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .btn-mic {
+      min-height: 40px;
+      padding: 8px 12px;
+      background: var(--bg-surface-strong);
+    }
+
+    .btn-mic.is-listening {
+      color: var(--danger);
+      border-color: var(--danger);
+      background: var(--danger-bg);
+    }
+
+    .btn-cancel-run {
+      display: none;
+      min-height: 40px;
+      padding: 8px 12px;
+      color: var(--danger);
+      border-color: var(--danger);
+      background: var(--danger-bg);
+    }
+    .btn-cancel-run.visible { display: inline-flex; }
+
+    /* Subtle Utility Bar */
+    .utility-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .utility-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .subtle-btn {
+      min-height: 28px;
+      padding: 3px 9px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      border-color: transparent;
+      background: var(--bg-subtle);
+    }
+
+    .subtle-btn[aria-pressed="true"] {
+      color: var(--text-primary);
+      border-color: var(--border);
+      background: var(--bg-surface-strong);
+    }
+
+    .live-status-line {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .live-status-line.is-active {
+      color: var(--text-primary);
+    }
+
+    .voice-live-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+    }
+    .voice-live-bar.visible { display: flex; }
+
+    .voice-live-text {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--text-primary);
+    }
+
+    .voice-wave {
+      display: inline-flex;
+      align-items: flex-end;
+      gap: 2px;
+      height: 16px;
+    }
+    .voice-wave span {
+      width: 2.5px;
+      height: 5px;
+      border-radius: 2px;
+      background: var(--text-secondary);
+    }
+    .voice-wave.listening span {
+      background: var(--danger);
+      animation: barPulse 0.7s ease-in-out infinite alternate;
+    }
+    .voice-wave.listening span:nth-child(2) { animation-delay: 0.12s; }
+    .voice-wave.listening span:nth-child(3) { animation-delay: 0.24s; }
+    .voice-wave.listening span:nth-child(4) { animation-delay: 0.36s; }
+    .voice-wave.listening span:nth-child(5) { animation-delay: 0.48s; }
+
+    @keyframes barPulse {
+      from { height: 4px; opacity: 0.5; }
+      to { height: 15px; opacity: 1; }
+    }
+
+    /* Calm Minimal Feed */
+    .feed-box {
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+      max-height: 215px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .chat-bubble {
+      padding: 7px 11px;
+      border-radius: 10px;
+      font-size: 13px;
+      line-height: 1.45;
+      max-width: 90%;
+      word-break: break-word;
+    }
+
+    .chat-user {
+      align-self: flex-end;
+      background: var(--accent-bg);
+      color: var(--accent-fg);
+    }
+
+    .chat-agent {
+      align-self: flex-start;
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+    }
+
+    .chat-live-pill {
+      align-self: flex-start;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      padding: 1px 2px;
+    }
+
+    /* Clean Collapsible Dropdown Stack */
+    .drawer-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    details.drawer {
+      background: var(--bg-surface);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+    }
+
+    details.drawer > summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-height: 40px;
+      padding: 8px 14px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      user-select: none;
+    }
+
+    details.drawer > summary::-webkit-details-marker { display: none; }
+
+    details.drawer > summary:hover {
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+    }
+
+    details.drawer[open] > summary {
+      color: var(--text-primary);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .summary-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .summary-meta {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    .drawer-body {
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .row-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .chip-btn {
+      min-height: 28px;
+      padding: 4px 10px;
+      font-size: 12px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+    }
+
+    /* Timeline */
+    .timeline-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .timeline-item {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: 8px;
+      align-items: start;
+      padding: 7px 9px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      font-size: 12px;
+    }
+
+    .timeline-item.is-err {
+      background: var(--danger-bg);
+      color: var(--danger);
+    }
+
+    .step-badge {
+      display: inline-grid;
+      place-items: center;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: var(--border);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+
+    .step-title { font-weight: 500; }
+    .step-meta {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      word-break: break-word;
+    }
+    .step-latency {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    /* Preview & Inputs */
+    .preview-stage {
+      min-height: 180px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    .preview-stage img {
+      display: block;
+      max-width: 100%;
+      max-height: 360px;
+      object-fit: contain;
+    }
+
+    .preview-placeholder {
+      padding: 20px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .meta-chip {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+    }
+
+    .input-field, .select-field {
+      min-height: 34px;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-surface-strong);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .input-field { flex: 1 1 160px; }
+    .select-field { flex: 0 1 200px; }
+
+    .console-output {
+      margin: 0;
+      padding: 10px;
+      min-height: 110px;
+      max-height: 220px;
+      overflow: auto;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Chrome Federation Badges */
+    .hub-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 28px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+    }
+    .hub-badge .hub-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--text-muted);
+    }
+    .hub-badge.online { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
+    .hub-badge.online .hub-dot { background: var(--ok); }
+    .hub-badge.bridge-only { color: var(--warn); background: var(--warn-bg); border-color: transparent; }
+    .hub-badge.bridge-only .hub-dot { background: var(--warn); }
+    .hub-port { font-family: var(--font-mono); font-size: 11px; opacity: 0.8; }
+
+    /* Compact KPI & Audit */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .kpi-cell {
+      padding: 9px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+    }
+
+    .kpi-label {
+      margin: 0 0 3px;
+      font-size: 10.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+    }
+
+    .kpi-value {
+      font-size: 16px;
+      font-weight: 600;
+      font-family: var(--font-mono);
+    }
+
+    .kpi-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .progress-track {
+      margin-top: 5px;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--text-primary);
+    }
+
+    .transcript-box {
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .cloud-badge {
+      display: inline-flex;
+      align-items: center;
+      min-height: 24px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--ok-bg);
+      color: var(--ok);
+    }
+    .cloud-badge.has-cloud {
+      background: var(--warn-bg);
+      color: var(--warn);
+    }
+
+    .disclosure-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .disclosure-box {
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+    }
+
+    .disclosure-title {
+      margin: 0 0 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .disclosure-body { margin: 0; line-height: 1.4; }
+
+    .disclosure-code {
+      display: inline-block;
+      margin-top: 4px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      word-break: break-all;
+    }
+
+    .audit-table-wrap {
+      overflow: auto;
+      max-height: 220px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+    }
+
+    .audit-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+      text-align: left;
+    }
+
+    .audit-table th {
+      position: sticky;
+      top: 0;
+      background: var(--bg-surface-strong);
+      color: var(--text-muted);
+      font-weight: 600;
+      font-size: 10.5px;
+      text-transform: uppercase;
+      padding: 7px 8px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    .audit-table td {
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      vertical-align: top;
+    }
+
+    .audit-pill {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+    }
+    .audit-pill-allowed { background: var(--ok-bg); color: var(--ok); }
+    .audit-pill-blocked { background: var(--danger-bg); color: var(--danger); }
+    .audit-pill-local { background: var(--bg-subtle); color: var(--text-secondary); }
+    .audit-pill-cloud { background: var(--warn-bg); color: var(--warn); }
+
+    .footer-hint {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 2px 6px;
+      font-size: 11px;
+      color: var(--text-muted);
+      flex-wrap: wrap;
+    }
+
+    kbd {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface-strong);
+    }
+
+    @media (max-width: 600px) {
+      .hud-shell { padding: 12px 10px 24px; }
+      .kpi-grid, .disclosure-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    /* Dive Deck design system */
+    :root {
+      --bg-canvas:#edf1f7; --bg-surface:#fff; --bg-surface-strong:#fff;
+      --bg-subtle:#f1f4fa; --bg-hover:#e9eef9; --border:#dbe3ee; --border-strong:#b5c3d7;
+      --text-primary:#152641; --text-secondary:#455a74; --text-muted:#526780;
+      --accent-bg:#3656d4; --accent-fg:#fff; --accent-hover:#2344b4; --focus:#3656d4;
+      --shadow-card:0 4px 18px #162b4810; --radius-lg:20px; --radius-md:12px; --radius-sm:9px;
+      --font-sans:"Segoe UI Variable","Segoe UI","Nirmala UI",sans-serif;
+    }
+    @media(prefers-color-scheme:dark) {
+      :root {
+        --bg-canvas:#101925; --bg-surface:#182638; --bg-surface-strong:#1d2c42;
+        --bg-subtle:#202f44; --bg-hover:#2a3c56; --border:#34465d; --border-strong:#536781;
+        --text-primary:#eff4ff; --text-secondary:#c5d2e2; --text-muted:#a7b7ca;
+        --accent-bg:#9aaaff; --accent-fg:#101925; --accent-hover:#b4c0ff; --focus:#b4c0ff;
+        --shadow-card:0 4px 20px #0003;
+      }
+    }
+    body { font-size:15px; }
+    button { min-height:40px; padding:8px 14px; font-size:13px; font-weight:600; }
+    input:not([type=checkbox]), select { min-height:42px; font-size:14px; }
+    button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible { outline:3px solid var(--focus); outline-offset:3px; }
+    .hud-shell { width:100%; max-width:1000px; padding:24px 28px 24px; gap:16px; }
+    .glass-panel { backdrop-filter:none; -webkit-backdrop-filter:none; }
+    .topbar { position:sticky; top:0; z-index:20; border:0; box-shadow:none; background:var(--bg-canvas); padding:9px 0; gap:12px; }
+    .brand-row { gap:10px; }
+    .brand-icon { width:36px; height:36px; object-fit:contain; border-radius:10px; }
+    .brand-title { font-size:24px; font-weight:750; letter-spacing:-.04em; white-space:nowrap; }
+    .status-pill { min-height:28px; font-size:12px; padding:4px 9px; font-weight:600; }
+    .mode-summary { border:1px solid var(--border-strong); background:var(--bg-surface); font-size:12px; }
+    .btn-emergency { min-height:40px; padding:8px 14px; font-size:13px; }
+    .view-nav { display:flex; align-items:center; gap:4px; border-bottom:1px solid var(--border-strong); }
+    .view-tab { flex:0 1 140px; min-height:46px; border:0; border-radius:8px 8px 0 0; color:var(--text-secondary); border-bottom:3px solid transparent; font-size:14px; }
+    .view-tab[aria-selected="true"] { color:var(--text-primary); border-bottom-color:var(--focus); background:var(--bg-surface); }
+    .view-panel { display:flex; flex-direction:column; gap:16px; min-width:0; }
+    .view-panel[hidden] { display:none!important; }
+    .workspace { min-width:0; }
+    .command-card { display:flex; flex-direction:column; gap:18px; padding:26px; }
+    .hero-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+    .hero-head h2,.page-heading h2 { margin:0; font-size:clamp(24px,4vw,34px); line-height:1.18; letter-spacing:-.045em; font-weight:750; }
+    .hero-head p,.page-heading p,.settings-card p { margin:6px 0 0; color:var(--text-secondary); font-size:14px; }
+    .keyboard-hint { white-space:nowrap; font-size:12px; color:var(--text-muted); padding-top:6px; }
+    .agent-bar { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:10px; padding:0; background:none; border:0; align-items:stretch; }
+    .agent-bar .agent-input { min-width:0; min-height:54px; padding:12px 16px; background:var(--bg-subtle); border:1px solid var(--border-strong); border-radius:12px; font-size:15px; }
+    .agent-bar .btn-mic,.agent-bar .btn-primary,.agent-bar .btn-cancel-run { min-height:54px; border-radius:12px; padding:10px 17px; font-size:14px; font-weight:650; }
+    .agent-bar .btn-mic { min-width:100px; background:var(--accent-bg); color:var(--accent-fg); border-color:var(--accent-bg); }
+    .agent-bar .btn-mic:hover:not(:disabled) { background:var(--accent-hover); }
+    .agent-bar .btn-mic.is-listening { background:var(--danger); color:var(--bg-surface); border-color:var(--danger); }
+    .agent-bar .btn-mic .icon { width:20px;height:20px; }
+    .agent-bar .btn-primary { min-width:72px; background:var(--text-primary); color:var(--bg-canvas); border-color:var(--text-primary); }
+    .agent-bar .btn-primary:hover:not(:disabled) { opacity:.85; }
+    .agent-bar:has(.btn-cancel-run.visible) { grid-template-columns:minmax(0,1fr) auto auto auto; }
+    .agent-bar .btn-cancel-run:not(.visible) { display:none; }
+    .mic-row { display:flex;align-items:center;gap:9px;flex-wrap:wrap;color:var(--text-secondary);font-size:13px; }
+    .mic-row select { flex:1; max-width:280px; min-width:120px; }
+    .mic-row meter { flex-shrink:0; accent-color:var(--focus); }
+    .mic-row .meta-chip { background:var(--bg-subtle); }
+    .quick-actions { border-top:1px solid var(--border); padding-top:16px; }
+    .quick-actions h3 { margin:0 0 10px; font-size:13px; color:var(--text-secondary); font-weight:650; }
+    .quick-actions .row-wrap { gap:8px; }
+    .chip-btn { min-height:36px; border-radius:9px; padding:6px 12px; font-size:13px; background:var(--bg-subtle); border:1px solid var(--border); color:var(--text-primary); }
+    .activity-card { padding:20px 24px; display:flex; flex-direction:column; gap:12px; }
+    .section-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+    .section-head h2,.settings-card h3 { margin:0;color:var(--text-primary);font-size:18px;letter-spacing:-.02em;font-weight:700; }
+    .text-link { border:0; background:transparent; color:var(--focus); min-height:36px; padding:4px 8px; }
+    .live-status-line { border:0; border-radius:10px; padding:10px 12px; background:var(--bg-subtle); font-size:13px; margin:0; }
+    .feed-box { border:0; background:transparent; border-radius:0; padding:0; min-height:78px; max-height:360px; font-size:14px; }
+    .chat-bubble { max-width:100%; font-size:14px; line-height:1.55; overflow-wrap:anywhere; }
+    .chat-agent { background:var(--bg-subtle); border-color:var(--border); color:var(--text-primary); }
+    .page-heading { padding:2px 0 6px; }
+    .settings-card { padding:22px; display:flex; flex-direction:column; align-items:flex-start; gap:12px; }
+    .settings-card p { margin:0; }
+    .settings-card .setting-help { font-size:12px; color:var(--text-muted); }
+    .settings-card .utility-group { display:flex; flex-wrap:wrap; gap:8px; }
+    .side-disclosure .subtle-btn,.settings-card .subtle-btn { min-height:40px; padding:8px 12px; background:var(--bg-subtle); }
+    .mode-btn { min-height:40px; padding:9px 15px; font-size:13px; }
+    .mode-btn[aria-pressed="true"] { background:var(--accent-bg); color:var(--accent-fg); }
+    details.drawer { background:var(--bg-surface); border-color:var(--border); border-radius:14px; }
+    details.drawer summary { min-height:54px; padding:12px 18px; font-size:14px; }
+    .drawer-body { padding:14px 18px 18px; min-width:0; gap:12px; }
+    .drawer-stack { gap:12px; }
+    .summary-left { font-weight:650; font-size:14px; }
+    .summary-meta { font-size:12px; overflow-wrap:anywhere; }
+    .drawer-body .row-wrap { flex-wrap:wrap; min-width:0; }
+    .drawer-body .input-field { max-width:100%; }
+    .drawer-body label:has(input[type=checkbox]) { display:inline-flex; align-items:center; gap:8px; min-height:36px; }
+    .drawer-body input[type=checkbox] { width:18px; height:18px; flex:none; }
+    .voice-live-bar { border-radius:10px; background:var(--bg-subtle); margin:0; padding:10px 12px; }
+    .banner-alert { font-size:13px; border-radius:12px; }
+    .footer-hint { padding:3px 0; gap:8px; color:var(--text-muted); font-size:12px; flex-wrap:wrap; }
+    #shortAction { max-width:calc(100% - 24px); overflow:hidden; text-overflow:ellipsis; }
+    #commandForm .input-field,#commandForm .select-field,#sideQuestion { min-width:0!important; }
+    #commandForm .select-field { max-width:100%; }
+    @media(max-width:560px) {
+      .hud-shell { padding:14px 14px 20px; gap:12px; }
+      .brand-title { font-size:21px; }
+      .brand-icon { width:29px; height:29px; }
+      .brand-row { gap:7px; }
+      .topbar-controls { gap:5px; }
+      .mode-summary { display:none; }
+      .btn-emergency { min-height:38px; padding:6px 9px; font-size:12px; }
+      .view-tab { flex:1; }
+      .command-card,.activity-card,.settings-card { padding:18px; }
+      .keyboard-hint { display:none; }
+      .agent-bar,.agent-bar:has(.btn-cancel-run.visible) { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+      .agent-bar .agent-input { grid-column:1/-1; }
+      .agent-bar .btn-cancel-run.visible { grid-column:1/-1; }
+      .mic-row select { max-width:none; }
+      .mic-row { row-gap:8px; }
+      .kpi-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+      .section-head h2 { font-size:17px; }
+      .summary-meta { max-width:46%; }
+    }
+    @media(prefers-reduced-motion:reduce) {
+      *,*::before,*::after { animation-duration:.01ms!important; transition-duration:.01ms!important; }
+    }
+
+  </style>
+</head>
+<body>
+<div class="hud-shell"><header class="glass-panel topbar" role="banner">
+      <div class="brand-row">
+        <img src="/favicon.ico" class="brand-icon" alt=""><h1 class="brand-title">DI Dive</h1>
+        <div id="statusPill" class="status-pill status-offline" role="status" aria-live="polite">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="statusText">Connecting</span>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <button type="button" id="modeSummary" class="mode-summary" data-open-view="settings" title="Change permission mode">Auto</button>
+
+        <button type="button" id="emergencyBtn" class="btn-emergency" aria-label="Kill switch: turn DI Dive OFF or ON" title="Hard Kill Switch — OFF stays OFF until you turn it back ON">
+          Turn OFF
+        </button>
+      </div>
+    </header><nav class="view-nav" role="tablist" aria-label="DI Dive sections"><button class="view-tab" role="tab" id="tab-assistant" aria-controls="panel-assistant" aria-selected="true" tabindex="0" type="button">Assistant</button><button class="view-tab" role="tab" id="tab-activity" aria-controls="panel-activity" aria-selected="false" tabindex="-1" type="button">Activity</button><button class="view-tab" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1" type="button">Settings</button></nav><div id="alertBanner" class="banner-alert" role="alert"></div><main class="workspace"><section class="view-panel" role="tabpanel" id="panel-assistant" aria-labelledby="tab-assistant" ><section class="glass-panel command-card" aria-label="Control Your PC (Voice or Text)"><div class="hero-head"><div><h2 id="assistantHeading">What would you like to do?</h2><p>Speak or type a command. English, বাংলা and mixed language.</p></div><span class="keyboard-hint"><kbd>Alt</kbd> + <kbd>M</kbd></span></div><form id="agentForm" class="agent-bar">
+        <label class="sr-only" for="agentPromptInput">Tell DI Dive what to do on your PC</label>
+        <input
+          id="agentPromptInput"
+          class="agent-input"
+          type="text"
+          autocomplete="off"
+          placeholder="Type a command in English or বাংলা"
+        >
+        <button type="button" id="btnVoiceMic" class="btn-mic" aria-label="Speak command using microphone" title="Voice Mic (Alt+M)">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+          <span id="micBtnLabel">Speak</span>
+        </button>
+        <button type="submit" id="btnAgentRun" class="btn-primary">Run</button>
+        <button type="button" id="btnCancelRun" class="btn-cancel-run" aria-label="Cancel running task">Stop</button>
+      </form><div id="voiceLiveBar" class="voice-live-bar" role="status" aria-live="polite">
+        <div id="heroVoiceWave" class="voice-wave" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <span id="voiceLiveText" class="voice-live-text">Listening…</span>
+        <button type="button" id="btnSendVoiceNow" class="btn-primary" style="min-height: 36px; padding: 6px 12px; font-size: 13px;">Send</button>
+      </div><div class="mic-row"><label for="nativeMicSelect">Microphone</label><select id="nativeMicSelect" class="select-field" aria-label="Microphone input"><option value="auto">Auto (WASAPI)</option></select><meter id="nativeMicMeter" min="-75" max="0" value="-75" aria-label="Microphone signal level" style="width:75px"></meter><span id="nativeMicLevel" aria-live="off" class="meta-chip">Idle</span><label for="hostSelectorSelect" style="margin-left:auto">AI Host</label><select id="hostSelectorSelect" class="select-field" aria-label="Connected local AI Host Agent" style="max-width:190px;min-width:130px"><option value="auto">Auto (Local Host)</option><option value="antigravity">Antigravity</option><option value="claude">Claude Code</option><option value="codex">Codex</option><option value="deepseek">DeepSeek</option></select></div><div class="quick-actions"><h3>Quick actions</h3><div class="row-wrap" aria-label="Quick PC commands">
+            <button type="button" class="chip-btn" data-prompt="Open Notepad">Notepad</button>
+            <button type="button" class="chip-btn" data-prompt="Open Calculator">Calculator</button>
+            <button type="button" class="chip-btn" data-prompt="Open Chrome">Chrome</button>
+            <button type="button" class="chip-btn" data-prompt="Open WhatsApp">WhatsApp</button>
+            <button type="button" class="chip-btn" data-prompt="Open Codex">Codex</button>
+            <button type="button" class="chip-btn" data-prompt="Test Cursor">Test Cursor</button>
+            <button type="button" class="chip-btn" data-prompt="List Windows">Windows</button>
+            <button type="button" class="chip-btn" data-prompt="নোটপ্যাড খোলো">নোটপ্যাড খোলো</button>
+          </div></div></section><section class="glass-panel activity-card" aria-labelledby="conversationHeading"><div class="section-head"><h2 id="conversationHeading">Your workspace</h2><button class="text-link" type="button" data-open-view="activity">View activity</button></div><div id="liveActionPill" class="live-status-line" role="status" aria-live="polite">
+        <span id="liveActionText">Ready</span>
+        <span>·</span>
+        <span id="sseStatusChip">Live</span>
+      </div><div id="conversationFeed" class="feed-box" aria-live="polite"><div class="chat-bubble chat-agent">Ready. Speak or type a command to get started.</div></div></section><details class="drawer side-disclosure"><summary><span class="summary-left">Ask while working</span></summary><div class="drawer-body"><div class="utility-row" style="flex-wrap:wrap;gap:6px">
+        <input class="agent-input" style="min-width:155px;flex:1" id="sideQuestion" maxlength="1800" placeholder="প্রশ্ন করুন / Ask without stopping" aria-label="Question for Gemini">
+        <button class="subtle-btn" type="button" id="sideAsk">Ask · প্রশ্ন</button>
+        <button class="subtle-btn" type="button" id="sideMic" title="Browser speech recognition">Voice Q · মুখে প্রশ্ন</button>
+        <button class="subtle-btn" type="button" id="livePreview">Live view · স্ক্রিন</button>
+      </div>
+      <label style="display:block;font-size:12px;padding:3px 10px"><input id="liveQuestions" type="checkbox"> Voice questions while working · কাজের সময় প্রশ্ন শুনুন (browser speech service)</label>
+      <div id="sideReply" role="status" style="font-size:13px;padding:4px 10px;overflow-wrap:anywhere"></div>
+      <section id="screenPanel" hidden style="padding:6px;font-size:12px">
+        <video id="localVideo" muted autoplay playsinline style="width:100%;max-height:220px"></video>
+        <span id="frameState"></span>
+        <button type="button" class="subtle-btn" id="freezeFrame">Snapshot · ছবি</button>
+        <button type="button" class="subtle-btn" id="clearFrame">Clear · মুছুন</button>
+        <label><input type="checkbox" id="attachShot" disabled> Send snapshot with next question to Gemini · পরের প্রশ্নে ছবিটি Gemini-কে পাঠান</label>
+        <canvas id="lastFrame" hidden style="width:100%;max-height:240px;object-fit:contain"></canvas>
+      </section></div></details></section><section class="view-panel" role="tabpanel" id="panel-activity" aria-labelledby="tab-activity" hidden><div class="page-heading"><h2>Activity</h2><p>Follow each action, inspect your screen and review the audit trail.</p></div><div class="drawer-stack"><details class="drawer" open>
+        <summary>
+          <span class="summary-left">Task steps</span>
+          <span id="timelineMeta" class="summary-meta">0 steps</span>
+        </summary>
+        <div class="drawer-body">
+          
+          <div id="stepTimeline" class="timeline-list">
+            <div class="timeline-item">
+              <span class="step-badge">•</span>
+              <div>
+                <div class="step-title">No steps yet</div>
+                <div class="step-meta">Step timings appear here as commands run.</div>
+              </div>
+              <span class="step-latency">0 ms</span>
+            </div>
+          </div>
+        </div>
+      </details><details class="drawer">
+        <summary>
+          <span class="summary-left">Screen &amp; Overlay</span>
+          <span id="activeWindowChip" class="summary-meta">Active Window: —</span>
+        </summary>
+        <div class="drawer-body">
+          <div class="row-wrap">
+            <button type="button" id="btnCaptureNow">Capture Now</button>
+            <button type="button" id="btnToggleSom" aria-pressed="true">Set-of-Marks: ON</button>
+            <button type="button" id="btnToggleDelta" aria-pressed="false">Delta Crop: OFF</button>
+            <button type="button" id="btnTestOverlay">Test Overlay</button>
+            <button type="button" id="btnClearOverlay">Clear Overlay</button>
+          </div>
+          <div class="preview-stage" id="previewStage">
+            <img id="previewImage" alt="Captured Windows desktop preview" style="display: none;">
+            <div id="previewPlaceholder" class="preview-placeholder">
+              Click Capture Now to preview the screen with delta metadata.
+            </div>
+          </div>
+          <div class="row-wrap" id="captureMetaStrip">
+            <span class="meta-chip" id="metaResolution">Resolution: —</span>
+            <span class="meta-chip" id="metaDelta">Delta: —</span>
+            <span class="meta-chip" id="metaDirty">Region: —</span>
+            <span class="meta-chip" id="metaLatency">Capture: —</span>
+          </div>
+        </div>
+      </details><details class="drawer">
+        <summary>
+          <span class="summary-left">Tools &amp; Browser Hubs</span>
+          <span class="summary-meta">22 desktop tools</span>
+        </summary>
+        <div class="drawer-body">
+          <div class="row-wrap" style="justify-content: space-between;">
+            <div class="row-wrap" id="chromeHubsList">
+              <span class="hub-badge" data-port="17380"><span class="hub-dot"></span>Antigravity <span class="hub-port">:17380</span></span>
+              <span class="hub-badge" data-port="17390"><span class="hub-dot"></span>DeepSeek <span class="hub-port">:17390</span></span>
+              <span class="hub-badge" data-port="17400"><span class="hub-dot"></span>Codex <span class="hub-port">:17400</span></span>
+              <span class="hub-badge" data-port="17410"><span class="hub-dot"></span>Claude <span class="hub-port">:17410</span></span>
+            </div>
+            <button type="button" id="btnRefreshFederation">Probe Hubs</button>
+          </div>
+
+          <div class="row-wrap">
+            <button type="button" class="quick-tool-btn" data-tool="desktop_status">Status</button>
+            <button type="button" class="quick-tool-btn" data-tool="desktop_list_windows">Windows</button>
+            <button type="button" class="quick-tool-btn" data-tool="desktop_ui_tree">UI Tree</button>
+            <button type="button" class="quick-tool-btn" data-tool="desktop_browser_handoff">Browser Handoff</button>
+            <button type="button" id="btnClearConsole" style="margin-left: auto;">Clear</button>
+          </div>
+
+          <form id="commandForm" class="row-wrap">
+            <label class="sr-only" for="toolSelect">Select desktop tool</label>
+            <select id="toolSelect" class="select-field" aria-label="Select desktop tool">
+              <optgroup label="Core &amp; Browser">
+                <option value="desktop_status">desktop_status</option>
+                <option value="desktop_list_windows">desktop_list_windows</option>
+                <option value="desktop_focus_window">desktop_focus_window</option>
+                <option value="desktop_launch_app">desktop_launch_app</option>
+                <option value="desktop_browser_handoff">desktop_browser_handoff</option>
+              </optgroup>
+              <optgroup label="Windows UIA">
+                <option value="desktop_ui_tree">desktop_ui_tree</option>
+                <option value="desktop_find_elements">desktop_find_elements</option>
+                <option value="desktop_invoke">desktop_invoke</option>
+                <option value="desktop_set_value">desktop_set_value</option>
+                <option value="desktop_wait_for">desktop_wait_for</option>
+                <option value="desktop_batch_actions">desktop_batch_actions</option>
+              </optgroup>
+              <optgroup label="Input &amp; Clipboard">
+                <option value="desktop_click">desktop_click</option>
+                <option value="desktop_move">desktop_move</option>
+                <option value="desktop_drag">desktop_drag</option>
+                <option value="desktop_type">desktop_type</option>
+                <option value="desktop_hotkey">desktop_hotkey</option>
+                <option value="desktop_scroll">desktop_scroll</option>
+                <option value="desktop_clipboard">desktop_clipboard</option>
+              </optgroup>
+              <optgroup label="Vision, Overlay &amp; Safety">
+                <option value="desktop_screenshot">desktop_screenshot</option>
+                <option value="desktop_vision_locate">desktop_vision_locate</option>
+                <option value="desktop_annotate">desktop_annotate</option>
+                <option value="desktop_safety">desktop_safety</option>
+              </optgroup>
+            </select>
+            <label class="sr-only" for="toolParamsInput">JSON parameters</label>
+            <input id="toolParamsInput" class="input-field" type="text" placeholder='{"maxDepth": 4}' value="{}">
+            <button type="submit" id="btnRunTool">Run Tool</button>
+          </form>
+
+          <pre id="consoleOutput" class="console-output" aria-live="polite">Ready.</pre>
+        </div>
+      </details><details class="drawer">
+        <summary>
+          <span class="summary-left">Security &amp; Audit Transparency</span>
+          <span id="cloudCallsBadge" class="cloud-badge" role="status">0 Cloud Calls</span>
+        </summary>
+        <div class="drawer-body">
+          <div class="kpi-grid">
+            <div class="kpi-cell">
+              <div class="kpi-label">UIA / Vision</div>
+              <div class="kpi-value" id="kpiUiaVision">0 / 0</div>
+              <div class="kpi-sub" id="kpiChromeDelegations">Chrome: 0</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-label">Efficiency</div>
+              <div class="kpi-value" id="kpiUiaEfficiency">100%</div>
+              <div class="progress-track"><div id="kpiEfficiencyBar" class="progress-fill" style="width: 100%;"></div></div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-label">P95 Latency</div>
+              <div class="kpi-value" id="kpiP95">0 ms</div>
+              <div class="kpi-sub" id="kpiP50">P50: 0 ms</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-label">Blocks</div>
+              <div class="kpi-value" id="kpiSafetyBlocks">0</div>
+              <div class="kpi-sub" id="kpiKillCount">Kill-Switch: 0</div>
+            </div>
+          </div>
+
+          <div class="disclosure-list">
+            <div class="disclosure-box">
+              <div class="disclosure-title">Local Loopback Only</div>
+              <p class="disclosure-body" id="disclosureCloudPolicy">127.0.0.1 Bearer-authenticated; 0 bytes leave localhost for UIA/local tools.</p>
+            </div>
+            <div class="disclosure-box">
+              <div class="disclosure-title">Kill Switches &amp; Log</div>
+              <p class="disclosure-body" id="disclosureKillSwitches">Ctrl+Alt+Shift+P · Double-Esc · Mouse Takeover (&gt;80px)</p>
+              <span class="disclosure-code" id="disclosureAuditPath">~/.di-drive/audit.jsonl</span>
+              <span class="disclosure-code" id="disclosureUninstallCmd">npx -y di-drive uninstall</span>
+            </div>
+          </div>
+
+          <div class="row-wrap" style="justify-content: flex-end;">
+            <button type="button" id="btnRefreshAudit">Refresh Audit</button>
+          </div>
+
+          <div class="audit-table-wrap" role="region" aria-label="Recent allowed and blocked desktop actions">
+            <table class="audit-table">
+              <thead>
+                <tr>
+                  <th scope="col">Time</th>
+                  <th scope="col">Tool</th>
+                  <th scope="col">Decision</th>
+                  <th scope="col">Mode</th>
+                  <th scope="col">Target</th>
+                  <th scope="col">Net</th>
+                  <th scope="col">Ms</th>
+                  <th scope="col">Reason</th>
+                </tr>
+              </thead>
+              <tbody id="auditTableBody">
+                <tr>
+                  <td colspan="8" style="color: var(--text-muted); font-family: var(--font-sans);">No actions recorded yet.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </details></div></section><section class="view-panel" role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden><div class="page-heading"><h2>Settings</h2><p>Set up your assistant and choose how it operates.</p></div><section class="glass-panel settings-card"><h3>Voice preferences</h3><p>Choose your microphone on the Assistant screen, then adjust the speech and reply settings below.</p><div class="utility-group">
+          <button type="button" id="autoLangPill" class="subtle-btn" aria-live="polite" title="Switch speech recognition hint (Auto বাংলা+EN / English)">
+            Auto · বাংলা + EN
+          </button>
+          <button type="button" id="btnToggleVoiceEngine" class="subtle-btn" aria-pressed="true" title="Fast STT or HD Audio. Natural pause detection / স্বাভাবিক বিরতিতে কথা শুনবে">
+            Voice: Smart
+          </button>
+          <button type="button" id="btnToggleSpeak" class="subtle-btn" aria-pressed="true" aria-label="Toggle spoken voice replies or silent text mode">
+            Speak Replies
+          </button>
+          <button type="button" id="btnToggleHandsFree" class="subtle-btn" aria-pressed="false" aria-label="Continuous listening requires DI Dive wake phrase / ডিআই ডাইভ বলে শুরু করুন">
+            Continuous: OFF
+          </button>
+        </div><p class="setting-help">Continuous listening requires the DI Dive wake phrase.</p></section><section class="glass-panel settings-card"><h3>Permission mode</h3><p>Auto runs permitted actions. Ask requests approval. Read-only prevents changes.</p><div class="mode-group" role="group" aria-label="Autonomy Mode">
+          <button type="button" class="mode-btn" data-mode="auto" aria-pressed="true">Auto</button>
+          <button type="button" class="mode-btn" data-mode="ask" aria-pressed="false">Ask</button>
+          <button type="button" class="mode-btn" data-mode="read_only" aria-pressed="false">Read-Only</button>
+        </div></section><details id="apiKeyDrawer" class="drawer">
+        <summary>
+          <span class="summary-left">Voice, Model &amp; Key</span>
+          <span id="apiKeyStatusChip" class="summary-meta">Local / Subscription</span>
+        </summary>
+        <div class="drawer-body">
+          <div class="row-wrap" style="justify-content: space-between;">
+            <div>
+              <div style="font-weight: 500; font-size: 12.5px;" id="voiceApiState">Checking voice config…</div>
+              <div style="font-size: 11.5px; color: var(--text-muted);" id="voiceToolsCount">Tools: 22</div>
+            </div>
+            <div class="row-wrap">
+              <span class="meta-chip" id="voiceModelBadge">gemini-live-1</span>
+              <div id="voiceWave" class="voice-wave" aria-hidden="true">
+                <span></span><span></span><span></span><span></span><span></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="row-wrap">
+            <button type="button" id="btnPushToTalk">Push-to-Talk</button>
+            <button type="button" id="btnSpeakStatus">Speak Status</button>
+            <button type="button" id="btnRefreshVoice">Refresh Config</button>
+          </div>
+
+          <div id="voiceTranscript" class="transcript-box" aria-live="polite">
+            Voice ready (English &amp; বাংলা).
+          </div>
+
+          <div class="row-wrap">
+            <label class="sr-only" for="agentModelSelect">Agent model</label>
+            <select id="agentModelSelect" class="select-field" aria-label="Agent model">
+              <option value="flash">Antigravity Fast (flash)</option>
+              <option value="pro">Antigravity Deep (pro)</option>
+              <option value="gemini-4-neon">Direct API: gemini-4-neon</option>
+              <option value="gemini-helium">Direct API: gemini-helium</option>
+            </select>
+            <label class="sr-only" for="sessionApiKeyInput">Optional session-only Gemini API key</label>
+            <input
+              id="sessionApiKeyInput"
+              class="input-field"
+              type="password"
+              disabled
+              autocomplete="new-password"
+              spellcheck="false"
+              placeholder="Optional GEMINI_API_KEY (RAM only)"
+            >
+            <button type="button" id="btnClearApiKey">Clear</button>
+          </div>
+        </div>
+      </details><details id="diagnosticsDrawer" class="drawer">
+        <summary>
+          <span class="summary-left">Voice &amp; Provider Diagnostics</span>
+          <span id="diagPipelineRev" class="summary-meta">Checking…</span>
+        </summary>
+        <div class="drawer-body">
+          <div class="row-wrap">
+            <button type="button" id="btnRefreshDiagnostics">Refresh Diagnostics</button>
+            <button type="button" id="btnWarmLocalModel">Warm Local Model</button>
+            <span class="meta-chip" id="diagWorkerState">Worker: —</span>
+          </div>
+          <div id="diagAudioStats" class="transcript-box" aria-live="polite">No audio capture telemetry yet.</div>
+          <div class="audit-table-wrap" role="region" aria-label="Speech and AI provider health states">
+            <table class="audit-table">
+              <thead>
+                <tr>
+                  <th scope="col">Provider</th>
+                  <th scope="col">State</th>
+                  <th scope="col">OK/Err</th>
+                  <th scope="col">Cooldown</th>
+                  <th scope="col">Note</th>
+                </tr>
+              </thead>
+              <tbody id="diagProviderTable">
+                <tr><td colspan="5" style="color: var(--text-muted); font-family: var(--font-sans);">Open diagnostics or refresh.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <pre id="diagTraceList" class="console-output" aria-live="polite">No pipeline trace events yet.</pre>
+        </div>
+      </details><section class="glass-panel settings-card"><h3>Advanced tools</h3><div class="utility-group">
+          <button type="button" id="btnToggleSwarm" class="subtle-btn" aria-pressed="false" title="Run multi-step commands in parallel across DI Dive Swarm teams">
+            Swarm: OFF
+          </button>
+          <button type="button" id="btnRunDemo" class="subtle-btn" title="Run Complete PC Demo">
+            Run Complete PC Demo
+          </button>
+        </div></section></section></main><output id="shortAction" role="status" style="position:fixed;bottom:10px;left:50%;transform:translateX(-50%);z-index:9999;background:#12243b;color:#e7f7ff;padding:7px 16px;border-radius:18px;font-size:13px;pointer-events:none;white-space:nowrap" hidden></output><footer class="footer-hint">
+      <span id="localVersion">Local DI Dive</span>
+      <span>Stop anytime: <kbd>Ctrl+Alt+Shift+P</kbd> or <kbd>Double-Esc</kbd></span>
+    </footer></div>
+  <script>
+    (function () {
+      'use strict';
+
+      const DI_TOKEN = '{{DI_DRIVE_TOKEN}}';
+      const EXPECTED_VOICE_REVISION = '2026-12-29-zero-key-v4';
+      let sessionGeminiApiKey = '';
+
+      const savedEngineMode = (function () {
+        try {
+          const v3 = localStorage.getItem('diDiveVoiceEngineModeV3');
+          if (v3 === 'smart' || v3 === 'native_hd' || v3 === 'browser') return v3;
+          return localStorage.getItem('diDiveVoiceEnginePreferenceV2') === 'browser' ? 'browser' : 'smart';
+        } catch (_e) { return 'smart'; }
+      })();
+
+      const state = {
+        connected: false,
+        paused: false,
+        killSwitch: false,
+        mode: 'auto',
+        setOfMarks: true,
+        deltaOnly: false,
+        listening: false,
+        voiceSessionActive: false,
+        handsFree: false,
+        voiceExplicitNext: false,
+        voiceOneShot: false,
+        voiceDeadline: 0,
+        voiceSpeechActive: false,
+        voiceConfidence: 0,
+        voiceEngineMode: savedEngineMode,
+        hdAudioVoice: savedEngineMode !== 'browser',
+        realtimeCloudSttAvailable: false,
+        geminiApiQuotaBlocked: false,
+        zeroApiKeyReady: false,
+        activeHost: null,
+        activeHostLabel: '',
+        preferredHost: 'auto',
+        supportsAudioInput: true,
+        hostsMap: {},
+        warmBrowserStream: null,
+        browserMicStream: null, browserMicMeterStop: null, browserMicEpoch: 0, browserMicStarting: false, browserSpeechStartTimer:null,
+        nativeVoice: false,
+        openaiTranscriptionConfigured:false,
+        nativeMicLoaded:false,
+        localVoiceModel: false,
+        nativeCaptureAbort: null,
+        swarmMode: false,
+        speakReplies: true,
+        voiceLang: 'auto',
+        speechHintLocale: 'bn-BD',
+        lastDetectedBcp47: 'bn-BD',
+        antigravityRunning: false,
+        antigravityVersion: '',
+        geminiApiConfigured: false,
+        speaking: false,
+        speakWatchdog: null,
+        busy: false,
+        busyStartMs: 0,
+        busyTimer: null,
+        activeRunAbort: null,
+        liveSteps: [],
+        audioCueCtx: null,
+        recognition: null,
+        pendingUtterance: '',
+        lastInterimUtterance: '',
+        utteranceTimer: null,
+        resumeMicTimer: null,
+        consecutiveMicErrors: 0,
+        mediaRecorder: null,
+        mediaStream: null,
+        sseAbort: null
+      };
+
+      const el = {
+        statusPill: document.getElementById('statusPill'),
+        statusText: document.getElementById('statusText'),
+        emergencyBtn: document.getElementById('emergencyBtn'),
+        alertBanner: document.getElementById('alertBanner'),
+        modeBtns: Array.from(document.querySelectorAll('.mode-btn')),
+        autoLangPill: document.getElementById('autoLangPill'),
+        btnToggleVoiceEngine: document.getElementById('btnToggleVoiceEngine'),
+        btnToggleSwarm: document.getElementById('btnToggleSwarm'),
+        btnToggleSpeak: document.getElementById('btnToggleSpeak'),
+        btnToggleHandsFree: document.getElementById('btnToggleHandsFree'),
+        liveActionPill: document.getElementById('liveActionPill'),
+        liveActionText: document.getElementById('liveActionText'),
+        sseStatusChip: document.getElementById('sseStatusChip'),
+        agentForm: document.getElementById('agentForm'),
+        agentPromptInput: document.getElementById('agentPromptInput'),
+        btnAgentRun: document.getElementById('btnAgentRun'),
+        btnCancelRun: document.getElementById('btnCancelRun'),
+        btnVoiceMic: document.getElementById('btnVoiceMic'),
+        micBtnLabel: document.getElementById('micBtnLabel'),
+        btnRunDemo: document.getElementById('btnRunDemo'),
+        voiceLiveBar: document.getElementById('voiceLiveBar'),
+        heroVoiceWave: document.getElementById('heroVoiceWave'),
+        voiceLiveText: document.getElementById('voiceLiveText'),
+        btnSendVoiceNow: document.getElementById('btnSendVoiceNow'),
+        chipBtns: Array.from(document.querySelectorAll('.chip-btn')),
+        conversationFeed: document.getElementById('conversationFeed'),
+        stepTimeline: document.getElementById('stepTimeline'),
+        timelineMeta: document.getElementById('timelineMeta'),
+        apiKeyDrawer: document.getElementById('apiKeyDrawer'),
+        sessionApiKeyInput: document.getElementById('sessionApiKeyInput'),
+        agentModelSelect: document.getElementById('agentModelSelect'),
+        btnClearApiKey: document.getElementById('btnClearApiKey'),
+        apiKeyStatusChip: document.getElementById('apiKeyStatusChip'),
+        kpiUiaVision: document.getElementById('kpiUiaVision'),
+        kpiChromeDelegations: document.getElementById('kpiChromeDelegations'),
+        kpiUiaEfficiency: document.getElementById('kpiUiaEfficiency'),
+        kpiEfficiencyBar: document.getElementById('kpiEfficiencyBar'),
+        kpiP95: document.getElementById('kpiP95'),
+        kpiP50: document.getElementById('kpiP50'),
+        kpiSafetyBlocks: document.getElementById('kpiSafetyBlocks'),
+        kpiKillCount: document.getElementById('kpiKillCount'),
+        chromeHubsList: document.getElementById('chromeHubsList'),
+        activeWindowChip: document.getElementById('activeWindowChip'),
+        btnCaptureNow: document.getElementById('btnCaptureNow'),
+        btnToggleSom: document.getElementById('btnToggleSom'),
+        btnToggleDelta: document.getElementById('btnToggleDelta'),
+        btnTestOverlay: document.getElementById('btnTestOverlay'),
+        btnClearOverlay: document.getElementById('btnClearOverlay'),
+        btnRefreshFederation: document.getElementById('btnRefreshFederation'),
+        previewImage: document.getElementById('previewImage'),
+        previewPlaceholder: document.getElementById('previewPlaceholder'),
+        metaResolution: document.getElementById('metaResolution'),
+        metaDelta: document.getElementById('metaDelta'),
+        metaDirty: document.getElementById('metaDirty'),
+        metaLatency: document.getElementById('metaLatency'),
+        voiceModelBadge: document.getElementById('voiceModelBadge'),
+        voiceApiState: document.getElementById('voiceApiState'),
+        voiceToolsCount: document.getElementById('voiceToolsCount'),
+        voiceWave: document.getElementById('voiceWave'),
+        voiceTranscript: document.getElementById('voiceTranscript'),
+        btnPushToTalk: document.getElementById('btnPushToTalk'),
+        btnSpeakStatus: document.getElementById('btnSpeakStatus'),
+        btnRefreshVoice: document.getElementById('btnRefreshVoice'),
+        commandForm: document.getElementById('commandForm'),
+        toolSelect: document.getElementById('toolSelect'),
+        toolParamsInput: document.getElementById('toolParamsInput'),
+        consoleOutput: document.getElementById('consoleOutput'),
+        btnClearConsole: document.getElementById('btnClearConsole'),
+        quickToolBtns: Array.from(document.querySelectorAll('.quick-tool-btn')),
+        cloudCallsBadge: document.getElementById('cloudCallsBadge'),
+        btnRefreshAudit: document.getElementById('btnRefreshAudit'),
+        disclosureCloudPolicy: document.getElementById('disclosureCloudPolicy'),
+        disclosureKillSwitches: document.getElementById('disclosureKillSwitches'),
+        disclosureAuditPath: document.getElementById('disclosureAuditPath'),
+        disclosureUninstallCmd: document.getElementById('disclosureUninstallCmd'),
+        auditTableBody: document.getElementById('auditTableBody'),
+        hostSelectorSelect: document.getElementById('hostSelectorSelect'),
+        diagnosticsDrawer: document.getElementById('diagnosticsDrawer'),
+        diagPipelineRev: document.getElementById('diagPipelineRev'),
+        diagWorkerState: document.getElementById('diagWorkerState'),
+        diagAudioStats: document.getElementById('diagAudioStats'),
+        diagProviderTable: document.getElementById('diagProviderTable'),
+        diagTraceList: document.getElementById('diagTraceList'),
+        btnRefreshDiagnostics: document.getElementById('btnRefreshDiagnostics'),
+        btnWarmLocalModel: document.getElementById('btnWarmLocalModel')
+      };
+
+      function authHeaders(extra) {
+        const headers = Object.assign({}, extra || {});
+        if (DI_TOKEN && DI_TOKEN.indexOf('{{') === -1) {
+          headers['Authorization'] = 'Bearer ' + DI_TOKEN;
+        }
+        return headers;
+      }
+
+      async function apiFetch(path, options) {
+        const opts = Object.assign({ method: 'GET' }, options || {});
+        opts.headers = authHeaders(opts.headers);
+        const res = await fetch(path, opts);
+        const text = await res.text();
+        let data;
+        try {
+          data = text ? JSON.parse(text) : {};
+        } catch (_e) {
+          data = { raw: text };
+        }
+        if (!res.ok) {
+          const msg = (data && (data.error || data.message)) || ('HTTP ' + res.status);
+          throw new Error(msg);
+        }
+        return data;
+      }
+
+      function showAlert(msg) {
+        if (!msg) {
+          el.alertBanner.textContent = '';
+          el.alertBanner.classList.remove('visible');
+          return;
+        }
+        el.alertBanner.textContent = msg;
+        el.alertBanner.classList.add('visible');
+      }
+
+      function logConsole(label, payload) {
+        const stamp = new Date().toLocaleTimeString();
+        const body = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
+        const preview = body.length > 4000 ? body.slice(0, 4000) + '\n… [truncated]' : body;
+        el.consoleOutput.textContent = '[' + stamp + '] ' + label + '\n' + preview;
+      }
+
+      function setLiveAction(text, active) {
+        if (!el.liveActionText || !el.liveActionPill) return;
+        el.liveActionText.textContent = text;
+        el.liveActionPill.classList.toggle('is-active', Boolean(active));
+      }
+
+      function appendChatBubble(role, text) {
+        if (!el.conversationFeed || !text) return;
+        const div = document.createElement('div');
+        div.className = 'chat-bubble ' + (role === 'user' ? 'chat-user' : 'chat-agent');
+        div.textContent = String(text);
+        el.conversationFeed.appendChild(div);
+        while (el.conversationFeed.children.length > 36) {
+          el.conversationFeed.removeChild(el.conversationFeed.firstChild);
+        }
+        el.conversationFeed.scrollTop = el.conversationFeed.scrollHeight;
+      }
+
+      function appendLivePill(text) {
+        if (!el.conversationFeed || !text) return;
+        const pill = document.createElement('div');
+        pill.className = 'chat-live-pill';
+        pill.textContent = '· ' + String(text);
+        el.conversationFeed.appendChild(pill);
+        while (el.conversationFeed.children.length > 36) {
+          el.conversationFeed.removeChild(el.conversationFeed.firstChild);
+        }
+        el.conversationFeed.scrollTop = el.conversationFeed.scrollHeight;
+      }
+
+      function renderTimeline(steps) {
+        if (!el.stepTimeline) return;
+        const list = Array.isArray(steps) ? steps : [];
+        el.stepTimeline.textContent = '';
+        el.timelineMeta.textContent = list.length + ' step' + (list.length === 1 ? '' : 's');
+
+        if (list.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'timeline-item';
+          empty.textContent = 'No tool steps needed.';
+          el.stepTimeline.appendChild(empty);
+          return;
+        }
+
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i];
+          const row = document.createElement('div');
+          row.className = 'timeline-item' + (item.ok === false ? ' is-err' : '');
+
+          const badge = document.createElement('span');
+          badge.className = 'step-badge';
+          badge.textContent = String(item.step || (i + 1));
+
+          const body = document.createElement('div');
+          const title = document.createElement('div');
+          title.className = 'step-title';
+          title.textContent = String(item.label || item.tool || 'Action');
+
+          const meta = document.createElement('div');
+          meta.className = 'step-meta';
+          const detailParts = [item.tool];
+          if (item.target) detailParts.push('→ ' + item.target);
+          if (item.summary) detailParts.push('· ' + item.summary);
+          if (item.error) detailParts.push('· ' + item.error);
+          meta.textContent = detailParts.filter(Boolean).join(' ');
+
+          body.appendChild(title);
+          body.appendChild(meta);
+
+          const lat = document.createElement('span');
+          lat.className = 'step-latency';
+          lat.textContent = item.skipped
+            ? 'SKIP'
+            : (item.ok === false ? 'ERR ' : '') + Math.round(Number(item.durationMs || 0)) + ' ms';
+
+          row.appendChild(badge);
+          row.appendChild(body);
+          row.appendChild(lat);
+          el.stepTimeline.appendChild(row);
+        }
+      }
+
+      function detectTextLang(text) {
+        const s = String(text || '');
+        if (/[\u0980-\u09FF]/.test(s)) return 'bn-BD';
+        if (/[\u0900-\u097F]/.test(s)) return 'hi-IN';
+        if (/[\u0600-\u06FF]/.test(s)) return 'ar-SA';
+        if (/[\u3040-\u30FF]/.test(s)) return 'ja-JP';
+        if (/[\u4E00-\u9FFF]/.test(s)) return 'zh-CN';
+        return state.lastDetectedBcp47 && !/[\u0000-\u007F]/.test(s) ? state.lastDetectedBcp47 : 'en-US';
+      }
+
+      function updateAutoLangBadge(langCode, label) {
+        if (!el.autoLangPill) return;
+        const hintTag = state.speechHintLocale === 'en-US' ? 'English' : 'বাংলা + EN';
+        const detectedName = label || (String(langCode || '').startsWith('bn') ? 'বাংলা' : String(langCode || '').startsWith('hi') ? 'हिन्दी' : 'English');
+        el.autoLangPill.textContent = 'Auto · ' + hintTag + (detectedName ? '' : '');
+      }
+
+      function playSoundCue(kind) {
+        if (!state.speakReplies) return;
+        try {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          if (!Ctx) return;
+          if (!state.audioCueCtx || state.audioCueCtx.state === 'closed') {
+            state.audioCueCtx = new Ctx();
+          }
+          const ctx = state.audioCueCtx;
+          if (ctx.state === 'suspended') ctx.resume().catch(function () {});
+          const now = ctx.currentTime;
+          const notes =
+            kind === 'start' ? [520, 680] :
+            kind === 'heard' ? [660] :
+            kind === 'err' ? [340, 260] :
+            [587, 880];
+          notes.forEach(function (freq, idx) {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, now + idx * 0.08);
+            gain.gain.setValueAtTime(0.001, now + idx * 0.08);
+            gain.gain.exponentialRampToValueAtTime(0.05, now + idx * 0.08 + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.08 + 0.13);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + idx * 0.08);
+            osc.stop(now + idx * 0.08 + 0.14);
+          });
+        } catch (_e) {}
+      }
+
+      function clearSpeakWatchdog() {
+        if (state.speakWatchdog) {
+          clearTimeout(state.speakWatchdog);
+          state.speakWatchdog = null;
+        }
+      }
+
+      function onSpeechFinished() {
+        clearSpeakWatchdog();
+        state.speaking = false;
+        if (state.voiceSessionActive && state.handsFree && !state.paused && !state.killSwitch) {
+          scheduleMicResume(220);
+        }
+      }
+
+      function speakReply(text, explicitLang) {
+        clearSpeakWatchdog();
+        if (!state.speakReplies || !text || !('speechSynthesis' in window)) {
+          state.speaking = false;
+          scheduleMicResume(260);
+          return;
+        }
+        const lang = explicitLang === 'bn'
+          ? 'bn-BD'
+          : explicitLang === 'en'
+            ? 'en-US'
+            : detectTextLang(text);
+        const voices = window.speechSynthesis.getVoices() || [];
+        const shortPrefix = lang.slice(0, 2).toLowerCase();
+        const matchedVoice =
+          voices.find(function (v) { return String(v.lang || '').toLowerCase() === lang.toLowerCase(); }) ||
+          voices.find(function (v) { return String(v.lang || '').toLowerCase().startsWith(shortPrefix); });
+
+        // Prevent silent 18s hang on Windows Chrome when no Bengali OS voice is installed;
+        // speak a concise English audio confirmation instead of staying mute.
+        if (!matchedVoice && shortPrefix !== 'en') {
+          const enVoice = voices.find(function (v) { return String(v.lang || '').toLowerCase().startsWith('en'); });
+          if (enVoice) {
+            const lowerT = String(text || '').toLowerCase();
+            const shortAck = /বন্ধ|off|stop|থেমেছি/i.test(lowerT)
+              ? 'Stopped.'
+              : /শুনতে পাচ্ছি|hear you/i.test(lowerT)
+                ? 'Yes, I can hear you.'
+                : /আটকে|ব্যর্থ|error|failed/i.test(lowerT)
+                  ? 'Action needs attention.'
+                  : 'Done.';
+            try {
+              window.speechSynthesis.cancel();
+              const ackUtter = new SpeechSynthesisUtterance(shortAck);
+              ackUtter.lang = 'en-US';
+              ackUtter.rate = 1.08;
+              ackUtter.voice = enVoice;
+              state.speaking = true;
+              ackUtter.onend = onSpeechFinished;
+              ackUtter.onerror = onSpeechFinished;
+              state.speakWatchdog = setTimeout(function () {
+                if (state.speaking) { try { window.speechSynthesis.cancel(); } catch (_e) {} onSpeechFinished(); }
+              }, 2600);
+              window.speechSynthesis.speak(ackUtter);
+              return;
+            } catch (_e) {}
+          }
+          playSoundCue('done');
+          state.speaking = false;
+          scheduleMicResume(240);
+          return;
+        }
+
+        if (state.recognition) {
+          const oldRecognition = state.recognition;
+          state.recognition = null;
+          try { oldRecognition.abort(); } catch (_e) {}
+          stopBrowserMic();
+          setListeningUI(false);
+        }
+        const cleanSpoken = String(text).replace(/[`*_#]/g, '').slice(0, 320);
+        try {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(cleanSpoken);
+          utter.lang = lang;
+          utter.rate = 1.05;
+          if (matchedVoice) utter.voice = matchedVoice;
+          state.speaking = true;
+          utter.onend = onSpeechFinished;
+          utter.onerror = onSpeechFinished;
+          const maxSpeakMs = Math.min(15000, Math.max(2800, cleanSpoken.length * 80));
+          state.speakWatchdog = setTimeout(function () {
+            if (state.speaking) {
+              try { window.speechSynthesis.cancel(); } catch (_e) {}
+              onSpeechFinished();
+            }
+          }, maxSpeakMs);
+          window.speechSynthesis.speak(utter);
+        } catch (_e) {
+          onSpeechFinished();
+        }
+      }
+
+      function updateStatusUI() {
+        const isStopped = state.paused || state.killSwitch;
+        el.statusPill.className = 'status-pill';
+        if (!state.connected) {
+          el.statusPill.classList.add('status-offline');
+          el.statusText.textContent = 'Offline';
+        } else if (state.killSwitch) {
+          el.statusPill.classList.add('status-kill');
+          el.statusText.textContent = 'OFF · Kill Switch';
+        } else if (state.paused) {
+          el.statusPill.classList.add('status-paused');
+          el.statusText.textContent = 'Paused';
+        } else {
+          el.statusPill.classList.add('status-connected');
+          el.statusText.textContent = 'ON';
+        }
+
+        el.emergencyBtn.textContent = isStopped ? 'OFF — Turn ON' : 'Turn OFF';
+        el.emergencyBtn.classList.toggle('is-paused', isStopped);
+        el.emergencyBtn.setAttribute('aria-pressed', String(isStopped));
+
+        if (el.agentPromptInput) {
+          el.agentPromptInput.disabled = state.killSwitch;
+          el.agentPromptInput.placeholder = state.killSwitch
+            ? 'DI Dive is OFF (Kill Switch active) — click "OFF — Turn ON" to resume'
+            : 'Ask DI Dive… (English or বাংলা · Alt+M for mic)';
+        }
+        if (el.btnAgentRun) el.btnAgentRun.disabled = state.busy || isStopped || !state.connected;
+        if (el.btnRunDemo) el.btnRunDemo.disabled = state.busy || isStopped || !state.connected;
+        if (el.btnVoiceMic) el.btnVoiceMic.disabled = isStopped || !state.connected;
+        for (const chip of el.chipBtns) {
+          chip.disabled = state.busy || isStopped || !state.connected;
+        }
+        if (state.killSwitch) {
+          stopExtras();
+          if (state.voiceSessionActive || state.listening || state.nativeCaptureAbort) stopActiveVoiceCapture(true);
+          showAlert('DI Dive is OFF (Kill Switch active). All automation is halted across every process until you click "OFF — Turn ON".');
+        }
+
+        document.getElementById('modeSummary').textContent = ({auto: 'Auto', ask: 'Ask', read_only: 'Read-only'})[state.mode] || 'Permission mode';
+        for (const btn of el.modeBtns) {
+          btn.setAttribute('aria-pressed', String(btn.dataset.mode === state.mode));
+        }
+      }
+
+      function updateChromeBadges(hubs) {
+        const badges = el.chromeHubsList.querySelectorAll('.hub-badge');
+        const byPort = new Map();
+        const list = Array.isArray(hubs) ? hubs : (hubs && Array.isArray(hubs.hubs) ? hubs.hubs : []);
+        if (list.length > 0) {
+          for (const h of list) {
+            if (h && h.port != null) {
+              const online = Boolean(h.online || h.ok || h.reachable || h.status === 'online');
+              const extConnected = h.extensionConnected === undefined ? online : Boolean(h.extensionConnected);
+              byPort.set(String(h.port), { online, extConnected, version: h.version || '', latencyMs: h.latencyMs ?? null });
+            }
+          }
+        }
+        badges.forEach(function (badge) {
+          const port = badge.getAttribute('data-port');
+          const info = byPort.get(port);
+          const isFull = Boolean(info && info.online && info.extConnected);
+          const isBridgeOnly = Boolean(info && info.online && !info.extConnected);
+          badge.classList.toggle('online', isFull);
+          badge.classList.toggle('bridge-only', isBridgeOnly);
+          badge.title = isFull
+            ? ('Connected' + (info.version ? ' v' + info.version : ''))
+            : (isBridgeOnly ? ('Bridge online on :' + port) : ('Offline on :' + port));
+        });
+      }
+
+      function renderTelemetry(raw) {
+        const snap = (raw && (raw.snapshot || raw.telemetry || raw.summary || raw)) || {};
+        const counters = snap.counters || snap;
+        const uiaCalls = Number(counters.uiaCalls ?? snap.uiaCalls ?? 0);
+        const visionCalls = Number(counters.visionCalls ?? snap.visionCalls ?? 0);
+        const chromeDelegations = Number(counters.chromeDelegations ?? snap.chromeDelegations ?? 0);
+        const safetyBlocks = Number(counters.safetyBlocks ?? snap.safetyBlocks ?? 0);
+        const killSwitchCount = Number(counters.killSwitchCount ?? snap.killSwitchCount ?? 0);
+        const nonVision = uiaCalls + chromeDelegations;
+        const denom = nonVision + visionCalls;
+        const effPct = typeof snap.uiaEfficiencyPct === 'number'
+          ? Math.round(snap.uiaEfficiencyPct)
+          : (denom > 0 ? Math.round((nonVision / denom) * 100) : 100);
+
+        const p95 = Math.round(Number(snap.p95Ms ?? snap.p95 ?? 0));
+        const p50 = Math.round(Number(snap.p50Ms ?? snap.p50 ?? 0));
+
+        el.kpiUiaVision.textContent = uiaCalls + ' / ' + visionCalls;
+        el.kpiChromeDelegations.textContent = 'Chrome: ' + chromeDelegations;
+        el.kpiUiaEfficiency.textContent = effPct + '%';
+        el.kpiEfficiencyBar.style.width = Math.max(0, Math.min(100, effPct)) + '%';
+        el.kpiP95.textContent = p95 + ' ms';
+        el.kpiP50.textContent = 'P50: ' + p50 + ' ms';
+        el.kpiSafetyBlocks.textContent = String(safetyBlocks);
+        el.kpiKillCount.textContent = 'Kill-Switch: ' + killSwitchCount;
+
+        if (snap.chromeHubs || snap.federatedHubs || snap.chromeFederation) {
+          updateChromeBadges(snap.chromeHubs || snap.federatedHubs || snap.chromeFederation);
+        }
+      }
+
+      function renderSecurityTransparency(sec) {
+        if (!sec || typeof sec !== 'object') return;
+        const cloudCalls = Number(sec.outboundCloudCalls || 0);
+        if (el.cloudCallsBadge) {
+          el.cloudCallsBadge.textContent = cloudCalls === 0
+            ? '0 Cloud Calls'
+            : (cloudCalls + ' Cloud Call' + (cloudCalls === 1 ? '' : 's'));
+          el.cloudCallsBadge.classList.toggle('has-cloud', cloudCalls > 0);
+        }
+        if (el.disclosureCloudPolicy && sec.outboundCloudPolicy) {
+          el.disclosureCloudPolicy.textContent = sec.outboundCloudPolicy;
+        }
+        if (el.disclosureKillSwitches && Array.isArray(sec.killSwitches)) {
+          el.disclosureKillSwitches.textContent = sec.killSwitches.join(' · ');
+        }
+        if (el.disclosureAuditPath && sec.auditLogPath) {
+          el.disclosureAuditPath.textContent = sec.auditLogPath;
+        }
+        if (el.disclosureUninstallCmd && sec.uninstallCommand) {
+          el.disclosureUninstallCmd.textContent = sec.uninstallCommand;
+        }
+      }
+
+      function renderAuditTable(auditPayload) {
+        if (!auditPayload || typeof auditPayload !== 'object') return;
+        if (auditPayload.securityTransparency) {
+          renderSecurityTransparency(auditPayload.securityTransparency);
+        }
+        if (!el.auditTableBody) return;
+        const actions = Array.isArray(auditPayload.recentActions) ? auditPayload.recentActions.slice().reverse() : [];
+        el.auditTableBody.textContent = '';
+
+        if (actions.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 8;
+          td.style.color = 'var(--text-muted)';
+          td.style.fontFamily = 'var(--font-sans)';
+          td.textContent = 'No actions recorded yet.';
+          tr.appendChild(td);
+          el.auditTableBody.appendChild(tr);
+          return;
+        }
+
+        for (const item of actions.slice(0, 30)) {
+          const tr = document.createElement('tr');
+          const tdTime = document.createElement('td');
+          try { tdTime.textContent = new Date(item.ts).toLocaleTimeString(); } catch (_e) { tdTime.textContent = String(item.ts || ''); }
+          const tdTool = document.createElement('td');
+          tdTool.textContent = String(item.tool || '');
+          const tdDecision = document.createElement('td');
+          const pill = document.createElement('span');
+          pill.className = 'audit-pill ' + (item.allowed ? 'audit-pill-allowed' : 'audit-pill-blocked');
+          pill.textContent = item.allowed ? 'OK' : 'BLOCK';
+          tdDecision.appendChild(pill);
+          const tdMode = document.createElement('td');
+          tdMode.textContent = String(item.autonomyMode || 'auto');
+          const tdTarget = document.createElement('td');
+          const targetParts = [item.targetWindow, item.processName ? '(' + item.processName + ')' : ''].filter(Boolean);
+          tdTarget.textContent = targetParts.length ? targetParts.join(' ') : '—';
+          const tdNet = document.createElement('td');
+          const netPill = document.createElement('span');
+          netPill.className = 'audit-pill ' + (item.outboundNetwork ? 'audit-pill-cloud' : 'audit-pill-local');
+          netPill.textContent = item.outboundNetwork ? 'CLOUD' : 'LOCAL';
+          tdNet.appendChild(netPill);
+          const tdDur = document.createElement('td');
+          tdDur.textContent = String(Math.round(Number(item.durationMs || 0)));
+          const tdReason = document.createElement('td');
+          tdReason.textContent = String(item.reason || '');
+
+          tr.appendChild(tdTime);
+          tr.appendChild(tdTool);
+          tr.appendChild(tdDecision);
+          tr.appendChild(tdMode);
+          tr.appendChild(tdTarget);
+          tr.appendChild(tdNet);
+          tr.appendChild(tdDur);
+          tr.appendChild(tdReason);
+          el.auditTableBody.appendChild(tr);
+        }
+      }
+
+      async function loadAuditLog() {
+        try {
+          const audit = await apiFetch('/api/audit');
+          renderAuditTable(audit);
+        } catch (_e) {}
+      }
+
+      function renderDiagnosticsPanel(diag) {
+        if (!diag || typeof diag !== 'object') return;
+        if (el.diagPipelineRev) {
+          const rev = diag.voicePipelineRevision || 'legacy';
+          el.diagPipelineRev.textContent = rev === EXPECTED_VOICE_REVISION ? (rev + ' ✓') : ('MISMATCH: ' + rev);
+        }
+        if (el.diagWorkerState && diag.voiceEngine) {
+          const ve = diag.voiceEngine;
+          const capPart = ve.captureWorkerRunning ? ('MicDaemon:' + (ve.captureWorkerWarm ? 'WARM' : 'BOOT')) : 'MicDaemon:COLD';
+          const sttPart = ve.workerRunning
+            ? ('Whisper:' + (ve.workerWarm ? 'WARM' : 'LOADING'))
+            : (ve.localModelReady ? 'Whisper:IDLE' : 'Whisper:NONE');
+          el.diagWorkerState.textContent = capPart + ' · ' + sttPart;
+        }
+        if (el.diagAudioStats) {
+          const a = diag.lastAudioDiagnostics;
+          if (!a) {
+            el.diagAudioStats.textContent = 'No audio capture telemetry yet. Speak once to capture live metrics.';
+          } else {
+            const parts = [
+              'Device: ' + (a.actualDevice || a.device || '—'),
+              a.fallbackUsed ? '(fallback)' : '',
+              'API: ' + (a.api || '—'),
+              a.sampleRate ? (a.sampleRate + ' Hz') : '',
+              a.db != null ? (Math.round(a.db) + ' dB') : '',
+              a.peak != null ? ('peak=' + Number(a.peak).toFixed(3)) : '',
+              a.noiseFloor != null ? ('floor=' + Number(a.noiseFloor).toFixed(4)) : '',
+              a.clippingPct != null ? ('clip=' + Number(a.clippingPct).toFixed(1) + '%') : '',
+              a.speechProb != null ? ('vad=' + Number(a.speechProb).toFixed(2)) : '',
+              a.frames != null ? ('frames=' + a.frames) : '',
+              a.dropped != null ? ('drop=' + a.dropped) : ''
+            ].filter(Boolean);
+            el.diagAudioStats.textContent = parts.join(' · ');
+          }
+        }
+        if (el.diagProviderTable && diag.providerHealth) {
+          el.diagProviderTable.textContent = '';
+          Object.values(diag.providerHealth).forEach(function (p) {
+            const tr = document.createElement('tr');
+            const tdName = document.createElement('td'); tdName.textContent = String(p.provider || '');
+            const tdState = document.createElement('td');
+            const pill = document.createElement('span');
+            pill.className = 'audit-pill ' + (p.state === 'available' ? 'audit-pill-allowed' : (p.state === 'recovering' ? 'audit-pill-cloud' : 'audit-pill-blocked'));
+            pill.textContent = String(p.state || 'unknown');
+            tdState.appendChild(pill);
+            const tdCnt = document.createElement('td'); tdCnt.textContent = (p.totalSuccesses || 0) + '/' + (p.totalFailures || 0);
+            const tdCd = document.createElement('td'); tdCd.textContent = p.cooldownRemainingMs > 0 ? Math.ceil(p.cooldownRemainingMs / 1000) + 's' : '—';
+            const tdNote = document.createElement('td'); tdNote.textContent = String(p.lastErrorSummary || '');
+            tr.appendChild(tdName); tr.appendChild(tdState); tr.appendChild(tdCnt); tr.appendChild(tdCd); tr.appendChild(tdNote);
+            el.diagProviderTable.appendChild(tr);
+          });
+        }
+        if (el.diagTraceList) {
+          const evs = Array.isArray(diag.events) ? diag.events.slice(-24).reverse() : [];
+          el.diagTraceList.textContent = evs.length
+            ? evs.map(function (e) {
+                return '[' + (e.correlationId || '') + '] ' + e.event + (e.provider ? ' (' + e.provider + ')' : '') + (e.durationMs != null ? ' ' + e.durationMs + 'ms' : '') + ' → ' + (e.result || '') + (e.error ? ' · ' + e.error : '');
+              }).join('\n')
+            : 'No pipeline trace events yet.';
+        }
+      }
+
+      async function loadVoiceDiagnostics() {
+        try {
+          const diag = await apiFetch('/api/voice/diagnostics');
+          renderDiagnosticsPanel(diag);
+        } catch (err) {
+          if (el.diagAudioStats) el.diagAudioStats.textContent = 'Diagnostics unavailable: ' + err.message;
+        }
+      }
+
+      async function pollHealthAndTelemetry() {
+        const wasConnected = state.connected;
+        try {
+          const health = await apiFetch('/health');
+          state.connected = true;
+          state.lastHealth = health;
+          const localVersion = document.getElementById('localVersion');
+          if (localVersion) localVersion.textContent = 'DI Dive v' + (health.version || 'unknown') + ' · ' + (health.voicePipelineRevision || 'legacy') + ' | Local ' + window.location.host;
+          const revMismatch = health.voicePipelineRevision !== EXPECTED_VOICE_REVISION;
+          state.antigravityRunning = Boolean(health.antigravityRunning);
+          state.antigravityVersion = health.antigravityVersion || '';
+          state.zeroApiKeyReady = Boolean(health.zeroApiKeyReady ?? health.antigravityRunning);
+          state.activeHost = health.activeHost || (health.antigravityRunning ? 'antigravity' : null);
+          state.activeHostLabel = health.activeHostLabel || (health.antigravityRunning ? 'Antigravity' : '');
+          state.supportsAudioInput = Boolean(health.supportsAudioInput ?? health.antigravityRunning);
+          if (health.preferredHost) state.preferredHost = health.preferredHost;
+          if (health.hosts && typeof health.hosts === 'object') state.hostsMap = health.hosts;
+          if (el.hostSelectorSelect) {
+            if (document.activeElement !== el.hostSelectorSelect) {
+              el.hostSelectorSelect.value = state.preferredHost || 'auto';
+            }
+            const autoOpt = el.hostSelectorSelect.querySelector('option[value="auto"]');
+            if (autoOpt) {
+              autoOpt.textContent = state.activeHostLabel
+                ? ('Auto (' + state.activeHostLabel + ' ✓)')
+                : 'Auto (No Host)';
+            }
+            ['antigravity', 'claude', 'codex', 'deepseek'].forEach(function (hid) {
+              const opt = el.hostSelectorSelect.querySelector('option[value="' + hid + '"]');
+              if (!opt || !state.hostsMap[hid]) return;
+              const hInfo = state.hostsMap[hid];
+              const baseLabel = hInfo.label || hid;
+              opt.textContent = baseLabel + (hInfo.ready ? ' ✓' : (hInfo.installed ? ' (idle)' : ' (not installed)'));
+            });
+          }
+          state.geminiApiConfigured = Boolean(health.geminiApiConfigured);
+          state.geminiApiQuotaBlocked = Boolean(health.geminiApiQuotaBlocked);
+          state.realtimeCloudSttAvailable = Boolean(health.realtimeCloudSttAvailable);
+          state.nativeVoice = Boolean(health.nativeVoice);
+          state.legacyAudioBridge = !health.voicePipelineRevision && (health.antigravityRunning || health.localVoiceModel) && !health.openaiTranscriptionConfigured;
+          state.openaiTranscriptionConfigured=Boolean(health.openaiTranscriptionConfigured);
+          if(state.nativeVoice&&!state.nativeMicLoaded){state.nativeMicLoaded=true;apiFetch("/api/voice/devices").then(d=>{const select=document.getElementById("nativeMicSelect");for(const mic of d.devices||[]){const option=document.createElement("option");option.value=String(mic.id);option.textContent=mic.name+(mic.default?" (Default)":"");select.appendChild(option);}const saved=localStorage.getItem("diDiveMic");if(saved&&Array.from(select.options).some(o=>o.value===saved))select.value=saved;}).catch(()=>{state.nativeMicLoaded=false;});}
+          state.localVoiceModel = Boolean(health.localVoiceModel);
+          if (el.voiceModelBadge) {
+            el.voiceModelBadge.textContent = state.zeroApiKeyReady
+              ? (state.supportsAudioInput ? (state.activeHost + '-multimodal-direct') : ('local-whisper → ' + state.activeHost))
+              : (health.localVoiceModel ? 'local-whisper' : 'browser-stt');
+          }
+          if (el.voiceApiState) {
+            el.voiceApiState.textContent = state.zeroApiKeyReady
+              ? (state.activeHostLabel + ' Connected (Zero API Key)')
+              : (health.localVoiceModel ? 'Local Whisper Ready' : 'Fallback Mode');
+          }
+          if (!sessionGeminiApiKey && el.apiKeyStatusChip) {
+            el.apiKeyStatusChip.textContent = state.zeroApiKeyReady
+              ? (state.activeHostLabel + ' · Zero-Key')
+              : 'Local Mode';
+          }
+          if (!wasConnected) {
+            connectActivityStream();
+          }
+          state.paused = Boolean(health.paused ?? (health.safety && health.safety.paused));
+          state.killSwitch = Boolean(health.killSwitch ?? health.killSwitchLatched ?? (health.safety && health.safety.killSwitch));
+          const modeVal = health.mode || health.autonomyMode || (health.safety && health.safety.mode);
+          if (modeVal) state.mode = modeVal;
+          if (health.activeWindow && health.activeWindow.title) {
+            el.activeWindowChip.textContent = health.activeWindow.title.slice(0, 44);
+          }
+          if (health.chromeHubs || health.federatedHubs || health.chromeFederation) {
+            updateChromeBadges(health.chromeHubs || health.federatedHubs || health.chromeFederation);
+          }
+          if (health.securityTransparency) {
+            renderSecurityTransparency(health.securityTransparency);
+          }
+          if (revMismatch && !state.killSwitch) {
+            showAlert('Version mismatch: HUD expects ' + EXPECTED_VOICE_REVISION + ', backend reports ' + (health.voicePipelineRevision || 'legacy') + '. Restart DI Dive from its desktop shortcut.');
+          } else if (!state.killSwitch) {
+            showAlert('');
+          }
+          updateStatusUI();
+          if (el.diagnosticsDrawer && el.diagnosticsDrawer.open) {
+            loadVoiceDiagnostics();
+          }
+        } catch (err) {
+          state.connected = false;
+          updateStatusUI();
+          showAlert('DI Dive Hub unreachable: ' + err.message);
+          return;
+        }
+
+        try {
+          const tel = await apiFetch('/telemetry');
+          renderTelemetry(tel);
+        } catch (_e) {}
+
+        await loadAuditLog();
+      }
+
+      async function loadVoiceConfig() {
+        try {
+          const cfg = await apiFetch('/api/voice/config');
+          const model = cfg.model || (cfg.config && cfg.config.model) || 'gemini-live-1';
+          const configured = Boolean(cfg.apiKeyConfigured || sessionGeminiApiKey);
+          const decls = (cfg.functionDeclarations || (cfg.tools && cfg.tools[0] && cfg.tools[0].functionDeclarations) || []);
+          const count = typeof cfg.toolCount === 'number' ? cfg.toolCount : (Array.isArray(decls) ? decls.length : 0);
+          el.voiceModelBadge.textContent = String(model).replace(/^models\//, '');
+          const agConnected = Boolean(cfg.antigravityRunning || state.antigravityRunning);
+          el.voiceApiState.textContent = agConnected
+            ? 'Antigravity + Live Voice Ready'
+            : configured ? 'Gemini Live Ready' : 'Local Voice Ready';
+          el.voiceToolsCount.textContent = 'Tools: ' + count + (cfg.voice ? (' · ' + cfg.voice) : '');
+        } catch (err) {
+          el.voiceApiState.textContent = 'Voice config unavailable: ' + err.message;
+        }
+      }
+
+      const byId = id => document.getElementById(id);
+      const captions = {
+        desktop_list_windows:['Finding windows','উইন্ডো খুঁজছি'], desktop_focus_window:['Switching windows','উইন্ডো বদলাচ্ছি'],
+        desktop_launch_app:['Opening app','অ্যাপ খুলছি'], desktop_ui_tree:['Reading controls','বাটন দেখছি'],
+        desktop_find_elements:['Finding controls','বাটন খুঁজছি'], desktop_move:['Moving pointer','মাউস সরাচ্ছি'],
+        desktop_click:['Clicking','ক্লিক করছি'], desktop_type:['Typing','লিখছি'], desktop_set_value:['Filling field','তথ্য লিখছি'],
+        desktop_screenshot:['Checking screen','স্ক্রিন দেখছি'], desktop_vision_locate:['Locating target','লক্ষ্য খুঁজছি'],
+        desktop_browser_handoff:['Using browser','ব্রাউজারে কাজ করছি'], desktop_wait_for:['Waiting','অপেক্ষা করছি'],
+        desktop_scroll:['Scrolling','স্ক্রল করছি'],desktop_invoke:['Selecting control','অপশন বাছছি'],
+        desktop_drag:['Dragging','টেনে সরাচ্ছি'],desktop_hotkey:['Using shortcut','শর্টকাট চাপছি']
+      };
+      let currentLabel=['Ready','প্রস্তুত'], captionTimer, captionHide, languageIndex = 0;
+      function caption(ev) {
+        if (!['run_start','step_start','step_error','run_done'].includes(ev.type)) return;
+        if (ev.type === 'run_start' || ev.language) languageIndex = ev.language === 'bn' || /[\u0980-\u09ff]/.test(ev.prompt || '') ? 1 : 0;
+        const label = ev.type === 'run_start' ? ['Starting','শুরু করছি'] :
+          ev.type === 'step_error' ? ['Step failed','ধাপটি ব্যর্থ হয়েছে'] :
+          ev.type === 'run_done' ? (ev.ok === false ? ['Stopped','থেমেছি'] : ['Ready','প্রস্তুত']) :
+          captions[ev.tool] || ['Working','কাজ করছি'];
+        currentLabel=label;
+        const output = byId('shortAction');
+        clearInterval(captionTimer); clearTimeout(captionHide);
+        const chars = typeof Intl.Segmenter === 'function' ? Array.from(new Intl.Segmenter('bn').segment(label[languageIndex]), p=>p.segment) : Array.from(label[languageIndex]);
+        output.hidden=false; output.textContent=chars.shift();
+        captionTimer=setInterval(()=>{if(chars.length) output.textContent+=chars.shift();else clearInterval(captionTimer);},26);
+        captionHide=setTimeout(()=>{output.hidden=true;},ev.type==='run_done'?2000:15000);
+      }
+      let questionCtrl, questionRec, screenStream, screenTimer, screenEpoch=0;
+      async function askSide() {
+        const question=byId('sideQuestion').value.trim();
+        if (!question || questionCtrl || state.killSwitch) return;
+        if (HARD_STOP_PHRASE_RE.test(question)) { await engageHardKillSwitch('voice_stop_command'); return; }
+        const out=byId('sideReply');
+        const bn=/[\u0980-\u09ff]/u.test(question);
+        const q=question.toLowerCase().replace(/[?!।.]+$/u,'').trim();
+        let local='';
+        if (/^(?:what are you doing(?: now)?|status|(?:আপনি |এখন )*(?:কি|কী) করছেন|কাজ কতদূর|কী করছ|কি করছ)$/u.test(q))
+          local=state.busy ? currentLabel[bn?1:0] : (bn?'এখন কোনো কাজ চলছে না।':'No task is running.');
+        else if (/^(?:how long|elapsed time|কতক্ষণ হলো|কত সময় লাগল|কতক্ষণ ধরে কাজ করছেন)$/u.test(q)){
+          const seconds=Math.max(0,Math.floor((performance.now()-state.busyStartMs)/1000));
+          local=!state.busy ? (bn?'এখন কোনো কাজ চলছে না।':'No task is running.') : bn?seconds.toLocaleString('bn-BD')+' সেকেন্ড ধরে কাজ চলছে।':'Running for '+seconds+' seconds.';
+        } else if (/^(?:how do i stop|কীভাবে থামাব|কিভাবে থামাব)$/u.test(q))
+          local=bn?'থামাতে Stop চাপুন অথবা দুবার Escape চাপুন।':'Press Stop or press Escape twice.';
+        if(local){out.textContent=local;byId('sideQuestion').value='';speakReply(local,bn?'bn':'en');return;}
+        const ctrl=new AbortController(); questionCtrl=ctrl;
+        byId('sideAsk').disabled=true;
+        out.textContent='Answering · উত্তর দিচ্ছি';
+        try {
+          const image=byId('attachShot').checked && !byId('lastFrame').hidden ? byId('lastFrame').toDataURL('image/jpeg',0.75).split(',')[1] : undefined;
+          byId('attachShot').checked=false;
+          const result=await apiFetch('/api/question',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({question,image,apiKey:sessionGeminiApiKey || undefined}),signal:ctrl.signal});
+          if (!ctrl.signal.aborted && !state.killSwitch) {
+            out.textContent=result.replyText;
+            appendChatBubble('user',question); appendChatBubble('agent',result.replyText);
+            byId('sideQuestion').value='';
+            if (!state.listening) speakReply(result.replyText);
+          }
+        } catch(e) {out.textContent=ctrl.signal.aborted?'Stopped · থেমেছি':e.message;}
+        finally {questionCtrl=null;byId('sideAsk').disabled=false;}
+      }
+      byId('sideAsk').onclick=askSide;
+      byId('sideQuestion').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();askSide();}};
+      let liveTimer,autoQuestion=false;
+      function stopLiveQuestions() {
+        clearInterval(liveTimer);
+        if (autoQuestion && questionRec) { const rec=questionRec;questionRec=null;rec.abort(); }
+        autoQuestion=false;
+      }
+      function syncLiveQuestions() {
+        stopLiveQuestions();
+        if (!byId('liveQuestions').checked || !state.busy || state.killSwitch) return;
+        liveTimer=setInterval(()=>{
+          if (!state.busy || state.killSwitch || state.paused) {stopLiveQuestions();return;}
+          if (!questionRec && !state.listening && !questionCtrl && !state.speaking && !window.speechSynthesis?.speaking && !byId('sideQuestion').value) {
+            autoQuestion=true;byId('sideMic').click();
+          }
+        },400);
+      }
+      byId('liveQuestions').onchange=syncLiveQuestions;
+      byId('sideMic').onclick=()=>{
+        if (questionRec) {byId('liveQuestions').checked=false;clearInterval(liveTimer);questionRec.abort();return;}
+        const Speech=window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!Speech || state.listening || state.killSwitch) {stopLiveQuestions();showAlert('Use text or stop the other microphone · লিখে প্রশ্ন করুন অথবা অন্য মাইক বন্ধ করুন');return;}
+        const rec=questionRec=new Speech();
+        rec.lang=state.speechHintLocale || 'bn-BD';rec.interimResults=true;rec.continuous=false;
+        window.speechSynthesis?.cancel();
+        rec.onresult=e=>{
+          if (questionRec!==rec) return;
+          const r=e.results[e.resultIndex]; byId('sideQuestion').value=r[0].transcript;
+          if(r.isFinal) {
+            const admitted = admitVoice(r[0].transcript,{explicit:!autoQuestion,confidence:r[0].confidence});
+            if (!admitted.accepted) {byId("sideQuestion").value="";return;}
+            if (HARD_STOP_PHRASE_RE.test(admitted.text)) {engageHardKillSwitch("voice_stop_command");return;}
+            byId("sideQuestion").value=admitted.text;
+            if (autoQuestion && /^(?:correction|change command)[,?: ]+/iu.test(admitted.text)){
+              const revised=admitted.text.replace(/^(?:correction|change command|নির্দেশ বদলান|সংশোধন)[,।: ]+/iu,'').trim();
+              byId('sideQuestion').value='';
+              if (revised) cancelActiveAgentRun().then(()=>executeAgentPrompt(revised));
+              return;
+            }
+            askSide();
+          }
+        };
+        rec.onerror=e=>{if(!['aborted','no-speech'].includes(e.error)){stopLiveQuestions();showAlert(e.error);}};
+        rec.onend=()=>{if(questionRec && questionRec!==rec)return;autoQuestion=false;questionRec=null;byId('sideMic').textContent='Voice Q · মুখে প্রশ্ন';};
+        try {rec.start(); byId('sideMic').textContent='Listening · শুনছি';}catch(e){rec.onend();showAlert(e.message);}
+      };
+      function clearFrame() {
+        const c=byId('lastFrame'); c.width=c.height=0;c.hidden=true;byId('attachShot').checked=false;byId('attachShot').disabled=true;
+      }
+      function stopPreview() {
+        screenEpoch++;clearInterval(screenTimer);
+        screenStream?.getTracks().forEach(t=>t.stop());
+        screenStream=null; byId('localVideo').srcObject=null;
+        clearFrame(); byId('screenPanel').hidden=true; byId('livePreview').textContent='Live view · স্ক্রিন';
+      }
+      function stopExtras() {
+        stopLiveQuestions();stopPreview();questionCtrl?.abort();const rec=questionRec;questionRec=null;rec?.abort();window.speechSynthesis?.cancel();
+      }
+      window.addEventListener('pagehide',stopExtras);
+      byId('clearFrame').onclick=clearFrame;
+      byId('freezeFrame').onclick=()=>{
+        const v=byId('localVideo'),c=byId('lastFrame');
+        if (!screenStream || !v.videoWidth) return;
+        c.width=Math.min(v.videoWidth,1440);c.height=Math.round(c.width*v.videoHeight/v.videoWidth);
+        c.getContext('2d').drawImage(v,0,0,c.width,c.height);c.hidden=false;
+        byId('attachShot').checked=false;byId('attachShot').disabled=false;
+      };
+      byId('livePreview').onclick=async()=>{
+        if(screenStream){stopPreview();return;}
+        if(state.killSwitch || !navigator.mediaDevices?.getDisplayMedia){showAlert('Screen capture unavailable · স্ক্রিন দেখা যাচ্ছে না');return;}
+        const epoch=++screenEpoch;
+        try{
+          const stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:15,max:30}},audio:false,selfBrowserSurface:'exclude'});
+          if(epoch!==screenEpoch || state.killSwitch){stream.getTracks().forEach(t=>t.stop());return;}
+          screenStream=stream;
+          stream.getVideoTracks()[0].onended=stopPreview;
+          const v=byId('localVideo');v.srcObject=stream;
+          byId('screenPanel').hidden=false;byId('livePreview').textContent='Stop view · বন্ধ করুন';
+          const sample=document.createElement('canvas');sample.width=48;sample.height=27;
+          const ctx=sample.getContext('2d',{willReadFrequently:true});
+          let previous, changes=0;
+          screenTimer=setInterval(()=>{
+            if(v.readyState<2)return;
+            ctx.drawImage(v,0,0,48,27);
+            const now=ctx.getImageData(0,0,48,27).data;
+            let delta=0;
+            if(previous)for(let i=0;i<now.length;i+=4)if(Math.abs(now[i]-previous[i])+Math.abs(now[i+1]-previous[i+1])+Math.abs(now[i+2]-previous[i+2])>36)delta++;
+            if(delta>2)changes++;
+            previous=now;
+            byId('frameState').textContent='Local only · শুধু পিসিতে · '+v.videoWidth+' × '+v.videoHeight+' · Changes '+changes;
+          },250);
+        }catch(e){if(epoch===screenEpoch){stopPreview();showAlert(e.message);}}
+      };
+
+      function handleActivityEvent(ev) {
+        if(ev?.type==="native_voice" && state.nativeCaptureAbort){
+          if(ev.stage==="listening" && ev.device){try{localStorage.setItem("diDiveWorkingMic",ev.device);}catch{}}
+          if(ev.stage==="level"){
+            const dbVal = Math.max(-75, Math.round(ev.db));
+            document.getElementById("nativeMicMeter").value = dbVal;
+            const warn = (ev.clippingPct > 2) ? ' ⚠ Clip' : ((ev.dropped > 0) ? ' ⚠ Drop' : '');
+            document.getElementById("nativeMicLevel").textContent = dbVal + ' dB' + warn;
+            if (el.diagAudioStats && el.diagnosticsDrawer && el.diagnosticsDrawer.open) {
+              el.diagAudioStats.textContent = 'Live: ' + dbVal + ' dB · peak=' + Number(ev.peak||0).toFixed(3) + ' · floor=' + Number(ev.noiseFloor||0).toFixed(4) + ' · clip=' + Number(ev.clippingPct||0).toFixed(1) + '% · vad=' + Number(ev.speechProb||0).toFixed(2) + ' · frames=' + (ev.frames||0) + ' · drop=' + (ev.dropped||0);
+            }
+            return;
+          }
+          if(ev.stage==="interim"||ev.stage==="final_preview"){if(ev.transcript){el.voiceLiveText.textContent=ev.transcript;el.voiceTranscript.textContent=ev.transcript;el.agentPromptInput.value=ev.transcript;}return;}
+          if(ev.stage==="command"&&ev.transcript){el.voiceTranscript.textContent=ev.transcript;el.voiceLiveText.textContent=ev.transcript;el.agentPromptInput.value=ev.transcript;setLiveAction('Command received',true);return;}
+          el.voiceLiveText.textContent=ev.narration||"Listening";
+          setLiveAction(ev.narration||"Listening",true);
+          if(ev.stage==="transcribing"){setListeningUI(false);setBusy(true);}
+          return;
+        }
+        if (!ev || typeof ev !== 'object') return;
+        caption(ev);
+        if (ev.type === 'run_start') {
+          state.liveSteps = [];
+          renderTimeline(state.liveSteps);
+          setLiveAction(ev.narration || 'Working…', true);
+          appendLivePill(ev.narration || (ev.prompt || 'Starting'));
+        } else if (ev.type === 'step_start') {
+          const stepPrefix = ev.stepIndex && ev.totalSteps ? ('[' + ev.stepIndex + '/' + ev.totalSteps + '] ') : '';
+          const msg = stepPrefix + (ev.narration || ev.tool || 'Working…') + (ev.target ? (' → ' + ev.target) : '');
+          setLiveAction(msg, true);
+          appendLivePill(msg);
+          state.liveSteps.push({
+            step: ev.stepIndex || (state.liveSteps.length + 1),
+            tool: ev.tool || 'action',
+            label: ev.narration || ev.tool || 'Running',
+            target: ev.target || '',
+            ok: true,
+            durationMs: ev.durationMs || (state.busyStartMs ? Math.max(0, Math.round(performance.now() - state.busyStartMs)) : 0),
+            summary: 'Running…'
+          });
+          renderTimeline(state.liveSteps);
+        } else if (ev.type === 'step_done') {
+          const doneMsg = (ev.tool || 'step') + (ev.summary ? (' · ' + ev.summary) : '') + (ev.durationMs != null ? (' (' + ev.durationMs + ' ms)') : '');
+          setLiveAction(doneMsg, true);
+          const lastStep = state.liveSteps.length > 0 ? state.liveSteps[state.liveSteps.length - 1] : null;
+          if (lastStep && lastStep.tool === ev.tool) {
+            lastStep.summary = ev.summary || 'Done';
+            lastStep.durationMs = ev.durationMs != null ? ev.durationMs : lastStep.durationMs;
+            lastStep.ok = ev.ok !== false;
+            lastStep.skipped = Boolean(ev.skipped);
+          } else {
+            state.liveSteps.push({
+              step: ev.stepIndex || (state.liveSteps.length + 1),
+              tool: ev.tool || 'action',
+              label: ev.narration || ev.tool || 'Done',
+              target: ev.target || '',
+              ok: ev.ok !== false,
+              skipped: Boolean(ev.skipped),
+              durationMs: ev.durationMs || 0,
+              summary: ev.summary || 'Done'
+            });
+          }
+          renderTimeline(state.liveSteps);
+        } else if (ev.type === 'step_error' || ev.type === 'tool_blocked') {
+          const errMsg = (ev.tool || 'Action') + ': ' + (ev.error || 'blocked');
+          setLiveAction(errMsg, false);
+          appendLivePill(errMsg);
+          state.liveSteps.push({
+            step: ev.stepIndex || (state.liveSteps.length + 1),
+            tool: ev.tool || 'action',
+            label: ev.narration || ev.tool || 'Error',
+            target: ev.target || '',
+            ok: false,
+            durationMs: ev.durationMs || 0,
+            error: ev.error || 'error'
+          });
+          renderTimeline(state.liveSteps);
+        } else if (ev.type === 'run_done') {
+          setLiveAction(ev.ok === false ? 'Stopped' : 'Ready', false);
+        }
+      }
+
+      async function connectActivityStream() {
+        if (state.sseAbort) {
+          try { state.sseAbort.abort(); } catch (_e) {}
+        }
+        const ctrl = new AbortController();
+        state.sseAbort = ctrl;
+        try {
+          const res = await fetch('/api/events?stream=1', {
+            method: 'GET',
+            headers: authHeaders({ Accept: 'text/event-stream' }),
+            signal: ctrl.signal
+          });
+          if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
+          if (el.sseStatusChip) el.sseStatusChip.textContent = 'Live';
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder('utf-8');
+          let buffer = '';
+
+          while (true) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            buffer += decoder.decode(chunk.value, { stream: true });
+            const blocks = buffer.split('\n\n');
+            buffer = blocks.pop() || '';
+            for (const block of blocks) {
+              const lines = block.split(/\r?\n/);
+              let eventName = 'message';
+              const dataLines = [];
+              for (const line of lines) {
+                if (line.startsWith('event:')) eventName = line.slice(6).trim();
+                else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+              }
+              if (dataLines.length === 0) continue;
+              try {
+                const payload = JSON.parse(dataLines.join('\n'));
+                if (eventName === 'activity') handleActivityEvent(payload);
+              } catch (_e) {}
+            }
+          }
+        } catch (_err) {
+          if (el.sseStatusChip) el.sseStatusChip.textContent = 'Reconnecting…';
+        }
+        if (!ctrl.signal.aborted) {
+          setTimeout(connectActivityStream, 2500);
+        }
+      }
+
+      function setBusy(isBusy) {
+        state.busy = Boolean(isBusy);
+        syncLiveQuestions();
+        el.btnAgentRun.disabled = state.busy || state.paused || state.killSwitch || !state.connected;
+        el.btnRunDemo.disabled = state.busy || state.paused || state.killSwitch || !state.connected;
+        for (const chip of el.chipBtns) chip.disabled = state.busy || state.paused || state.killSwitch || !state.connected;
+        if (el.btnCancelRun) el.btnCancelRun.classList.toggle('visible', state.busy);
+        if (state.busyTimer) {
+          clearInterval(state.busyTimer);
+          state.busyTimer = null;
+        }
+        if (state.busy) {
+          state.busyStartMs = performance.now();
+          if (el.micBtnLabel && !state.listening) el.micBtnLabel.textContent = 'Interrupt';
+          state.busyTimer = setInterval(function () {
+            if (!state.busy) return;
+            const sec = ((performance.now() - state.busyStartMs) / 1000).toFixed(1);
+            el.btnAgentRun.textContent = sec + 's';
+          }, 250);
+        } else {
+          state.busyStartMs = 0;
+          el.btnAgentRun.textContent = 'Run';
+          if (el.micBtnLabel && !state.listening) el.micBtnLabel.textContent = 'Speak';
+        }
+      }
+
+      async function cancelActiveAgentRun() {
+        if(state.nativeCaptureAbort){stopActiveVoiceCapture(true);setBusy(false);}
+        stopExtras();
+        if (state.activeRunAbort) {
+          try { state.activeRunAbort.abort(); } catch (_e) {}
+          state.activeRunAbort = null;
+        }
+        try {
+          await apiFetch('/api/agent/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        } catch (_e) {}
+        setBusy(false);
+        setLiveAction('Cancelled', false);
+        appendLivePill('Cancelled.');
+        scheduleMicResume(280);
+      }
+
+      // Bundled voice policy (must match src/voice-policy.js). Works even if an older hub serves this HUD.
+      /* VOICE_POLICY_START */
+const DEFAULT_VOICE_TTL_MS = 20000;
+
+function isVoiceOptionExpired(options = {}) {
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  if (Number.isFinite(options.expiresAtMs)) {
+    return nowMs > options.expiresAtMs;
+  }
+  const rawIssued =
+    Number.isFinite(options.issuedAtMs) ? options.issuedAtMs
+    : Number.isFinite(options.timestampMs) ? options.timestampMs
+    : Number.isFinite(options.clientTimestampMs) ? options.clientTimestampMs
+    : typeof options.issuedAt === 'string' ? Date.parse(options.issuedAt)
+    : NaN;
+  if (!Number.isFinite(rawIssued)) return false;
+  const rawTtl = Number(options.ttlMs ?? options.maxAgeMs);
+  const ttlMs = Number.isFinite(rawTtl) && rawTtl > 0 ? Math.min(90000, rawTtl) : DEFAULT_VOICE_TTL_MS;
+  return nowMs > rawIssued + ttlMs;
+}
+
+// Shared fail-closed voice admission: explicit HUD push-to-talk passes straight to the Host Agent; hands-free requires wake word.
+function classifyVoiceInput(raw, options = {}) {
+  let text = String(raw || '').normalize('NFKC').trim();
+  const wake = /^(?:hey\s+|okay\s+|ok\s+)?(?:di[\s-]*dive|di[\s-]*drive|ডি\s*(?:আই\s*)?(?:ডাইভ|ড্রাইভ))[\s,:.!।?-]*/iu;
+  const addressed = wake.test(text);
+  if (addressed) text = text.replace(wake, '').trim();
+  const explicit = options.explicit === true;
+  if (!explicit && !addressed) return {accepted:false, reason:'wake_required'};
+  if (!text || text.length > 3000) return {accepted:false, reason:'empty_or_invalid'};
+  // Emergency voice commands take priority over noisy confidence scores and TTL gates, after wake checks.
+  if (/^(?:(?:please\s+)?(?:stop|pause|cancel|halt|freeze|abort|off|turn off|kill switch)|(?:এখন\s+)?(?:কাজ\s+)?(?:থামুন|থামো|বন্ধ করুন|বন্ধ করো|বন্ধ করেন|থামেন|স্টপ|অফ করো|অফ করুন))(?:\s+(?:করেন|করুন|করো|এখন|now|immediately|everything|all|di\s*dive|di\s*drive))?[.!?। ]*$/iu.test(text)) return {accepted:true,text,addressed,isEmergencyStop:true};
+  // Reject stale queued voice commands that arrived or finished transcribing beyond their freshness TTL.
+  if (isVoiceOptionExpired(options)) return {accepted:false, expired:true, reason:'stale_command_expired'};
+  if (/^(?:(?:please\s+)?(?:do not|don't|don’t|never)\s+[^,;.।]+|(?:কিছুই|কিছু)\s+করবেন\s+না|[^,;.।]*(?:খুলবেন|খুলো|পাঠাবেন|পাঠিও|চালাবেন|করবেন|করো|করেন)\s+না)[.!?। ]*$/iu.test(text)) return {accepted:false,reason:'negated_command'};
+  // Explicit HUD Mic / Push-to-Talk: NEVER require wake word and NEVER drop natural/open-ended speech via regexes!
+  if (explicit) return {accepted:true,text,addressed,explicit:true,source:options.source||'hud_mic'};
+  if (Number.isFinite(options.confidence) && options.confidence > 0 && options.confidence < 0.55) return {accepted:false, reason:'low_confidence'};
+  const action = /\b(?:open|undo|reload|maximize|minimize|list|close|click|type|scroll|move|launch|find|search|check|show|read|write|save|rename|create|delete|remove|install|update|fix|test|run|start|stop|pause|cancel|continue|resume|copy|paste|select|switch|navigate|refresh|download|upload|go|press|send|change|edit|build|review|correct|calculate|compute|solve|add|subtract|multiply|divide|status|progress|why|what|how|where|off)\b|(?:খুল|খোল|ঢুক|বন্ধ|ক্লিক|টাইপ|স্ক্রল|মুভ|সরান|দেখ|খুঁজ|চেক|লিখ|পড়|পড়|সেভ|রিনেম|তৈরি|ডিলিট|রিমুভ|ইনস্টল|আপডেট|ঠিক কর|টেস্ট|চালু|শুরু|থাম|বাতিল|কন্টিনিউ|কপি|পেস্ট|সিলেক্ট|বদল|যাচাই|পাঠা|হিসাব|গণনা|যোগ|বিয়োগ|বিয়োগ|গুণ|ভাগ|কাজ কর|কাজ করে|করতে|করার|লিখে|পাঠিয়ে|করুন|করেন|করো|করবে|অফ|কোথায়|কোথায়|কেন|কিভাবে|কীভাবে|কতদূর)/iu;
+  const task = /\b(?:gmail|email|inbox|app|file|folder|window|screen|browser|chrome|project|task|work|code|command|desktop|notepad|calculator|calc|excel|word|powerpoint|paint|explorer|terminal|vscode|youtube|settings|page|website|mouse|cursor|test|progress|status|error|button|tab)\b|(?:অ্যাপ|ইমেইল|জিমেইল|মেইল|ইনবক্স|ফাইল|ফোল্ডার|উইন্ডো|স্ক্রিন|ব্রাউজার|প্রজেক্ট|কাজ|কোড|কমান্ড|ডেস্কটপ|নোটপ্যাড|ক্যালকুলেটর|এক্সেল|ওয়ার্ড|ওয়ার্ড|পাওয়ারপয়েন্ট|পেইন্ট|এক্সপ্লোরার|টার্মিনাল|ইউটিউব|মাউস|কার্সর|সেটিং|পেজ|ওয়েব|ওয়েব|টেস্ট|অগ্রগতি|সমস্যা|বাটন|ট্যাব)/iu;
+  const otherAction = /(?:\u0916\u094b\u0932|\u092c\u0902\u0926|\u0916\u094b\u091c|\u0932\u093f\u0916|\u092d\u0947\u091c|\u0926\u093f\u0916|\u0915\u0930\u094b|\u0915\u0940\u091c\u093f\u090f|\u6253\u5f00|\u5173\u95ed|\u641c\u7d22|\u53d1\u9001|\u70b9\u51fb|\u5199\u5165|\u958b\u3044\u3066|\u691c\u7d22|\u9001\u4fe1|\uC5F4\uC5B4|\uAC80\uC0C9|\u0627\u0641\u062a\u062d|\u0627\u0628\u062d\u062b|\u0623\u0631\u0633\u0644|\u06a9\u06be\u0648\u0644|\u0628\u06be\u06cc\u062c|\b(?:abre|abrir|busca|buscar|envia|enviar|escribe|cierra|ouvre|ouvrir|cherche|envoie|ferme|suche|sende|schließe|öffne|apri|cerca|invia|открой|найди|отправь)\b)/iu;
+  const messageTask = /\b(?:whatsapp|telegram|message|chat|call|chrome|drive|contact|reply|mail)\b|(?:হোয়াটসঅ্যাপ|হোয়াটসঅ্যাপ|হোয়াটসাপ|মেসেজ|বার্তা|চ্যাট|কল|ক্রোম|ড্রাইভ|আইডি|কনট্যাক্ট|রিপ্লাই)/iu;
+  const spokenAction = /(?:যাও|যান|গিয়ে|গিয়ে|দাও|দিন|নাও|নিন|পাঠাতে|পাঠাইতে|পাঠাও|পাঠান|বলো|বলুন|বলেন|জানাও|জানান)/u;
+  const conversational = /^(?:hello|hi|good morning|how are you|thank you|thanks|হ্যালো|হাই|কেমন আছেন|ধন্যবাদ)[.!?। ]*$/iu;
+  const questionOnly = /^(?:why|what|how|where|কেন|কি|কী|কোথায়|কোথায়|কিভাবে|কীভাবে)/iu.test(text);
+  if (conversational.test(text)) return {accepted:false, reason:'not_a_work_command'};
+  const hasTask=task.test(text)||messageTask.test(text);
+  const hasAction=action.test(text)||otherAction.test(text)||spokenAction.test(text);
+  if (!hasAction || (questionOnly && !hasTask)) return {accepted:false, reason:'not_a_work_command'};
+  return {accepted:true,text,addressed};
+}
+if (typeof module !== 'undefined' && module.exports) module.exports = {classifyVoiceInput, isVoiceOptionExpired, DEFAULT_VOICE_TTL_MS};
+      /* VOICE_POLICY_END */
+      function admitVoice(text, meta) {
+        return typeof classifyVoiceInput === "function" ? classifyVoiceInput(text, meta) : {accepted:false,reason:"policy_unavailable"};
+      }
+      const HARD_STOP_PHRASE_RE = /^(?:(?:please\s+)?(?:stop|pause|halt|freeze|off|turn\s+off|switch\s+off|shut\s+off|power\s+off|kill(?:\s+switch)?|abort|cancel)(?:\s+(?:agent|automation|di\s*drive|this|it|work|working|now|everything|all))?|(?:turn|switch|shut|power)\s+(?:di\s*drive|it|this|everything)\s+off|(?:(?:কাজ|সব|সবকিছু|এটা|ডি\s*ড্রাইভ|di\s*drive|অটোমেশন)\s+)?(?:অফ|অফ\s*করো|অফ\s*করুন|বন্ধ|বন্ধ\s*করো|বন্ধ\s*করুন|থামো|থামুন|থামাও|থামান|স্টপ|স্টপ\s*করো|স্টপ\s*করুন|বিরতি|পজ|পজ\s*করো|ক্যানসেল|ক্যানসেল\s*করো|কিল\s*সুইচ)(?:\s+(?:করো|করুন|এখন|দাও|দিন))?)[.!?।]*$/iu;
+
+      async function executeAgentPrompt(promptText, voiceInput = null) {
+        if (voiceInput) {
+          const admission = admitVoice(promptText, voiceInput);
+          if (!admission.accepted) {el.agentPromptInput.value=voiceInput.explicit?String(promptText||""):"";el.voiceTranscript.textContent="Ignored background speech / অসংশ্লিষ্ট কথা বাদ দেওয়া হয়েছে";return;}
+          if (HARD_STOP_PHRASE_RE.test(admission.text)) {await engageHardKillSwitch("voice_stop_command");return;}
+        }
+        const clean = String(promptText || '').trim();
+        if (!clean) return;
+        if (HARD_STOP_PHRASE_RE.test(clean)) {
+          await engageHardKillSwitch('voice_stop_command');
+          return;
+        }
+        if (state.killSwitch) {
+          showAlert('DI Dive is OFF (Kill Switch active). Click "OFF — Turn ON" to re-enable it.');
+          return;
+        }
+        if (state.busy || state.paused || !state.connected) return;
+        if (state.nativeCaptureAbort) {showAlert("Finish or stop the current microphone turn before sending typed text.");return;}
+        if (el.agentPromptInput) el.agentPromptInput.value = '';
+
+        clearUtteranceBuffer();
+        stopBrowserMic();
+        if (state.recognition) {
+          const oldRecognition = state.recognition;
+          state.recognition = null;
+          try { oldRecognition.abort(); } catch (_e) {}
+          setListeningUI(false);
+        }
+
+        showAlert('');
+        appendChatBubble('user', clean);
+        el.voiceTranscript.textContent = 'Command: "' + clean + '"';
+        setBusy(true);
+        setLiveAction(clean.slice(0, 64), true);
+
+        const started = performance.now();
+        const reqCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+        state.activeRunAbort = reqCtrl;
+        try {
+          const commandId = 'tx_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+          const payload = {
+            prompt: clean,
+            commandId,
+            correlationId: commandId,
+            host: state.preferredHost || 'auto',
+            model: el.agentModelSelect ? el.agentModelSelect.value : 'flash',
+            lang: 'auto',
+            ...(voiceInput ? {voiceInput} : {})
+          };
+          updateAutoLangBadge(detectTextLang(clean));
+          if (sessionGeminiApiKey) payload.apiKey = sessionGeminiApiKey;
+
+          const endpoint = state.swarmMode && !voiceInput ? '/api/swarm/run' : '/api/agent/run';
+          const reqBody = state.swarmMode && !voiceInput
+            ? Object.assign({ goal: clean, concurrency: 4 }, payload)
+            : payload;
+          const res = await apiFetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(reqBody),
+            signal: reqCtrl ? reqCtrl.signal : undefined
+          });
+          const elapsed = Math.round(performance.now() - started);
+
+          renderTimeline((res.steps && res.steps.length) ? res.steps : state.liveSteps);
+          if (res.screenshot && res.screenshot.base64) {
+            renderScreenshotResult(res.screenshot, elapsed);
+          }
+
+          const reply = res.replyText || res.summary || (res.ok===false?'Command did not complete.':'Execution returned no result.');
+          if (res.normalizedCommand && res.normalizedCommand !== clean) {
+            appendLivePill('Normalized → ' + res.normalizedCommand);
+          }
+          if(res.ok===false&&!res.cancelled){el.agentPromptInput.value=clean;showAlert(reply);state.voiceSessionActive=false;}
+          if (res.language) {
+            state.lastDetectedBcp47 = res.language === 'bn' ? 'bn-BD' : res.language === 'hi' ? 'hi-IN' : 'en-US';
+            updateAutoLangBadge(res.language);
+          }
+          appendChatBubble('agent', reply);
+          el.voiceTranscript.textContent = reply;
+
+          const logCopy = Object.assign({}, res);
+          if (logCopy.screenshot && logCopy.screenshot.base64) {
+            logCopy.screenshot = Object.assign({}, logCopy.screenshot, {
+              base64: '<image ' + logCopy.screenshot.base64.length + ' chars>'
+            });
+          }
+          logConsole('POST /api/agent/run (' + elapsed + ' ms)', logCopy);
+          setLiveAction(res.ok===false?'Stopped · থেমেছি':'Ready (' + elapsed + ' ms)', false);
+          setBusy(false);
+          pollHealthAndTelemetry();
+          speakReply(reply, res.language);
+        } catch (err) {
+          if (err && err.name === 'AbortError') {
+            setBusy(false);
+            return;
+          }
+          const errMsg = err.message || String(err);
+          el.agentPromptInput.value=clean;state.voiceSessionActive=false;
+          showAlert(errMsg);
+          appendChatBubble('agent', 'Error: ' + errMsg);
+          logConsole('ERROR /api/agent/run', errMsg);
+          setLiveAction('Error', false);
+          setBusy(false);
+          playSoundCue('err');
+          speakReply('Command failed: ' + errMsg, 'en');
+        } finally {
+          if (state.activeRunAbort === reqCtrl) state.activeRunAbort = null;
+          if (state.busy) setBusy(false);
+          if (!state.speaking) scheduleMicResume(300);
+        }
+      }
+
+      async function executeGuidedDemo() {
+        if (state.busy) return;
+        showAlert('');
+        const isBn = String(state.lastDetectedBcp47 || '').startsWith('bn');
+        appendChatBubble('user', isBn ? 'ডেমো চালু করো' : 'Run Complete PC Demo');
+        setBusy(true);
+        setLiveAction('Running demo…', true);
+
+        const started = performance.now();
+        try {
+          const res = await apiFetch('/api/demo/run', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ openNotepad: true, lang: isBn ? 'bn-BD' : 'en-US' })
+          });
+          const elapsed = Math.round(performance.now() - started);
+          renderTimeline(res.steps || []);
+          if (res.screenshot && res.screenshot.base64) renderScreenshotResult(res.screenshot, elapsed);
+          const reply = res.replyText || res.summary || 'Demo complete.';
+          appendChatBubble('agent', reply);
+          el.voiceTranscript.textContent = reply;
+          speakReply(reply, res.language);
+          setLiveAction('Demo complete (' + elapsed + ' ms)', false);
+          pollHealthAndTelemetry();
+        } catch (err) {
+          showAlert(err.message || String(err));
+          setLiveAction('Demo error', false);
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      async function engageHardKillSwitch(reason) {
+        stopExtras();
+        clearSpeakWatchdog();
+        if ('speechSynthesis' in window) {
+          try { window.speechSynthesis.cancel(); } catch (_e) {}
+        }
+        state.speaking = false;
+        stopActiveVoiceCapture(true);
+        if (state.activeRunAbort) {
+          try { state.activeRunAbort.abort(); } catch (_e) {}
+          state.activeRunAbort = null;
+        }
+        setBusy(false);
+        state.paused = true;
+        state.killSwitch = true;
+        updateStatusUI();
+        setLiveAction('OFF · Kill Switch', false);
+        appendLivePill('Hard Kill Switch ON — DI Dive turned OFF.');
+        await postSafety({ action: 'kill', reason: reason || 'hud_kill_switch_off' });
+      }
+
+      async function postSafety(payload) {
+        try {
+          const res = await apiFetch('/api/safety', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          logConsole('POST /api/safety', res);
+          await pollHealthAndTelemetry();
+        } catch (err) {
+          showAlert(err.message);
+        }
+      }
+
+      async function callTool(tool, params) {
+        const started = performance.now();
+        try {
+          const res = await apiFetch('/api/tool', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ tool: tool, params: params || {} })
+          });
+          const elapsed = Math.round(performance.now() - started);
+          const result = (res && res.result !== undefined) ? res.result : res;
+
+          if (tool === 'desktop_screenshot') {
+            renderScreenshotResult(result, elapsed);
+          } else if (tool === 'desktop_browser_handoff' || tool === 'desktop_status') {
+            if (result && (result.hubs || result.chromeHubs || result.federatedHubs || result.chromeFederation)) {
+              updateChromeBadges(result.hubs || result.chromeHubs || result.federatedHubs || result.chromeFederation);
+            }
+          }
+          const winObj = result && (result.activeWindow || result.window);
+          if (winObj && winObj.title && el.activeWindowChip) {
+            el.activeWindowChip.textContent = winObj.title.slice(0, 44);
+          }
+
+          const sanitized = Object.assign({}, result);
+          if (typeof sanitized.base64 === 'string') {
+            sanitized.base64 = '<image ' + sanitized.base64.length + ' chars>';
+          }
+          logConsole(tool + ' (' + elapsed + ' ms)', sanitized);
+          pollHealthAndTelemetry();
+          return result;
+        } catch (err) {
+          showAlert(tool + ': ' + err.message);
+          logConsole('ERROR ' + tool, err.message);
+          return null;
+        }
+      }
+
+      function renderScreenshotResult(result, elapsedMs) {
+        if (!result) return;
+        const mime = result.mimeType || 'image/jpeg';
+        const dataUrl = result.dataUrl || (result.base64 ? ('data:' + mime + ';base64,' + result.base64) : '');
+        if (dataUrl) {
+          el.previewImage.src = dataUrl;
+          el.previewImage.style.display = 'block';
+          el.previewPlaceholder.style.display = 'none';
+        }
+        el.metaResolution.textContent = (result.width || '—') + '×' + (result.height || '—');
+        const ratio = typeof result.changeRatio === 'number'
+          ? (result.changeRatio * 100).toFixed(1) + '%'
+          : (result.delta && typeof result.delta.changeRatio === 'number' ? (result.delta.changeRatio * 100).toFixed(1) + '%' : '—');
+        el.metaDelta.textContent = 'Delta: ' + ratio;
+        const dr = result.dirtyRect || (result.delta && result.delta.dirtyRect);
+        el.metaDirty.textContent = dr ? (dr.width + '×' + dr.height) : 'Full';
+        el.metaLatency.textContent = elapsedMs + ' ms';
+      }
+
+      function setListeningUI(isOn) {
+        state.listening = Boolean(isOn);
+        el.voiceWave.classList.toggle('listening', state.listening);
+        if (el.heroVoiceWave) el.heroVoiceWave.classList.toggle('listening', state.listening);
+        if (el.voiceLiveBar) el.voiceLiveBar.classList.toggle('visible', state.listening);
+        el.btnVoiceMic.classList.toggle('is-listening', state.listening);
+        if (el.micBtnLabel) {
+          el.micBtnLabel.textContent = state.listening ? 'Listening…' : (state.busy ? 'Interrupt' : 'Speak');
+        }
+        el.btnPushToTalk.textContent = state.listening ? 'Stop Listening' : 'Push-to-Talk';
+      }
+
+      function clearUtteranceBuffer() {
+        if (state.utteranceTimer) {
+          clearTimeout(state.utteranceTimer);
+          state.utteranceTimer = null;
+        }
+        state.pendingUtterance = '';
+        state.lastInterimUtterance = '';
+        state.voiceConfidence = 0;
+        state.voiceSpeechActive = false;
+      }
+
+      function clearResumeMicTimer() {
+        if (state.resumeMicTimer) {
+          clearTimeout(state.resumeMicTimer);
+          state.resumeMicTimer = null;
+        }
+      }
+
+      function voiceSessionMayResume() {
+        return state.voiceSessionActive && (state.handsFree || state.voiceExplicitNext) &&
+          !state.paused && !state.killSwitch && (!state.voiceExplicitNext || Date.now() < state.voiceDeadline);
+      }
+      function scheduleMicResume(delayMs) {
+        clearResumeMicTimer();
+        if (!voiceSessionMayResume()) return;
+        const wait = Math.max(150, Number(delayMs) || 250);
+        state.resumeMicTimer = setTimeout(function () {
+          state.resumeMicTimer = null;
+          if (!voiceSessionMayResume() || state.listening || state.busy || state.speaking) return;
+          beginSpeechRecognitionInstance();
+        }, wait);
+      }
+
+      // A recognizer's final segment is not the end of the user's command.
+      // Only settle after a conversational pause, never while speech/interim text is active.
+      function cancelVoiceTurnTimer() {
+        if (state.utteranceTimer) clearTimeout(state.utteranceTimer);
+        state.utteranceTimer = null;
+      }
+      function finishVoiceTurn(allowInterim = false) {
+        if(allowInterim && !state.voiceExplicitNext)return;
+        if (!state.voiceSessionActive || state.busy || state.killSwitch || state.paused ||
+            (!allowInterim && (state.voiceSpeechActive || state.lastInterimUtterance))) return;
+        const spoken = (state.pendingUtterance + (allowInterim ? " "+state.lastInterimUtterance : "")).trim();
+        const meta = {explicit:state.voiceExplicitNext,source:state.voiceExplicitNext?'hud_mic':'handsfree',confidence:state.voiceConfidence};
+        if (!spoken) return;
+        clearUtteranceBuffer();
+        const admission = admitVoice(spoken,meta);
+        if (!admission.accepted) {
+          el.agentPromptInput.value = meta.explicit ? spoken : '';
+          el.voiceTranscript.textContent = meta.explicit ? 'No clear command heard. Please speak again.' : 'Background speech ignored.';
+          if (!state.listening) scheduleMicResume(180);
+          return;
+        }
+        clearResumeMicTimer();
+        state.voiceExplicitNext = false;
+        state.voiceFallbackThisTurn=false;
+        state.voiceSessionActive = state.handsFree && !state.voiceOneShot;
+        playSoundCue('heard');
+        const detected = detectTextLang(spoken);
+        state.lastDetectedBcp47 = detected;
+        updateAutoLangBadge(detected);
+        executeAgentPrompt(spoken,meta);
+      }
+      function scheduleVoiceTurn() {
+        cancelVoiceTurnTimer();
+        if (!state.pendingUtterance.trim() || state.lastInterimUtterance || state.voiceSpeechActive) return;
+        const admission = admitVoice(state.pendingUtterance,{explicit:state.voiceExplicitNext,confidence:state.voiceConfidence});
+        const isStop = admission.accepted && HARD_STOP_PHRASE_RE.test(admission.text);
+        state.utteranceTimer = setTimeout(finishVoiceTurn, isStop ? 0 : 2600);
+      }
+
+      function stopBrowserMic() {
+        state.browserMicEpoch++; state.browserMicStarting=false;
+        if(state.browserSpeechStartTimer){clearTimeout(state.browserSpeechStartTimer);state.browserSpeechStartTimer=null;}
+        if(state.browserMicMeterStop){state.browserMicMeterStop();state.browserMicMeterStop=null;}
+        if(state.browserMicStream){state.browserMicStream.getTracks().forEach(t=>t.stop());state.browserMicStream=null;}
+        document.getElementById("nativeMicMeter").value=-75;document.getElementById("nativeMicLevel").textContent="Idle";
+      }
+
+      function stopActiveVoiceCapture(endSession) {
+        stopBrowserMic();
+        if (state.nativeCaptureAbort) { state.nativeCaptureAbort.abort(); state.nativeCaptureAbort = null; }
+        if (endSession) {
+          state.voiceSessionActive = false;
+          state.voiceExplicitNext = false;
+          state.voiceDeadline = 0;
+          if (state.mediaRecorder) state.mediaRecorder.discardAudio=true;
+          clearResumeMicTimer();
+        }
+        clearUtteranceBuffer();
+        if (state.mediaRecorder && state.mediaRecorder.state !== 'inactive') {
+          try { state.mediaRecorder.stop(); } catch (_e) {}
+        }
+        if (state.recognition) {
+          try { state.recognition.abort(); } catch (_e) {}
+          state.recognition = null;
+        }
+        setListeningUI(false);
+        if (endSession) {
+          el.voiceTranscript.textContent = 'Voice stopped.';
+          setLiveAction('Ready', false);
+        }
+      }
+
+      async function acquireVoiceStream(epoch) {
+        let stream;
+        try {
+          const media=navigator.mediaDevices;
+          if(!media?.getUserMedia)throw Error("Browser microphone is unavailable.");
+          const options={echoCancellation:true,noiseSuppression:true,autoGainControl:true};
+          stream=await media.getUserMedia({audio:options});
+          if(epoch!==state.browserMicEpoch){stream.getTracks().forEach(t=>t.stop());return null;}
+          const select=document.getElementById("nativeMicSelect");
+          const explicit=select.value!=="auto";
+          const deviceName=explicit?select.selectedOptions[0]?.textContent?.replace(/ \(Default\)$/,""):localStorage.getItem("diDiveWorkingMic")||"";
+          const devices=(await media.enumerateDevices()).filter(d=>d.kind==="audioinput"&&d.deviceId!=="default"&&d.deviceId!=="communications");
+          const norm=v=>String(v||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+          const needle=norm(deviceName);
+          const selected=needle&&devices.find(d=>norm(d.label)===needle || norm(d.label).includes(needle) || needle.includes(norm(d.label))&&norm(d.label).length>5);
+          const preferred=explicit?selected:(devices.find(d=>/microphone array/i.test(d.label))||selected);
+          if(explicit&&!selected)throw Error("Selected microphone could not be matched in Chrome. Choose Auto or another device.");
+          if(preferred&&stream.getAudioTracks()[0]?.getSettings().deviceId!==preferred.deviceId){stream.getTracks().forEach(t=>t.stop());stream=await media.getUserMedia({audio:{...options,deviceId:{exact:preferred.deviceId}}});}
+          if(epoch!==state.browserMicEpoch){stream.getTracks().forEach(t=>t.stop());return null;}
+          return stream;
+        } catch(error) {
+          stream?.getTracks().forEach(track=>track.stop());
+          throw error;
+        }
+      }
+
+      async function startMultimodalAutoLangVoice() {
+        if (state.listening) {
+          stopActiveVoiceCapture(false);
+          return;
+        }
+        const tActivation = performance.now();
+        let stream = state.warmBrowserStream && state.warmBrowserStream.active && state.warmBrowserStream.getAudioTracks().some(t => t.readyState === 'live')
+          ? state.warmBrowserStream
+          : null;
+        const epoch = ++state.browserMicEpoch;
+        if (!stream) {
+          state.browserMicStarting = true;
+          setLiveAction('Connecting microphone…', true);
+          try {
+            stream = await acquireVoiceStream(epoch);
+            if (!stream) return;
+            if (!state.voiceSessionActive || state.killSwitch || state.paused) { stream.getTracks().forEach(t => t.stop()); return; }
+          } catch (err) {
+            if (epoch === state.browserMicEpoch) { state.voiceSessionActive = false; setListeningUI(false); showAlert('Microphone: ' + err.message); setLiveAction('Microphone unavailable', false); }
+            return;
+          } finally { if (epoch === state.browserMicEpoch) state.browserMicStarting = false; }
+        }
+        state.warmBrowserStream = stream;
+        state.mediaStream = stream;
+        const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '');
+        const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+        const chunks = [];
+        state.mediaRecorder = recorder;
+        const activationToStartMs = Math.max(1, Math.round(performance.now() - tActivation));
+        setListeningUI(true);
+        el.voiceLiveText.textContent = 'Listening (' + (state.activeHostLabel || 'Host Direct') + ')…';
+        setLiveAction('Listening (' + activationToStartMs + ' ms)…', true);
+
+        let audioCtx = null;
+        let vadTimer = null;
+        const startTs = Date.now();
+        let heardSpeech = false;
+        let speechOnsetTs = 0;
+        let consecutiveSpeechFrames = 0;
+        let peakRms = 0;
+        let noiseFloorSamples = [];
+        let noiseFloor = 0.001;
+        let lastVoiceTs = Date.now();
+        state.manualVoiceSend = false;
+        try {
+          audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+          const src = audioCtx.createMediaStreamSource(stream);
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 512;
+          src.connect(analyser);
+          const buf = new Float32Array(analyser.fftSize);
+          vadTimer = setInterval(function () {
+            if (recorder.state !== 'recording') return;
+            analyser.getFloatTimeDomainData(buf);
+            let sum = 0;
+            for (let i = 0; i < buf.length; i++) {
+              const v = buf[i];
+              sum += v * v;
+            }
+            const rms = Math.sqrt(sum / buf.length);
+            const db=Math.max(-75,20*Math.log10(Math.max(rms,1e-8)));
+            document.getElementById('nativeMicMeter').value=db;
+            document.getElementById('nativeMicLevel').textContent=Math.round(db)+' dB';
+            if (rms > peakRms) peakRms = rms;
+            const now = Date.now();
+            const elapsed = now - startTs;
+
+            if (elapsed <= 300) {
+              if (rms < 0.004) noiseFloorSamples.push(rms);
+              let nfSum = 0;
+              for (let j = 0; j < noiseFloorSamples.length; j++) nfSum += noiseFloorSamples[j];
+              if (noiseFloorSamples.length) noiseFloor = Math.min(0.025, nfSum / noiseFloorSamples.length);
+            }
+
+            const speechThreshold = Math.max(0.004, noiseFloor * 2.3 + 0.001);
+            if (rms > speechThreshold) {
+              consecutiveSpeechFrames += 1;
+              lastVoiceTs = now;
+              if (state.voiceExplicitNext) state.voiceDeadline = now + 90000;
+              if (consecutiveSpeechFrames >= 3 && !heardSpeech) {
+                heardSpeech = true;
+                speechOnsetTs = now;
+                el.voiceLiveText.textContent = 'Speaking…';
+                setLiveAction('Speaking…', true);
+              }
+            } else {
+              consecutiveSpeechFrames = 0;
+              if (!heardSpeech && rms < noiseFloor * 1.4) {
+                noiseFloor = noiseFloor * 0.85 + rms * 0.15;
+              }
+            }
+
+            // Adaptive silence endpointing: 1.4s short phrase (<1.8s spoken), 2.1s hesitated/compound speech (>=1.8s spoken)
+            const spokenDur = heardSpeech ? (lastVoiceTs - speechOnsetTs) : 0;
+            const adaptiveSilenceMs = spokenDur >= 1800 ? 2100 : 1400;
+            if ((heardSpeech && now - lastVoiceTs > adaptiveSilenceMs) || (!heardSpeech && elapsed > 20000) || elapsed > 90000) {
+              if (heardSpeech) setLiveAction('Dispatching to ' + (state.activeHostLabel || 'Host') + '…', true);
+              if (recorder.state !== 'inactive') { try { recorder.stop(); } catch (_e) {} }
+            }
+          }, 80);
+        } catch (_vadErr) {
+          stream.getTracks().forEach(t=>t.stop());
+          state.warmBrowserStream = null;
+          audioCtx?.close().catch(()=>{});
+          state.mediaRecorder=null;state.mediaStream=null;state.voiceSessionActive=false;
+          setListeningUI(false);setLiveAction('Audio detection unavailable',false);showAlert('Cannot start audio detection. Please retry.');return;
+        }
+
+        recorder.ondataavailable = function (ev) {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+
+        recorder.onstop = async function () {
+          if (vadTimer) clearInterval(vadTimer);
+          if (audioCtx) { try { audioCtx.close(); } catch (_e) {} }
+          // Keep warmBrowserStream alive during session for <15ms next-turn startup unless session/killSwitch ended
+          if (recorder.discardAudio || state.killSwitch || state.paused) {
+            try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (_e) {}
+            state.warmBrowserStream = null;
+          }
+          state.mediaRecorder = null;
+          state.mediaStream = null;
+          setListeningUI(false);
+
+          document.getElementById('nativeMicMeter').value=-75;document.getElementById('nativeMicLevel').textContent='Idle';
+          if (recorder.discardAudio || state.paused || state.killSwitch || !state.voiceSessionActive) return;
+          const wasManualSend = Boolean(state.manualVoiceSend);
+          state.manualVoiceSend = false;
+          const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+          if (blob.size < 600 || state.killSwitch) { setLiveAction('Ready', false); if (voiceSessionMayResume()) scheduleMicResume(250); return; }
+
+          if (!heardSpeech && !wasManualSend) {
+            el.voiceTranscript.textContent = 'No speech detected — tap Mic and speak clearly.';
+            setLiveAction('Ready', false);
+            if (voiceSessionMayResume() && !state.speaking) {
+              scheduleMicResume(250);
+            }
+            return;
+          }
+
+          setBusy(true);
+          setLiveAction('Executing via ' + (state.activeHostLabel || 'Host Agent') + '…', true);
+          const started = performance.now();
+          const totalCaptureMs = Math.max(activationToStartMs, Date.now() - startTs);
+          const trackLabel = (stream.getAudioTracks && stream.getAudioTracks()[0] && stream.getAudioTracks()[0].label) || 'browser_mic';
+          const reqCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+          state.activeRunAbort = reqCtrl;
+          try {
+            const dataUrl = await new Promise(function (resolve, reject) {
+              const fr = new FileReader();
+              fr.onloadend = function () { resolve(fr.result); };
+              fr.onerror = reject;
+              fr.readAsDataURL(blob);
+            });
+            const voiceEndpoint = (state.zeroApiKeyReady || state.antigravityRunning || state.hdAudioVoice) ? '/api/voice/command' : '/api/voice/transcribe';
+            const isExp = Boolean(state.voiceExplicitNext || wasManualSend);
+            const voiceInput = { explicit: isExp, source: isExp ? 'hud_mic' : 'handsfree' };
+            const commandId = 'hd_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+            const vRes = await apiFetch(voiceEndpoint, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                audioBase64: String(dataUrl || ''),
+                voiceInput,
+                commandId,
+                correlationId: commandId,
+                host: state.preferredHost || 'auto',
+                clientCaptureTimings: { activationToStartMs, totalCaptureMs, device: trackLabel },
+                mimeType: blob.type || 'audio/webm',
+                model: el.agentModelSelect ? el.agentModelSelect.value : 'flash',
+                apiKey: sessionGeminiApiKey || undefined
+              }),
+              signal: reqCtrl ? reqCtrl.signal : undefined
+            });
+            const elapsed = Math.round(performance.now() - started);
+            if (vRes?.ignored || (vRes?.ok===false && !vRes?.transcript && !vRes?.cancelled && !vRes?.blocked)) {
+              if (state.voiceExplicitNext) { state.voiceSessionActive=false;state.voiceExplicitNext=false;setListeningUI(false);appendChatBubble('agent',vRes.summary||'No clear command heard.');setLiveAction('Please speak again',false);return; }
+              el.voiceTranscript.textContent = 'Not a clear command. Still listening / অস্পষ্ট কমান্ড, শুনছি';
+              setBusy(false);scheduleMicResume(250);return;
+            }
+            state.voiceExplicitNext = false;
+            state.voiceSessionActive = state.handsFree && !state.voiceOneShot;
+            setListeningUI(false);
+            if (vRes && vRes.transcript) {
+              appendChatBubble('user', vRes.transcript);
+              if (vRes.correctedTranscript && vRes.correctedTranscript!==vRes.transcript) appendLivePill('→ '+vRes.correctedTranscript);
+            } else {
+              appendChatBubble('user', '🎙 Voice Command → ' + (state.activeHostLabel || 'Host'));
+            }
+            if (voiceEndpoint === '/api/voice/transcribe' && vRes?.transcript) {
+              setBusy(false);
+              await executeAgentPrompt(vRes.transcript,voiceInput);
+              return;
+            }
+            const reply = vRes?.replyText || vRes?.summary || 'No response · উত্তর পাওয়া যায়নি';
+            appendChatBubble('agent', reply);
+            el.voiceTranscript.textContent = reply;
+            renderTimeline(vRes?.steps || state.liveSteps);
+            setLiveAction(vRes.ok===false?'Stopped · থেমেছি':'Ready (' + elapsed + ' ms)', false);
+            setBusy(false);
+            pollHealthAndTelemetry();
+            speakReply(reply, vRes?.language || vRes?.detectedLang);
+          } catch (err) {
+            if (!(err && err.name === 'AbortError')) {
+              showAlert('Voice failed: ' + err.message);
+            }
+            setLiveAction('Ready', false);
+            setBusy(false);
+          } finally {
+            if (state.activeRunAbort === reqCtrl) state.activeRunAbort = null;
+            if (state.busy) setBusy(false);
+          }
+
+          if (state.voiceSessionActive && state.handsFree && !state.paused && !state.killSwitch && !state.speaking) {
+            scheduleMicResume(400);
+          }
+        };
+
+        recorder.start(160);
+      }
+
+      async function startNativeVoice() {
+        if(state.listening || state.busy || state.nativeCaptureAbort)return;
+        const ctrl=new AbortController();
+        state.nativeCaptureAbort=ctrl;
+        const isExp = Boolean(state.voiceExplicitNext);
+        const voiceInput={explicit:isExp, source:isExp ? 'hud_mic' : 'handsfree'};
+        setListeningUI(true);
+        el.voiceTranscript.textContent='Direct Host Microphone (' + (state.activeHostLabel || 'Local Host') + '): speak naturally in বাংলা, English, or Banglish.';
+        setLiveAction('Listening via warm microphone…',true);
+        el.voiceLiveText.textContent='Listening…';
+        try {
+          const commandId = 'nv_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+          const result=await apiFetch('/api/voice/native/command',{
+            method:'POST',headers:{'Content-Type':'application/json'},signal:ctrl.signal,
+            body:JSON.stringify({voiceInput,commandId,correlationId:commandId,host:state.preferredHost||'auto',languageHint:state.speechHintLocale==='en-US'?'en':'auto',device:document.getElementById("nativeMicSelect").value,apiKey:sessionGeminiApiKey||undefined,model:el.agentModelSelect?.value})
+          });
+          if(ctrl.signal.aborted)return;
+          if(result.voiceUnavailable){
+            state.voiceFallbackThisTurn=true;showAlert(result.summary+" Browser speech fallback for this turn. Please repeat your command.");appendChatBubble("agent",result.summary);
+          }else if(result.ignored){
+            appendChatBubble("agent",result.summary||"No intelligible command.");
+            el.voiceTranscript.textContent=result.summary||'Unclear or unrelated speech ignored.';
+          }else if(result.duplicate){
+            el.voiceTranscript.textContent='Duplicate command suppressed.';
+          }else{
+            state.voiceExplicitNext=false;
+            state.voiceSessionActive=state.handsFree&&!state.voiceOneShot;
+            if(result.transcript){appendChatBubble('user',result.transcript);el.agentPromptInput.value=result.ok===false?result.transcript:'';}
+            else{appendChatBubble('user','🎙 Voice Command → ' + (state.activeHostLabel || 'Host'));}
+            const reply=result.replyText||result.summary||'No response.';
+            appendChatBubble('agent',reply);
+            el.voiceTranscript.textContent=reply;
+            if(result.ok===false){showAlert(reply);state.voiceSessionActive=false;}
+            if(result.voiceEngine)appendLivePill('Voice engine: '+result.voiceEngine);
+            renderTimeline(result.steps||state.liveSteps);
+            speakReply(reply,result.language||result.detectedLang);
+          }
+        }catch(error){
+          if(!ctrl.signal.aborted){
+            showAlert('Direct Voice: '+error.message+' — switch voice mode if needed.');
+            if(!state.handsFree)state.voiceSessionActive=false;
+          }
+        }finally{
+          if(state.nativeCaptureAbort===ctrl){
+            state.nativeCaptureAbort=null;setListeningUI(false);setBusy(false);document.getElementById('nativeMicMeter').value=-75;document.getElementById('nativeMicLevel').textContent='Idle';setLiveAction('Ready',false);
+            if(voiceSessionMayResume()&&!state.speaking)scheduleMicResume(400);
+          }
+        }
+      }
+
+      async function dispatchBackupVoiceBlob(blob, explicitTurn) {
+        if (!blob || blob.size < 800 || state.killSwitch || state.paused || state.busy) return;
+        setBusy(true);
+        setLiveAction('Understanding HD voice backup…', true);
+        const started = performance.now();
+        const reqCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+        state.activeRunAbort = reqCtrl;
+        try {
+          const dataUrl = await new Promise(function (resolve, reject) {
+            const fr = new FileReader();
+            fr.onloadend = function () { resolve(fr.result); };
+            fr.onerror = reject;
+            fr.readAsDataURL(blob);
+          });
+          const commandId = 'vb_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+          const vRes = await apiFetch('/api/voice/command', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              audioBase64: String(dataUrl || ''),
+              voiceInput: { explicit: Boolean(explicitTurn) },
+              commandId,
+              correlationId: commandId,
+              mimeType: blob.type || 'audio/webm',
+              lang: state.speechHintLocale === 'en-US' ? 'en-US' : 'auto',
+              model: el.agentModelSelect ? el.agentModelSelect.value : 'flash',
+              apiKey: sessionGeminiApiKey || undefined
+            }),
+            signal: reqCtrl ? reqCtrl.signal : undefined
+          });
+          const elapsed = Math.round(performance.now() - started);
+          state.voiceExplicitNext = false;
+          state.voiceSessionActive = state.handsFree && !state.voiceOneShot;
+          if (vRes?.ignored) {
+            el.voiceTranscript.textContent = vRes.summary || 'No clear command heard.';
+            setLiveAction('Ready', false);
+            return;
+          }
+          if (vRes?.transcript) appendChatBubble('user', vRes.transcript);
+          const reply = vRes?.replyText || vRes?.summary || 'Completed.';
+          appendChatBubble('agent', reply);
+          el.voiceTranscript.textContent = reply;
+          renderTimeline(vRes?.steps || state.liveSteps);
+          setLiveAction(vRes?.ok === false ? 'Stopped · থেমেছি' : 'Ready (' + elapsed + ' ms)', false);
+          pollHealthAndTelemetry();
+          speakReply(reply, vRes?.language || vRes?.detectedLang);
+        } catch (err) {
+          if (!(err && err.name === 'AbortError')) showAlert('Voice backup failed: ' + err.message);
+          setLiveAction('Ready', false);
+        } finally {
+          if (state.activeRunAbort === reqCtrl) state.activeRunAbort = null;
+          setBusy(false);
+          if (voiceSessionMayResume() && !state.speaking) scheduleMicResume(400);
+        }
+      }
+
+      async function beginSpeechRecognitionInstance() {
+        if (!state.connected || state.paused || questionRec || state.browserMicStarting || state.listening || state.busy || state.speaking || state.killSwitch) return;
+        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+        const hasCloudStreaming = Boolean(state.realtimeCloudSttAvailable || sessionGeminiApiKey);
+        const preferNativeTurn =
+          !state.legacyAudioBridge &&
+          !state.voiceFallbackThisTurn &&
+          state.nativeVoice &&
+          (
+            state.voiceEngineMode === 'smart' && (state.zeroApiKeyReady || hasCloudStreaming || !SpeechRec)
+          ) &&
+          (state.zeroApiKeyReady || state.localVoiceModel || state.geminiApiConfigured || state.openaiTranscriptionConfigured || state.antigravityRunning || sessionGeminiApiKey);
+        if (preferNativeTurn) { startNativeVoice(); return; }
+        const canHdAudioOnly = Boolean(!state.voiceFallbackThisTurn && state.voiceEngineMode === 'native_hd' && (state.zeroApiKeyReady || state.localVoiceModel || state.antigravityRunning || state.geminiApiConfigured || sessionGeminiApiKey) && navigator.mediaDevices && typeof MediaRecorder !== 'undefined');
+        if (canHdAudioOnly) {
+          startMultimodalAutoLangVoice();
+          return;
+        }
+        if (!SpeechRec) {
+          if ((state.geminiApiConfigured || state.antigravityRunning || sessionGeminiApiKey) && navigator.mediaDevices && typeof MediaRecorder !== 'undefined') {
+            startMultimodalAutoLangVoice();
+            return;
+          }
+          showAlert('Browser speech capture unavailable here.');
+          state.voiceSessionActive = false;
+          setListeningUI(false);
+          return;
+        }
+
+        const rec = new SpeechRec();
+        let recognitionFailed=false;
+        const epoch=++state.browserMicEpoch;state.browserMicStarting=true;
+        let stream=null;
+        let backupRecorder=null;
+        const backupChunks=[];
+        let backupHeardFrames=0;
+        let backupNoiseFloor=0.002;
+        try {
+          stream=await acquireVoiceStream(epoch);
+          if(!stream)return;
+          state.browserMicStream=stream;state.browserMicStarting=false;
+          const track=stream.getAudioTracks()[0];if(!track||track.readyState!=="live")throw Error("Microphone has no active audio track.");
+          const ctx=new (window.AudioContext||window.webkitAudioContext)();
+          const analyser=ctx.createAnalyser();analyser.fftSize=1024;ctx.createMediaStreamSource(stream).connect(analyser);
+          const samples=new Float32Array(analyser.fftSize);
+          let sampleTick=0;
+          const timer=setInterval(()=>{
+            analyser.getFloatTimeDomainData(samples);
+            const rms=Math.sqrt(samples.reduce((sum,v)=>sum+v*v,0)/samples.length);
+            sampleTick+=1;
+            if(sampleTick<=4&&rms<0.01)backupNoiseFloor=backupNoiseFloor*0.6+rms*0.4;
+            if(rms>Math.max(0.005,backupNoiseFloor*2.4))backupHeardFrames+=1;
+            const db=Math.max(-75,20*Math.log10(Math.max(rms,0.000001)));
+            document.getElementById("nativeMicMeter").value=db;
+            document.getElementById("nativeMicLevel").textContent=Math.round(db)+" dB";
+          },120);
+          if (state.voiceEngineMode === 'smart' && typeof MediaRecorder !== 'undefined' && (state.antigravityRunning || sessionGeminiApiKey)) {
+            try {
+              const bMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '';
+              backupRecorder = bMime ? new MediaRecorder(stream, { mimeType: bMime }) : new MediaRecorder(stream);
+              backupRecorder.ondataavailable = function (e) { if (e.data && e.data.size > 0) backupChunks.push(e.data); };
+              backupRecorder.start(250);
+            } catch (_mrErr) { backupRecorder = null; }
+          }
+          state.browserMicMeterStop=()=>{
+            clearInterval(timer);
+            if (backupRecorder && backupRecorder.state !== 'inactive') { try { backupRecorder.stop(); } catch (_e) {} }
+            ctx.close().catch(()=>{});
+          };
+          el.voiceLiveText.textContent="Microphone: "+track.label;
+        }catch(err){if(stream)stream.getTracks().forEach(t=>t.stop());if(epoch===state.browserMicEpoch){stopBrowserMic();state.voiceSessionActive=false;setListeningUI(false);showAlert("Microphone: "+err.message);}return;}
+        rec.lang = state.speechHintLocale || 'bn-BD';
+        rec.interimResults = true;
+        rec.continuous = true;
+        rec.maxAlternatives = 1;
+        state.recognition = rec;
+        setListeningUI(true);
+        const modeHint = rec.lang === 'en-US' ? 'English' : 'বাংলা + EN';
+        el.voiceLiveText.textContent='Microphone connected. Connecting speech recognition...';
+        el.voiceTranscript.textContent=el.voiceLiveText.textContent;
+        setLiveAction(el.voiceLiveText.textContent,true);
+        rec.onstart=function(){
+          if(state.recognition!==rec)return;
+          if(state.browserSpeechStartTimer){clearTimeout(state.browserSpeechStartTimer);state.browserSpeechStartTimer=null;}
+          const label=stream.getAudioTracks()[0]?.label||'Microphone';
+          el.voiceLiveText.textContent='Listening ('+modeHint+') · '+label;
+          el.voiceTranscript.textContent=el.voiceLiveText.textContent;
+          setLiveAction('Speech service ready · '+label,true);
+        };
+        state.browserSpeechStartTimer=setTimeout(()=>{
+          if(state.recognition!==rec)return;
+          state.recognition=null;try{rec.abort();}catch{}stopBrowserMic();setListeningUI(false);state.voiceSessionActive=false;state.voiceExplicitNext=false;
+          showAlert('Microphone connected but speech recognition did not start. Switch voice provider or retry.');
+          setLiveAction('Speech provider unavailable',false);
+        },10000);
+        
+        rec.onspeechstart = function () {
+          if (state.recognition !== rec) return;
+          state.voiceSpeechActive = true;
+          if (state.voiceExplicitNext) state.voiceDeadline = Date.now()+90000;
+          cancelVoiceTurnTimer();
+        };
+        rec.onspeechend = function () {
+          if (state.recognition !== rec) return;
+          state.voiceSpeechActive = false;
+          scheduleVoiceTurn();
+        };
+
+        rec.onresult = function (ev) {
+          if (state.recognition !== rec || !state.voiceSessionActive) return;
+          state.consecutiveMicErrors = 0;
+          if (state.voiceExplicitNext) state.voiceDeadline = Date.now()+90000;
+          let interim = '';
+          let newFinal = '';
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            const chunk = ev.results[i][0].transcript;
+            if (ev.results[i].isFinal) {
+              newFinal += ' ' + chunk;
+              state.voiceConfidence = ev.results[i][0].confidence || 0;
+            } else interim += ' ' + chunk;
+          }
+          if (newFinal.trim()) state.pendingUtterance = (state.pendingUtterance+' '+newFinal.trim()).trim();
+          state.lastInterimUtterance = interim.trim();
+          const combinedPreview = (state.pendingUtterance+' '+state.lastInterimUtterance).trim();
+          if (combinedPreview) {
+            el.voiceLiveText.textContent = combinedPreview;
+            el.voiceTranscript.textContent = combinedPreview;
+            el.agentPromptInput.value = combinedPreview;
+          }
+          scheduleVoiceTurn();
+          if(state.voiceSpeechActive && state.pendingUtterance && !state.lastInterimUtterance){
+            cancelVoiceTurnTimer();
+            state.utteranceTimer=setTimeout(()=>{state.voiceSpeechActive=false;finishVoiceTurn();},3200);
+          }
+        };
+
+        rec.onerror = function (ev) {
+          if(state.recognition!==rec)return;
+          recognitionFailed=true;
+          if(state.browserSpeechStartTimer){clearTimeout(state.browserSpeechStartTimer);state.browserSpeechStartTimer=null;}
+          if (ev.error === 'aborted' || ev.error === 'no-speech') return;
+          if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+            state.voiceSessionActive = false;state.voiceExplicitNext=false;
+            state.handsFree = false;
+            el.btnToggleHandsFree.setAttribute('aria-pressed', 'false');
+            el.btnToggleHandsFree.textContent = 'Continuous: OFF';
+            showAlert('Microphone permission blocked: ' + ev.error);
+            state.recognition=null;try{rec.abort();}catch{}stopBrowserMic();setListeningUI(false);
+            return;
+          }
+          state.consecutiveMicErrors += 1;
+          showAlert('Browser speech service: '+ev.error+'. Captured text remains editable.');
+          if(['network','audio-capture','language-not-supported'].includes(ev.error)||state.consecutiveMicErrors>=3){state.voiceSessionActive=false;state.voiceExplicitNext=false;}
+        };
+
+        rec.onend = function () {
+          // An aborted or superseded recognizer must not change the current microphone.
+          if (state.recognition !== rec) return;
+          state.recognition = null;
+          const wasExplicitTurn = Boolean(state.voiceExplicitNext);
+          const hadAnyText = Boolean((state.pendingUtterance || '').trim() || (state.lastInterimUtterance || '').trim());
+          const canUseBackup = Boolean(backupChunks.length > 0 && backupHeardFrames >= 3 && !hadAnyText && state.voiceSessionActive && !state.paused && !state.killSwitch && (state.antigravityRunning || sessionGeminiApiKey));
+          stopBrowserMic();
+          setListeningUI(false);
+          state.voiceSpeechActive = false;
+          if (canUseBackup) {
+            const backupBlob = new Blob(backupChunks, { type: (backupRecorder && backupRecorder.mimeType) || 'audio/webm' });
+            clearUtteranceBuffer();
+            dispatchBackupVoiceBlob(backupBlob, wasExplicitTurn);
+            return;
+          }
+          if(recognitionFailed){clearUtteranceBuffer();if(voiceSessionMayResume())scheduleMicResume(400);return;}
+          if (state.lastInterimUtterance) {
+            if(state.voiceSessionActive && state.voiceExplicitNext && !recognitionFailed){
+              cancelVoiceTurnTimer();
+              state.utteranceTimer=setTimeout(()=>finishVoiceTurn(true),350);
+              return;
+            }
+            clearUtteranceBuffer();
+            el.agentPromptInput.value='';
+            el.voiceTranscript.textContent='Incomplete or unaddressed audio ignored. Please repeat the command.';
+          } else if (!state.voiceSessionActive) {
+            cancelVoiceTurnTimer();
+            if(state.pendingUtterance)el.agentPromptInput.value=state.pendingUtterance;
+          } else if (!state.utteranceTimer) {
+            scheduleVoiceTurn();
+          }
+          if (voiceSessionMayResume() && !state.busy && !state.speaking) {
+            scheduleMicResume(Math.min(2000, 180 + state.consecutiveMicErrors * 350));
+          } else if (state.voiceExplicitNext) {
+            stopActiveVoiceCapture(true);
+          }
+        };
+
+        try {
+          rec.start(stream.getAudioTracks()[0]);
+        } catch (_trackErr) {
+          try {
+            rec.start();
+          } catch (err) {
+            state.recognition = null;stopBrowserMic();
+            setListeningUI(false);state.voiceSessionActive=false;
+            showAlert('Browser speech recognition could not start: '+err.message);
+          }
+        }
+      }
+
+      async function startVoiceRecognition(forceOneShot) {
+        state.voiceFallbackThisTurn=false;
+        if (questionRec && !autoQuestion) return;
+        if (state.paused || state.killSwitch || !state.connected) return;
+        if (state.busy) {await cancelActiveAgentRun();clearResumeMicTimer();state.voiceSessionActive=false;}
+        if (state.speaking && 'speechSynthesis' in window) {
+          try { window.speechSynthesis.cancel(); } catch (_e) {}
+          clearSpeakWatchdog();
+          state.speaking = false;
+        }
+        if (!forceOneShot && (state.voiceSessionActive || state.listening)) {
+          stopActiveVoiceCapture(true);
+          return;
+        }
+        if (forceOneShot && state.listening) {
+          stopActiveVoiceCapture(true);
+          return;
+        }
+        state.consecutiveMicErrors = 0;
+        state.voiceExplicitNext = true;
+        state.voiceOneShot = Boolean(forceOneShot);
+        state.voiceDeadline = Date.now()+90000;
+        state.voiceSessionActive = true;
+        playSoundCue('start');
+        beginSpeechRecognitionInstance();
+      }
+
+      el.agentForm.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        const prompt = el.agentPromptInput.value.trim();
+        if (!prompt) return;
+        executeAgentPrompt(prompt);
+      });
+
+      el.btnCancelRun.addEventListener('click', cancelActiveAgentRun);
+      el.btnSendVoiceNow.addEventListener('click', function () {
+        if(state.nativeCaptureAbort){apiFetch('/api/voice/native/finish',{method:'POST'}).catch(e=>showAlert(e.message));return;}
+        if (state.mediaRecorder && state.mediaRecorder.state === 'recording') {
+          state.manualVoiceSend = true;
+          stopActiveVoiceCapture(false);
+          return;
+        }
+        const textNow = [state.pendingUtterance,state.lastInterimUtterance].filter(Boolean).join(" ").trim();
+        if (!textNow) return;
+        // Send is an explicit user action; include the latest interim words.
+        clearUtteranceBuffer();
+        clearResumeMicTimer();
+        state.voiceExplicitNext = false;
+        state.voiceSessionActive = state.handsFree && !state.voiceOneShot;
+        executeAgentPrompt(textNow,{explicit:true,source:'hud_mic'});
+      });
+
+      document.getElementById("nativeMicSelect").addEventListener("change",e=>{try{localStorage.setItem("diDiveMic",e.target.value);}catch{} if(state.warmBrowserStream){try{state.warmBrowserStream.getTracks().forEach(t=>t.stop());}catch(_e){} state.warmBrowserStream=null;} if(state.listening){stopActiveVoiceCapture(true);showAlert("Microphone changed. Tap Mic to begin.");}});
+      if (el.hostSelectorSelect) {
+        el.hostSelectorSelect.addEventListener('change', async function (ev) {
+          const nextHost = ev.target.value || 'auto';
+          try {
+            const res = await apiFetch('/api/hosts/select', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ host: nextHost })
+            });
+            state.preferredHost = res.preferredHost || nextHost;
+            state.activeHost = res.activeHost || null;
+            state.activeHostLabel = res.activeHostLabel || '';
+            state.zeroApiKeyReady = Boolean(res.zeroApiKeyReady);
+            state.supportsAudioInput = Boolean(res.supportsAudioInput);
+            if (res.hosts) state.hostsMap = res.hosts;
+            appendLivePill('AI Host: ' + (state.activeHostLabel || state.preferredHost) + (state.zeroApiKeyReady ? ' (Zero-Key Ready)' : ''));
+            pollHealthAndTelemetry();
+          } catch (err) {
+            showAlert('Host switch failed: ' + err.message);
+          }
+        });
+      }
+      if (el.btnToggleVoiceEngine) {
+        const engineLabel = function (m) {
+          return m === 'native_hd' ? 'Voice: Fast WebAudio' : (m === 'browser' ? 'Voice: Browser STT' : 'Voice: Host Direct');
+        };
+        el.btnToggleVoiceEngine.setAttribute('aria-pressed', String(state.voiceEngineMode !== 'browser'));
+        el.btnToggleVoiceEngine.textContent = engineLabel(state.voiceEngineMode);
+        el.btnToggleVoiceEngine.addEventListener('click', function () {
+          const order = ['smart', 'native_hd', 'browser'];
+          const next = order[(order.indexOf(state.voiceEngineMode) + 1) % order.length];
+          state.voiceEngineMode = next;
+          state.hdAudioVoice = next !== 'browser';
+          try {
+            localStorage.setItem('diDiveVoiceEngineModeV3', next);
+            localStorage.setItem('diDiveVoiceEnginePreferenceV2', state.hdAudioVoice ? 'smart' : 'browser');
+          } catch (_e) {}
+          el.btnToggleVoiceEngine.setAttribute('aria-pressed', String(state.hdAudioVoice));
+          el.btnToggleVoiceEngine.textContent = engineLabel(next);
+          if (state.listening) {
+            stopActiveVoiceCapture(false);
+            scheduleMicResume(180);
+          }
+        });
+      }
+      if ('speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.getVoices();
+          window.speechSynthesis.addEventListener?.('voiceschanged', function () { window.speechSynthesis.getVoices(); });
+        } catch (_e) {}
+      }
+
+      if (el.btnToggleSwarm) {
+        el.btnToggleSwarm.addEventListener('click', function () {
+          state.swarmMode = !state.swarmMode;
+          el.btnToggleSwarm.setAttribute('aria-pressed', String(state.swarmMode));
+          el.btnToggleSwarm.textContent = 'Swarm: ' + (state.swarmMode ? 'ON (4x)' : 'OFF');
+        });
+      }
+
+      el.autoLangPill.addEventListener('click', function () {
+        state.speechHintLocale = state.speechHintLocale === 'en-US' ? 'bn-BD' : 'en-US';
+        updateAutoLangBadge(state.speechHintLocale);
+        if (state.listening) {
+          stopActiveVoiceCapture(false);
+          scheduleMicResume(180);
+        }
+      });
+
+      if (el.apiKeyDrawer && el.sessionApiKeyInput) {
+        el.apiKeyDrawer.addEventListener('toggle', function () {
+          el.sessionApiKeyInput.disabled = !el.apiKeyDrawer.open;
+        });
+      }
+
+      // Continuous-mode watchdog: if mic ever went idle after a reply/error, revive it automatically
+      setInterval(function () {
+        if (!state.voiceSessionActive || !state.handsFree || state.paused || state.killSwitch || state.busy || state.listening) return;
+        if (state.speaking && 'speechSynthesis' in window && !window.speechSynthesis.speaking && !window.speechSynthesis.pending) {
+          state.speaking = false;
+        }
+        if (!state.speaking && !state.resumeMicTimer) {
+          beginSpeechRecognitionInstance();
+        }
+      }, 2200);
+
+      document.addEventListener('keydown', function (ev) {
+        if (ev.altKey && !ev.ctrlKey && !ev.shiftKey && String(ev.key || '').toLowerCase() === 'm') {
+          ev.preventDefault();
+          startVoiceRecognition(false);
+        }
+      });
+
+      el.btnRunDemo.addEventListener('click', executeGuidedDemo);
+      el.btnVoiceMic.addEventListener('click', function () { startVoiceRecognition(false); });
+      el.btnPushToTalk.addEventListener('click', function () { startVoiceRecognition(true); });
+
+      el.chipBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          executeAgentPrompt(btn.getAttribute('data-prompt') || btn.textContent);
+        });
+      });
+
+      el.btnToggleSpeak.addEventListener('click', function () {
+        state.speakReplies = !state.speakReplies;
+        el.btnToggleSpeak.setAttribute('aria-pressed', String(state.speakReplies));
+        el.btnToggleSpeak.textContent = state.speakReplies ? 'Speak Replies' : 'Silent';
+        if (!state.speakReplies && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+      });
+
+      el.btnToggleHandsFree.addEventListener('click', function () {
+        state.handsFree = !state.handsFree;
+        el.btnToggleHandsFree.setAttribute('aria-pressed', String(state.handsFree));
+        el.btnToggleHandsFree.textContent = 'Continuous: ' + (state.handsFree ? 'ON' : 'OFF');
+        if (state.handsFree) {
+          state.voiceExplicitNext = false;
+          state.voiceOneShot = false;
+          state.voiceSessionActive = true;
+          if (!state.listening && !state.busy && !state.speaking) beginSpeechRecognitionInstance();
+        } else {
+          stopActiveVoiceCapture(true);
+        }
+      });
+
+      el.sessionApiKeyInput.addEventListener('input', function () {
+        sessionGeminiApiKey = el.sessionApiKeyInput.value.trim();
+        el.apiKeyStatusChip.textContent = sessionGeminiApiKey ? 'Session Key' : 'Local / Subscription';
+      });
+
+      el.btnClearApiKey.addEventListener('click', function () {
+        sessionGeminiApiKey = '';
+        el.sessionApiKeyInput.value = '';
+        el.apiKeyStatusChip.textContent = 'Local / Subscription';
+      });
+
+      el.emergencyBtn.addEventListener('click', function () {
+        const isStopped = state.paused || state.killSwitch;
+        if (isStopped) {
+          showAlert('');
+          postSafety({ action: 'resume', reason: 'hud_turn_on' });
+        } else {
+          engageHardKillSwitch('hud_kill_switch_off');
+        }
+      });
+
+      el.modeBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          postSafety({ action: 'set_mode', mode: btn.dataset.mode, reason: 'hud_mode_switch' });
+        });
+      });
+
+      el.btnToggleSom.addEventListener('click', function () {
+        state.setOfMarks = !state.setOfMarks;
+        el.btnToggleSom.setAttribute('aria-pressed', String(state.setOfMarks));
+        el.btnToggleSom.textContent = 'Set-of-Marks: ' + (state.setOfMarks ? 'ON' : 'OFF');
+      });
+
+      el.btnToggleDelta.addEventListener('click', function () {
+        state.deltaOnly = !state.deltaOnly;
+        el.btnToggleDelta.setAttribute('aria-pressed', String(state.deltaOnly));
+        el.btnToggleDelta.textContent = 'Delta Crop: ' + (state.deltaOnly ? 'ON' : 'OFF');
+      });
+
+      el.btnCaptureNow.addEventListener('click', function () {
+        callTool('desktop_screenshot', { annotateSom: state.setOfMarks, deltaOnly: state.deltaOnly });
+      });
+
+      el.btnTestOverlay.addEventListener('click', function () {
+        callTool('desktop_annotate', {
+          banner: 'DI Dive Overlay Active',
+          kind: 'box',
+          label: 'Target',
+          x: 80,
+          y: 80,
+          width: 420,
+          height: 100,
+          durationMs: 2200
+        });
+      });
+
+      el.btnClearOverlay.addEventListener('click', function () {
+        callTool('desktop_annotate', { clear: true });
+      });
+
+      el.btnRefreshFederation.addEventListener('click', function () {
+        callTool('desktop_browser_handoff', {});
+      });
+
+      el.btnSpeakStatus.addEventListener('click', function () {
+        const isBn = String(state.lastDetectedBcp47 || '').startsWith('bn');
+        const msg = isBn
+          ? ('DI Dive এখন ' + el.statusText.textContent + ' অবস্থায় আছে।')
+          : ('DI Dive is ' + el.statusText.textContent + ' in ' + state.mode.replace('_', ' ') + ' mode.');
+        const prev = state.speakReplies;
+        state.speakReplies = true;
+        speakReply(msg, isBn ? 'bn' : 'en');
+        state.speakReplies = prev;
+      });
+
+      el.btnRefreshVoice.addEventListener('click', loadVoiceConfig);
+      if (el.diagnosticsDrawer) {
+        el.diagnosticsDrawer.addEventListener('toggle', function () {
+          if (el.diagnosticsDrawer.open) loadVoiceDiagnostics();
+        });
+      }
+      if (el.btnRefreshDiagnostics) {
+        el.btnRefreshDiagnostics.addEventListener('click', loadVoiceDiagnostics);
+      }
+      if (el.btnWarmLocalModel) {
+        el.btnWarmLocalModel.addEventListener('click', async function () {
+          el.btnWarmLocalModel.disabled = true;
+          try {
+            const res = await apiFetch('/api/voice/warmup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+            if (el.diagWorkerState) el.diagWorkerState.textContent = res.ok ? 'Worker: WARMING' : ('Worker: ' + (res.reason || 'unavailable'));
+            setTimeout(loadVoiceDiagnostics, 1500);
+          } catch (err) {
+            showAlert('Warmup failed: ' + err.message);
+          } finally {
+            el.btnWarmLocalModel.disabled = false;
+          }
+        });
+      }
+      el.btnClearConsole.addEventListener('click', function () { el.consoleOutput.textContent = 'Cleared.'; });
+      el.btnRefreshAudit.addEventListener('click', loadAuditLog);
+
+      const TOOL_PARAM_PRESETS = {
+        desktop_status: { probeChrome: true },
+        desktop_list_windows: {},
+        desktop_focus_window: { titleContains: 'Chrome', action: 'focus' },
+        desktop_launch_app: { target: 'notepad.exe' },
+        desktop_browser_handoff: { action: 'advise', intent: 'inspect active tab' },
+        desktop_ui_tree: { maxDepth: 6, maxElements: 120 },
+        desktop_find_elements: { query: 'Search', refresh: true },
+        desktop_invoke: { ref: 'u_1' },
+        desktop_set_value: { ref: 'u_1', value: 'Hello' },
+        desktop_wait_for: { windowTitle: 'Notepad', timeoutMs: 5000 },
+        desktop_batch_actions: { steps: [{ action: 'sleep', ms: 200 }] },
+        desktop_click: { ref: 'u_1', visualHint: true },
+        desktop_move: { x: 400, y: 300, smooth: true },
+        desktop_drag: { fromX: 300, fromY: 300, toX: 500, toY: 300 },
+        desktop_type: { text: 'Hello', pressEnter: false },
+        desktop_hotkey: { keys: 'Ctrl+L' },
+        desktop_scroll: { amount: -360 },
+        desktop_clipboard: { action: 'get' },
+        desktop_screenshot: { annotateSom: true, deltaOnly: false, maxWidth: 1280 },
+        desktop_vision_locate: { target: 'Search button', fast: true },
+        desktop_annotate: { banner: 'DI Dive Overlay', durationMs: 2200 },
+        desktop_safety: { action: 'status' }
+      };
+
+      el.toolSelect.addEventListener('change', function () {
+        const preset = TOOL_PARAM_PRESETS[el.toolSelect.value];
+        if (preset !== undefined) el.toolParamsInput.value = JSON.stringify(preset);
+      });
+
+      el.quickToolBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const tool = btn.dataset.tool;
+          const defaults = TOOL_PARAM_PRESETS[tool] || {};
+          el.toolSelect.value = tool;
+          el.toolParamsInput.value = JSON.stringify(defaults);
+          callTool(tool, defaults);
+        });
+      });
+
+      el.commandForm.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        const tool = el.toolSelect.value;
+        let params = {};
+        const raw = el.toolParamsInput.value.trim();
+        if (raw) {
+          try { params = JSON.parse(raw); } catch (err) { showAlert('Invalid JSON: ' + err.message); return; }
+        }
+        showAlert('');
+        callTool(tool, params);
+      });
+
+      // UI navigation only. No engine call, microphone activation or session reset.
+      const viewTabs = Array.from(document.querySelectorAll('.view-tab'));
+      function setView(view, focusTab = false) {
+        const tab = viewTabs.find(item => item.id === 'tab-' + view);
+        if (!tab) return;
+        for (const item of viewTabs) {
+          const active = item === tab;
+          item.setAttribute('aria-selected', String(active));
+          item.tabIndex = active ? 0 : -1;
+          document.getElementById(item.getAttribute('aria-controls')).hidden = !active;
+        }
+        if (focusTab) tab.focus();
+      }
+      for (const tab of viewTabs) {
+        tab.addEventListener('click', () => setView(tab.id.slice(4)));
+        tab.addEventListener('keydown', event => {
+          const index = viewTabs.indexOf(tab);
+          const next = {ArrowLeft: (index + 2) % 3, ArrowRight: (index + 1) % 3, Home: 0, End: 2}[event.key];
+          if (next === undefined) return;
+          event.preventDefault();
+          setView(viewTabs[next].id.slice(4), true);
+        });
+      }
+      document.querySelectorAll('[data-open-view]').forEach(button => button.addEventListener('click', () => setView(button.dataset.openView, true)));
+      setView(location.hash.slice(1) || 'assistant');
+      updateStatusUI();
+      pollHealthAndTelemetry();
+      loadVoiceConfig();
+      connectActivityStream();
+      setInterval(pollHealthAndTelemetry, 3000);
+    })();
+  </script>
+</body>
+</html>

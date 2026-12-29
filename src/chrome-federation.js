@@ -1,0 +1,435 @@
+/**
+ * Tier-0 Chrome Extension Federation for DI Drive (v0.1.0).
+ * Zero external dependencies — pure Node.js (>= 18).
+ *
+ * Probes running local VionixAI Chrome Extension hubs:
+ *   - 17380: Gemini Antigravity in Chrome (`antigravity-chrome`)
+ *   - 17390: DeepSeek Harness in Chrome   (`deepseek-chrome`)
+ *   - 17400: ChatGPT Codex in Chrome      (`codex-chrome`)
+ *   - 17410: Claude Code in Chrome        (`claude-chrome`)
+ *
+ * When a browser task can be handled directly via CDP / WebMCP, DI Drive recommends
+ * delegating to an online Chrome hub instead of falling back to OS mouse/pixel clicks.
+ */
+
+'use strict';
+
+const fs = require('node:fs');
+const { CHROME_FEDERATION_HUBS } = require('./config');
+
+const DEFAULT_PROBE_TIMEOUT_MS = 600;
+const DEFAULT_CALL_TIMEOUT_MS = 30000;
+const BROWSER_PROCESS_RE = /^(?:chrome|msedge|brave|vivaldi|opera|firefox|chromium|arc|waterfox)(?:\.exe)?$/i;
+const BROWSER_TITLE_RE = /\s[-–—]\s(?:Google Chrome|Microsoft Edge|Brave|Mozilla Firefox|Opera|Vivaldi)\s*$/i;
+
+const READ_ONLY_CHROME_TOOLS = Object.freeze(new Set([
+  'chrome_status',
+  'chrome_list_tabs',
+  'chrome_read_page',
+  'chrome_deep_read',
+  'chrome_get_page_text',
+  'chrome_find_elements',
+  'chrome_inspect_element',
+  'chrome_read_multiple_tabs',
+  'chrome_audit_page',
+  'chrome_extract_data',
+  'chrome_screenshot',
+  'chrome_get_console_logs',
+  'chrome_get_network_logs',
+  'chrome_track_downloads',
+  'chrome_watch_page',
+  'chrome_performance_trace',
+  'chrome_memory_audit'
+]));
+
+function isReadOnlyChromeTool(toolName) {
+  return READ_ONLY_CHROME_TOOLS.has(String(toolName || '').trim());
+}
+
+function resolveHubToken(hub) {
+  const tokenPath = hub && hub.tokenPath ? String(hub.tokenPath) : '';
+  if (!tokenPath) return null;
+  try {
+    const token = fs.readFileSync(tokenPath, 'utf8').trim();
+    return token.length >= 16 ? token : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function isBrowserWindow(winInfo) {
+  if (!winInfo || typeof winInfo !== 'object') return false;
+  const proc = String(winInfo.processName || '').trim();
+  const title = String(winInfo.title || '').trim();
+  return BROWSER_PROCESS_RE.test(proc) || BROWSER_TITLE_RE.test(title);
+}
+
+async function probeSingleHub(hub, { timeoutMs = DEFAULT_PROBE_TIMEOUT_MS, fetchImpl = globalThis.fetch } = {}) {
+  const url = `http://127.0.0.1:${hub.port}`;
+  const healthUrl = `${url}/health`;
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(100, Math.min(5000, Number(timeoutMs) || DEFAULT_PROBE_TIMEOUT_MS)));
+  timer.unref?.();
+
+  try {
+    const resp = await fetchImpl(healthUrl, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: { Accept: 'application/json', Connection: 'close' }
+    });
+    const latencyMs = Date.now() - started;
+    if (!resp || !resp.ok) {
+      try {
+        await resp?.body?.cancel?.();
+      } catch (_e) {}
+      return {
+        ...hub,
+        url,
+        online: false,
+        extensionConnected: false,
+        latencyMs,
+        status: resp ? resp.status : 0,
+        version: null,
+        health: null
+      };
+    }
+    let data = null;
+    try {
+      data = await resp.json();
+    } catch (_e) {}
+
+    const extensionConnected = Boolean(
+      data &&
+        (data.extensionConnected === true ||
+          data.connected === true ||
+          (typeof data.extensions === 'number' && data.extensions > 0) ||
+          (Array.isArray(data.extensions) && data.extensions.length > 0))
+    );
+
+    return {
+      ...hub,
+      url,
+      online: true,
+      extensionConnected,
+      latencyMs,
+      status: resp.status,
+      version: data?.version || data?.bridgeVersion || null,
+      health: data
+    };
+  } catch (_err) {
+    return {
+      ...hub,
+      url,
+      online: false,
+      extensionConnected: false,
+      latencyMs: Date.now() - started,
+      status: 0,
+      version: null,
+      health: null
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseSemver(v) {
+  const m = String(v || '').trim().match(/^(\d+)\.(\d+)\.(\d+)/);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+}
+
+function compareSemverDesc(a, b) {
+  const pa = parseSemver(a?.version);
+  const pb = parseSemver(b?.version);
+  for (let i = 0; i < 3; i++) {
+    if (pb[i] !== pa[i]) return pb[i] - pa[i];
+  }
+  return (a?.latencyMs ?? 9999) - (b?.latencyMs ?? 9999);
+}
+
+async function probeChromeHubs({ timeoutMs = DEFAULT_PROBE_TIMEOUT_MS, fetchImpl = globalThis.fetch } = {}) {
+  const hubs = await Promise.all(
+    CHROME_FEDERATION_HUBS.map((h) => probeSingleHub(h, { timeoutMs, fetchImpl }))
+  );
+  const onlineHubs = hubs.filter((h) => h.online);
+  const connectedHubs = onlineHubs.filter((h) => h.extensionConnected).sort(compareSemverDesc);
+  const rankedOnline = [...onlineHubs].sort(compareSemverDesc);
+  const recommendedHub = connectedHubs[0] || rankedOnline[0] || null;
+
+  return {
+    probedAt: new Date().toISOString(),
+    onlineCount: onlineHubs.length,
+    totalKnown: hubs.length,
+    recommendedHub,
+    hubs
+  };
+}
+
+function suggestChromeTools(intent = '') {
+  const s = String(intent || '').toLowerCase();
+  const tools = [];
+  if (/\b(?:read|scrape|dom|extract|inspect|text|content)\b/.test(s)) {
+    tools.push('chrome_deep_read', 'chrome_extract_data');
+  }
+  if (/\b(?:download|export|pdf|save|report|file)\b/.test(s)) {
+    tools.push('chrome_download_file', 'chrome_track_downloads');
+  }
+  if (/\b(?:open|navigate|url|tab|visit)\b/.test(s)) {
+    tools.push('chrome_open_url', 'chrome_list_tabs');
+  }
+  if (/\b(?:audit|cwv|wcag|seo|accessibility|perf|network|console)\b/.test(s)) {
+    tools.push('chrome_audit_page', 'chrome_get_network_logs', 'chrome_get_console_logs');
+  }
+  if (/\b(?:click|fill|form|type|submit|workflow|multi)\b/.test(s)) {
+    tools.push('chrome_webmcp', 'chrome_batch_actions');
+  }
+  if (tools.length === 0) {
+    tools.push('chrome_status', 'chrome_deep_read', 'chrome_webmcp', 'chrome_batch_actions');
+  }
+  return Array.from(new Set(tools));
+}
+
+async function adviseBrowserHandoff({
+  intent = '',
+  url = '',
+  preferredBrand = null,
+  activeWindow = null,
+  timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch
+} = {}) {
+  const report = await probeChromeHubs({ timeoutMs, fetchImpl });
+  const pref = preferredBrand ? String(preferredBrand).toLowerCase() : null;
+  const preferredOnline = pref
+    ? report.hubs.find((h) => h.id === pref && h.online)
+    : null;
+  const selectedHub = preferredOnline || report.recommendedHub;
+  const activeWindowIsBrowser = isBrowserWindow(activeWindow);
+  const suggestedTools = suggestChromeTools(`${intent} ${url}`);
+
+  const advice = selectedHub
+    ? `Delegate browser operations to ${selectedHub.name} (MCP server "${selectedHub.mcpServer}", ${selectedHub.url}, extensionConnected=${selectedHub.extensionConnected}) using ${suggestedTools.join(', ')} for native CDP/WebMCP speed and zero focus stealing.`
+    : 'No local VionixAI Chrome Extension hubs (:17380-:17410) are currently online. Fall back to DI Drive Tier-1 UIA (desktop_ui_tree + desktop_invoke/desktop_set_value) or start a VionixAI Chrome Extension bridge.';
+
+  return {
+    ...report,
+    shouldDelegateToChrome: Boolean(selectedHub),
+    selectedHub,
+    activeWindowIsBrowser,
+    intent: intent || null,
+    targetUrl: url || null,
+    suggestedTools,
+    advice
+  };
+}
+
+async function selectTargetHub({
+  preferredBrand = null,
+  preferredPort = null,
+  requireExtension = true,
+  timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch
+} = {}) {
+  const report = await probeChromeHubs({ timeoutMs, fetchImpl });
+  const targetPort = Number(preferredPort);
+  const portHub =
+    Number.isFinite(targetPort) && targetPort > 0
+      ? report.hubs.find((h) => Number(h.port) === targetPort && h.online)
+      : null;
+  const pref = preferredBrand ? String(preferredBrand).toLowerCase() : null;
+  const preferredHub = portHub || (pref ? report.hubs.find((h) => h.id === pref && h.online) : null);
+  let selected = null;
+  if (preferredHub && (!requireExtension || preferredHub.extensionConnected)) {
+    selected = preferredHub;
+  } else if (requireExtension) {
+    selected = report.hubs.filter((h) => h.online && h.extensionConnected).sort(compareSemverDesc)[0] || preferredHub || report.recommendedHub;
+  } else {
+    selected = preferredHub || report.recommendedHub;
+  }
+  return { report, selected };
+}
+
+function parseMcpToolCallResult(payload) {
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('Invalid MCP response from Chrome extension hub.');
+  }
+  if (payload.error) {
+    throw new Error(payload.error.message || `Chrome hub JSON-RPC error (${payload.error.code})`);
+  }
+  const result = payload.result;
+  if (!result || typeof result !== 'object') return result;
+  let extracted = result.structuredContent;
+  if (extracted === undefined && Array.isArray(result.content)) {
+    const textPart = result.content.find((c) => c && c.type === 'text' && typeof c.text === 'string');
+    if (textPart) {
+      try {
+        extracted = JSON.parse(textPart.text);
+      } catch (_e) {
+        extracted = textPart.text;
+      }
+    }
+  }
+  if (result.isError) {
+    const msg =
+      typeof extracted === 'string'
+        ? extracted
+        : extracted?.error || extracted?.message || 'Chrome extension tool execution failed.';
+    throw new Error(msg);
+  }
+  return extracted !== undefined ? extracted : result;
+}
+
+async function callChromeTool({
+  toolName,
+  args = {},
+  preferredBrand = null,
+  port = null,
+  preferredPort = null,
+  timeoutMs = DEFAULT_CALL_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch,
+  tokenOverride = null
+} = {}) {
+  const name = String(toolName || '').trim();
+  if (!name || !/^chrome_[a-z0-9_]+$/i.test(name)) {
+    throw new Error('Parameter "toolName" must be a valid chrome_* MCP tool name.');
+  }
+
+  const probeMs = Math.min(2000, Math.max(150, Number(timeoutMs) || DEFAULT_PROBE_TIMEOUT_MS));
+  const { selected } = await selectTargetHub({
+    preferredBrand,
+    preferredPort: preferredPort ?? port,
+    requireExtension: name !== 'chrome_status' && name !== 'chrome_track_downloads',
+    timeoutMs: probeMs,
+    fetchImpl
+  });
+
+  if (!selected) {
+    throw new Error('No online VionixAI Chrome Extension hub (:17380-:17410) available for delegated execution.');
+  }
+
+  const token = tokenOverride || resolveHubToken(selected);
+  if (!token) {
+    throw new Error(`Local Bearer token missing or unreadable for ${selected.name} (${selected.mcpServer}).`);
+  }
+
+  const callMs = Math.max(500, Math.min(120000, Number(timeoutMs) || DEFAULT_CALL_TIMEOUT_MS));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), callMs);
+  timer.unref?.();
+
+  try {
+    const resp = await fetchImpl(`http://127.0.0.1:${selected.port}/mcp`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+        Connection: 'close'
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: `didrive-${Date.now()}`,
+        method: 'tools/call',
+        params: {
+          name,
+          arguments: args && typeof args === 'object' ? args : {}
+        }
+      })
+    });
+
+    if (!resp || !resp.ok) {
+      throw new Error(`${selected.name} /mcp returned HTTP ${resp ? resp.status : 0}`);
+    }
+    const payload = await resp.json();
+    const data = parseMcpToolCallResult(payload);
+    return {
+      ok: true,
+      hub: {
+        id: selected.id,
+        name: selected.name,
+        port: selected.port,
+        mcpServer: selected.mcpServer,
+        version: selected.version
+      },
+      toolName: name,
+      data
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchChromeTelemetry({
+  preferredBrand = null,
+  port = null,
+  preferredPort = null,
+  timeoutMs = 2500,
+  fetchImpl = globalThis.fetch,
+  tokenOverride = null
+} = {}) {
+  const probeMs = Math.min(1500, Math.max(150, Number(timeoutMs) || DEFAULT_PROBE_TIMEOUT_MS));
+  const { selected } = await selectTargetHub({
+    preferredBrand,
+    preferredPort: preferredPort ?? port,
+    requireExtension: false,
+    timeoutMs: probeMs,
+    fetchImpl
+  });
+
+  if (!selected) {
+    throw new Error('No online VionixAI Chrome Extension hub (:17380-:17410) available for telemetry.');
+  }
+
+  const token = tokenOverride || resolveHubToken(selected);
+  if (!token) {
+    throw new Error(`Local Bearer token missing or unreadable for ${selected.name} (${selected.mcpServer}).`);
+  }
+
+  const reqMs = Math.max(300, Math.min(10000, Number(timeoutMs) || 2500));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), reqMs);
+  timer.unref?.();
+
+  try {
+    const resp = await fetchImpl(`http://127.0.0.1:${selected.port}/telemetry`, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+        Connection: 'close'
+      }
+    });
+    if (!resp || !resp.ok) {
+      throw new Error(`${selected.name} /telemetry returned HTTP ${resp ? resp.status : 0}`);
+    }
+    const telemetry = await resp.json();
+    return {
+      ok: true,
+      hub: {
+        id: selected.id,
+        name: selected.name,
+        port: selected.port,
+        mcpServer: selected.mcpServer,
+        version: selected.version
+      },
+      telemetry
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+module.exports = {
+  CHROME_HUBS: CHROME_FEDERATION_HUBS,
+  DEFAULT_PROBE_TIMEOUT_MS,
+  DEFAULT_CALL_TIMEOUT_MS,
+  READ_ONLY_CHROME_TOOLS,
+  isReadOnlyChromeTool,
+  isBrowserWindow,
+  resolveHubToken,
+  probeChromeHubs,
+  adviseBrowserHandoff,
+  callChromeTool,
+  fetchChromeTelemetry
+};

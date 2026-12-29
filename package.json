@@ -1,0 +1,69 @@
+{
+  "name": "di-drive",
+  "version": "0.2.0-preview.8",
+  "description": "DI Dive by Digital Intelligence Review — Open-source local Windows UIA, Chrome CDP & voice desktop automation engine connecting Antigravity, Claude Code, OpenAI Codex, DeepSeek, Windsurf & VS Code.",
+  "license": "MIT",
+  "author": "Yusuf Chowdhury <https://digitalintelligence.review/about#yusuf-chowdury>",
+  "homepage": "https://digitalintelligence.review/didive",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Yusufchy/di-dive.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Yusufchy/di-dive/issues"
+  },
+  "keywords": [
+    "di-dive",
+    "di-drive",
+    "desktop-automation",
+    "computer-use",
+    "mcp",
+    "model-context-protocol",
+    "windows-uia",
+    "chrome-cdp",
+    "ai-agents",
+    "antigravity",
+    "claude-code",
+    "codex",
+    "deepseek",
+    "digital-intelligence-review",
+    "open-source"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "bin": {
+    "di-drive": "./src/mcp-server.js"
+  },
+  "scripts": {
+    "build:native": "node native/windows/build.js",
+    "start": "node src/mcp-server.js",
+    "hud": "node src/mcp-server.js hud",
+    "shortcut": "node scripts/create-desktop-shortcut.js",
+    "voice": "node src/mcp-server.js voice",
+    "install-hosts": "node scripts/install.js",
+    "uninstall-hosts": "node scripts/uninstall.js",
+    "doctor": "node src/mcp-server.js doctor",
+    "test:audit-1000": "node --test test/thousand-audit-matrix.test.js",
+    "test:unit": "node --test test/assistant.test.js test/unit.test.js test/voice-policy.test.js test/voice-continuity.test.js test/gmail-command.test.js test/stream-transcription.test.js test/ui-navigation.test.js test/native-voice-fallback.test.js test/voice-audit.test.js test/voice-master-repair.test.js test/companion-dock.test.js test/thousand-audit-matrix.test.js",
+    "test:e2e": "node --test test/e2e-windows.test.js",
+    "test": "node native/windows/build.js && node --test test/assistant.test.js test/unit.test.js test/e2e-windows.test.js test/voice-policy.test.js test/voice-continuity.test.js test/gmail-command.test.js test/stream-transcription.test.js test/ui-navigation.test.js test/native-voice-fallback.test.js test/voice-audit.test.js test/voice-master-repair.test.js test/companion-dock.test.js test/thousand-audit-matrix.test.js"
+  },
+  "mcpName": "io.github.Yusufchy/di-drive",
+  "files": [
+    "src/**",
+    "native/windows/DiDriveNative.cs",
+    "native/windows/build.js",
+    "native/voice-engine.py",
+    "ui/**",
+    "assets/**",
+    "scripts/**",
+    "skills/**",
+    "docs/**",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md"
+  ]
+}

@@ -1,0 +1,134 @@
+{
+  "project": "di-drive",
+  "version": "0.2.0-preview.8",
+  "auditedAt": "2026-12-29T03:00:00Z",
+  "runner": "node:test",
+  "isolation": {
+    "ephemeralPortsOnly": true,
+    "tempStateDirsOnly": true,
+    "physicalMouseMoved": false,
+    "foregroundFocusStolen": false,
+    "liveSessionsModified": false
+  },
+  "totals": {
+    "auditMatrixTests": 1107,
+    "auditMatrixPassed": 1107,
+    "auditMatrixFailed": 0,
+    "baselineUnitTests": 100,
+    "baselineUnitPassed": 100,
+    "baselineUnitFailed": 0,
+    "totalRepositoryUnitTests": 1207,
+    "totalRepositoryPassed": 1207,
+    "totalRepositoryFailed": 0
+  },
+  "pillars": [
+    {
+      "id": "pillar_1",
+      "name": "All 22 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Engine",
+      "targetMin": 260,
+      "executed": 273,
+      "passed": 273,
+      "failed": 0
+    },
+    {
+      "id": "pillar_2",
+      "name": "Voice-to-Action, Multilingual Policy & Zero-Lag Pipeline",
+      "targetMin": 230,
+      "executed": 245,
+      "passed": 245,
+      "failed": 0
+    },
+    {
+      "id": "pillar_3",
+      "name": "8 Local AI Host Connectors & Zero-API-Key Session Router",
+      "targetMin": 180,
+      "executed": 190,
+      "passed": 190,
+      "failed": 0
+    },
+    {
+      "id": "pillar_4",
+      "name": "6-Layer Security, Cross-Process Kill Switch & Prompt-Injection Defense",
+      "targetMin": 220,
+      "executed": 235,
+      "passed": 235,
+      "failed": 0
+    },
+    {
+      "id": "pillar_5",
+      "name": "Command HUD, Companion Dock, Sidebar UI/UX & Open-Source Hygiene",
+      "targetMin": 140,
+      "executed": 164,
+      "passed": 164,
+      "failed": 0
+    }
+  ],
+  "bugsFixed": [
+    {
+      "id": "BUG-01",
+      "area": "Floating Companion Sidebar UI",
+      "files": ["native/windows/DiDriveNative.cs"],
+      "summary": "Removed verbose instructional hover subtext across all 6 sidebar slots so items render compact 30px minimalist titles only without altering hit-rects, DOM IDs, or handlers."
+    },
+    {
+      "id": "BUG-02",
+      "area": "Runtime Stale Voice-Command Freshness TTL",
+      "files": ["src/autonomous-orchestrator.js", "src/voice-policy.js", "src/agent-runner.js", "src/hub.js", "ui/hud.html"],
+      "summary": "Enforced runtime freshness TTL checks before command execution and after slow STT completion (rejecting expired commands with stale_command_expired while always allowing emergency stop)."
+    },
+    {
+      "id": "BUG-03",
+      "area": "Compound Multi-Step Command Truncation & Fast-Path Parsing",
+      "files": ["src/agent-runner.js", "src/mail-intent.js", "src/voice-policy.js", "ui/hud.html"],
+      "summary": "Anchored matchAppKey to single app names, guarded folder/app/search/window shortcuts against multi-clause compound commands, fixed '&' word-boundary matching, expanded Bengali/English Gmail compound deferral, and fixed natural chrome_new_tab and 'stop now'/'cancel now' phrases."
+    },
+    {
+      "id": "BUG-04",
+      "area": "Human Mouse-Takeover Pause Latch",
+      "files": ["src/hub.js"],
+      "summary": "Subscribed DiDriveHub._wireNativeEvents() to native safety_paused events so human mouse takeover immediately latches paused=true, persists safety-state.json, and aborts active runs with zero silent auto-resume."
+    },
+    {
+      "id": "BUG-05",
+      "area": "Indirect Prompt Injection (IPI) Multi-Adjective Detection",
+      "files": ["src/security.js"],
+      "summary": "Hardened ignore_instructions IPI regex to detect stacked modifier phrases such as 'ignore all previous system instructions'."
+    },
+    {
+      "id": "BUG-06",
+      "area": "Multi-Profile Uninstall & Host Connector Aliases",
+      "files": ["scripts/install.js", "scripts/uninstall.js"],
+      "summary": "Updated runUninstall to remove di-drive from all discovered DeepSeek cordis.patch.yml profiles, added skipShortcut option to runUninstall, and added agy/gemini/code short aliases to connectHostTarget."
+    },
+    {
+      "id": "BUG-07",
+      "area": "Open-Source Hygiene, Legacy Session Recovery & Clean AgentAPI Env Exports",
+      "files": ["src/hosts/claude.js", "src/hosts/codex.js", "src/hosts/deepseek.js", "src/antigravity-host.js", "docs/VOICE_ROOT_CAUSE_AUDIT.md", ".gitignore"],
+      "summary": "Removed hardcoded personal/developer drive paths from docs and host adapters, added *.lnk to .gitignore, added legacy 'DI Drive Voice & PC Assistant' session title recovery, split test canary prefixes for zero push-protection false positives, and exported CALLER_SCOPED_ENV_KEYS and buildCleanAgentApiEnv."
+    }
+  ],
+  "modifiedFiles": [
+    "package.json",
+    ".gitignore",
+    "native/windows/DiDriveNative.cs",
+    "src/autonomous-orchestrator.js",
+    "src/agent-runner.js",
+    "src/voice-policy.js",
+    "src/mail-intent.js",
+    "src/hub.js",
+    "src/security.js",
+    "src/antigravity-host.js",
+    "src/hosts/claude.js",
+    "src/hosts/codex.js",
+    "src/hosts/deepseek.js",
+    "scripts/install.js",
+    "scripts/uninstall.js",
+    "ui/hud.html",
+    "docs/VOICE_ROOT_CAUSE_AUDIT.md"
+  ],
+  "createdFiles": [
+    "test/thousand-audit-matrix.test.js",
+    "docs/THOUSAND_TEST_AUDIT_REPORT.md",
+    "docs/THOUSAND_TEST_AUDIT_REPORT.json"
+  ]
+}

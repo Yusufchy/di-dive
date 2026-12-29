@@ -1,0 +1,47 @@
+name: Bug report
+description: Report a bug or reliability issue in DI Dive (di-drive)
+title: "[Bug]: "
+labels: [ bug ]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug, plus expected vs actual behavior.
+    validations:
+      required: true
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Affected Tier
+      options:
+        - Tier 0 — Chrome Extension Federation (:17380-:17410)
+        - Tier 1 — Windows UIA / Native Daemon
+        - Tier 2 — Screenshot / Delta Diff / Vision Fallback
+        - Tier 3 — Skydive Overlay / Kill Switch / Safety
+        - Tier 4 — Command HUD / Voice / Swarm
+        - Installer / MCP Registration
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run ...
+        2. Call tool ...
+        3. Observe error ...
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "Windows 11 24H2, Node 22.x, DI Dive v0.1.0, DPI 125%"
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I confirmed no API keys, bearer tokens, passwords, or private screenshots are included.
+          required: true

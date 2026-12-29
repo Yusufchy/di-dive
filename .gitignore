@@ -1,0 +1,16 @@
+node_modules/
+native/windows/bin/
+__pycache__/
+*.py[cod]
+*.log
+*.tmp
+*.lnk
+.env
+.env.*
+.env*
+coverage/
+.DS_Store
+Thumbs.db
+assets/stt-small/
+Remove old DI Dive safely.cmd
+Remove old DI Dive safely.ps1

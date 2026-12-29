@@ -1,0 +1,2980 @@
+/**
+ * DI Drive Core Orchestration Hub & Secure Local HTTP/MCP Server (v0.1.0).
+ * Zero external dependencies — pure Node.js (>= 18).
+ *
+ * Orchestrates:
+ *   - Native Win64 C# daemon (`NativeBridge`)
+ *   - Defense-in-depth safety (`security.js`)
+ *   - Privacy-first local telemetry (`telemetry.js`)
+ *   - Tier-0 Chrome Extension federation (`chrome-federation.js`)
+ *   - Tier-2 Selective Vision (`vision-fallback.js` — lazy-loaded)
+ *   - Real-Time Voice (`voice-live.js` — lazy-loaded)
+ *   - Streamable HTTP MCP 2025-11-25 (`POST /mcp`) + Command HUD (`GET /hud`)
+ */
+
+'use strict';
+
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const {
+  SERVICE_NAME,
+  VERSION,
+  PROJECT_ROOT,
+  STATE_DIR,
+  HUB_HOST,
+  HUB_PORT,
+  getHubToken
+} = require('./config');
+const {
+  AUTONOMY_MODES,
+  VALID_AUTONOMY_MODES,
+  checkWindowSafety,
+  checkActionRisk,
+  isWriteTool,
+  detectPromptInjectionSignals,
+  validatePathSafety,
+  redactSecrets,
+  redactSecretString
+} = require('./security');
+const { LocalTelemetry } = require('./telemetry');
+const { TOOLS, normalizeParams } = require('./tools');
+const { NativeBridge } = require('./native-bridge');
+const {
+  probeChromeHubs,
+  adviseBrowserHandoff,
+  isBrowserWindow,
+  callChromeTool,
+  fetchChromeTelemetry
+} = require('./chrome-federation');
+const { createMcpDispatcher } = require('./mcp-protocol');
+const voiceEngine = require('./voice-engine');
+const {createLiveTranscriber,transcribeOpenAI} = require('./stream-transcription');
+const {isGeminiApiAvailable,isProviderAvailable,markGeminiApiQuotaBlocked,getAllProviderHealth,recordProviderSuccess,recordProviderError}=require('./provider-health');
+const {createOpenAIRealtimeTranscriber} = require('./openai-live-transcription');
+const { answerQuestion, runNaturalCommand, runGuidedDemo, runVoiceAudioCommand, transcribeAudioAutoLang } = require('./agent-runner');
+const { normalizeAndGroundUtterance, deconstructExecutionPlan, inspectToolOutputForSafetyStop } = require('./autonomous-orchestrator');
+const { runSwarmOrchestration, MAX_SWARM_CONCURRENCY } = require('./swarm-engine');
+const {
+  resolveUserFolder,
+  listFolder,
+  findFiles,
+  readFileSnippet,
+  createFolder,
+  getWorkspaceOverview
+} = require('./workspace-ops');
+const {
+  detectAntigravity,
+  loadPinnedConversationId,
+  savePinnedConversationId,
+  sendEmergencyStopToAntigravity
+} = require('./antigravity-host');
+const { HostSessionRouter } = require('./host-router');
+const { listHostConnectorStatuses, connectHostTarget } = require('../scripts/install');
+
+const MAX_BODY_BYTES = 16 * 1024 * 1024;
+const AUDIT_RING_MAX = 100;
+const ACTIVITY_RING_MAX = 80;
+const LOOPBACK_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+
+const TOOLS_REQUIRING_WINDOW_CHECK = new Set([
+  'desktop_focus_window',
+  'desktop_ui_tree',
+  'desktop_find_elements',
+  'desktop_invoke',
+  'desktop_set_value',
+  'desktop_click',
+  'desktop_move',
+  'desktop_drag',
+  'desktop_type',
+  'desktop_hotkey',
+  'desktop_scroll',
+  'desktop_screenshot',
+  'desktop_vision_locate',
+  'desktop_clipboard',
+  'desktop_batch_actions'
+]);
+
+const DEFAULT_INSTRUCTIONS =
+  `Controls the local Windows desktop via DI Drive v${VERSION} (22 native tools, MCP 2025-11-25). ` +
+  'Follow the 4-Tier execution ladder: ' +
+  '(Tier 0) Delegate Chrome/browser tasks via desktop_browser_handoff when VionixAI Chrome hubs (:17380-:17410) are online; ' +
+  '(Tier 1) Inspect apps via desktop_ui_tree + desktop_find_elements and prefer background-safe desktop_invoke / desktop_set_value; ' +
+  '(Tier 2) Use desktop_screenshot(deltaOnly=true) + desktop_vision_locate (Gemini 4 Neon / Helium) only for non-UIA canvases; ' +
+  '(Tier 3) Show Skydive guidance with desktop_annotate and honor Break-Glass safety (Ctrl+Alt+Shift+P, Double-Esc, Sensitive Window Auto-Pause).';
+
+function sleep(ms) {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, Math.max(0, Number(ms) || 0));
+    t.unref?.();
+  });
+}
+
+function timingSafeEquals(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        reject(new Error('Request payload exceeds maximum allowed size.'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(raw));
+      } catch (_e) {
+        reject(new Error('Invalid JSON request body.'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    ...extraHeaders
+  });
+  res.end(body);
+}
+
+class DiDriveHub {
+  constructor({
+    port = HUB_PORT,
+    host = HUB_HOST,
+    stateDir = STATE_DIR,
+    token = null,
+    nativeBridge = null,
+    telemetry = null,
+    autonomyMode = process.env.DI_DRIVE_AUTONOMY_MODE || AUTONOMY_MODES.AUTO,
+    toolsetProfile = 'all',
+    antigravityHostEnabled = undefined
+  } = {}) {
+    this.host = host;
+    this._requestedPort = port === 0 ? 0 : Number(port) || HUB_PORT;
+    this.port = this._requestedPort;
+    this.stateDir = path.resolve(stateDir);
+    this.token = token || getHubToken(this.stateDir);
+    this.autonomyMode = VALID_AUTONOMY_MODES.includes(String(autonomyMode).toLowerCase())
+      ? String(autonomyMode).toLowerCase()
+      : AUTONOMY_MODES.AUTO;
+    this.toolsetProfile = toolsetProfile;
+    this.antigravityHostEnabled =
+      antigravityHostEnabled !== undefined ? Boolean(antigravityHostEnabled) : !nativeBridge;
+    this.hostRouter = new HostSessionRouter({
+      stateDir: this.stateDir,
+      enabled: this.antigravityHostEnabled
+    });
+    this._chromeProbeCache = { ts: 0, hubs: [] };
+    this._antigravityConversationId = loadPinnedConversationId(this.stateDir);
+    this._activeAntigravityConvoId = null;
+    this._antigravityTurnNeedsStop = false;
+    this._antigravityProbeCache = { ts: 0, info: null };
+
+    this.paused = false;
+    this.pauseReason = '';
+    this.killSwitchLatched = false;
+    this.safetyStatePath = path.join(this.stateDir, 'safety-state.json');
+    this._safetyStateMtimeMs = 0;
+    this._loadSafetyStateFromDisk({ force: true, preserveInitialMode: true });
+
+    this.blockedWindows = [];
+    this.auditLogPath = path.join(this.stateDir, 'audit.jsonl');
+    this._auditLog = this._loadAuditTailFromDisk(AUDIT_RING_MAX);
+    this._activityEvents = [];
+    this._activitySeq = 0;
+    this._pipelineEvents = [];
+    this._pipelineSeq = 0;
+    this._recentCommandIds = new Map();
+    this._lastAudioDiagnostics = null;
+    this._eventClients = new Set();
+    this._activeRunAbort = null;
+    this._commandEpoch = 0;
+    this._activeCommandDeadlineMs = 0;
+    this._companionDockPath = path.join(this.stateDir, 'companion-dock.json');
+    this._companionDockState = this._loadCompanionDockPref();
+    this._activeWindowCache = { ts: 0, win: null };
+    this.startedAt = Date.now();
+
+    this.telemetry =
+      telemetry ||
+      new LocalTelemetry({
+        stateDir: this.stateDir,
+        serviceName: SERVICE_NAME,
+        version: VERSION
+      });
+
+    this.native = nativeBridge || new NativeBridge({ stateDir: this.stateDir });
+    this._wireNativeEvents();
+
+    this.dispatcher = createMcpDispatcher({
+      serverInfo: { name: SERVICE_NAME, version: VERSION },
+      instructions: DEFAULT_INSTRUCTIONS,
+      toolsetProfile: this.toolsetProfile,
+      executeTool: (name, params, timeoutMs, opts) => this.executeTool(name, params, timeoutMs, opts)
+    });
+
+    this._server = null;
+  }
+
+  get url() {
+    return `http://${this.host}:${this.port}`;
+  }
+
+  get hudUrl() {
+    return `${this.url}/hud`;
+  }
+
+  _loadSafetyStateFromDisk({ force = false, preserveInitialMode = false } = {}) {
+    try {
+      if (!fs.existsSync(this.safetyStatePath)) return false;
+      const stat = fs.statSync(this.safetyStatePath);
+      if (!force && stat.mtimeMs === this._safetyStateMtimeMs) return false;
+      const raw = JSON.parse(fs.readFileSync(this.safetyStatePath, 'utf8'));
+      if (!raw || typeof raw !== 'object') return false;
+      this._safetyStateMtimeMs = stat.mtimeMs;
+      if (typeof raw.paused === 'boolean') this.paused = raw.paused;
+      if (typeof raw.killSwitchLatched === 'boolean') this.killSwitchLatched = raw.killSwitchLatched;
+      if (typeof raw.pauseReason === 'string') this.pauseReason = raw.pauseReason;
+      if (!preserveInitialMode && typeof raw.autonomyMode === 'string' && VALID_AUTONOMY_MODES.includes(raw.autonomyMode)) {
+        this.autonomyMode = raw.autonomyMode;
+      }
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  _persistSafetyState() {
+    try {
+      fs.mkdirSync(this.stateDir, { recursive: true });
+      const payload = JSON.stringify(
+        {
+          paused: Boolean(this.paused),
+          killSwitchLatched: Boolean(this.killSwitchLatched),
+          pauseReason: String(this.pauseReason || ''),
+          autonomyMode: String(this.autonomyMode || AUTONOMY_MODES.AUTO),
+          updatedAt: new Date().toISOString(),
+          updatedByPid: process.pid
+        },
+        null,
+        2
+      );
+      const tmpPath = `${this.safetyStatePath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmpPath, payload, 'utf8');
+      fs.renameSync(tmpPath, this.safetyStatePath);
+      try {
+        this._safetyStateMtimeMs = fs.statSync(this.safetyStatePath).mtimeMs;
+      } catch (_s) {}
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  setPinnedAntigravityConversationId(conversationId) {
+    if (conversationId) {
+      const requested = String(conversationId).trim();
+      if (savePinnedConversationId(this.stateDir, requested)) this._antigravityConversationId = requested;
+      else this._antigravityConversationId = loadPinnedConversationId(this.stateDir);
+    }
+  }
+
+  _abortActiveRun(reason = 'Cancelled by user.', { notifyAntigravity = true } = {}) {
+    this._commandEpoch += 1;
+    this._activeCommandDeadlineMs = 0;
+    this._question?.abort();
+    const hadActive = Boolean(this._activeRunAbort || this._activeAntigravityConvoId || this._antigravityTurnNeedsStop);
+    if (this._activeRunAbort) {
+      try { this._activeRunAbort.abort(); } catch (_e) {}
+      this._activeRunAbort = null;
+    }
+    const convoToStop = this._activeAntigravityConvoId || (this._antigravityTurnNeedsStop ? this._antigravityConversationId : null);
+    this._activeAntigravityConvoId = null;
+    this._antigravityTurnNeedsStop = false;
+    if (notifyAntigravity && this.antigravityHostEnabled) {
+      if (this.hostRouter) {
+        this.hostRouter.sendEmergencyStop({
+          conversationId: convoToStop || this._antigravityConversationId,
+          reason
+        });
+      } else if (convoToStop) {
+        sendEmergencyStopToAntigravity({
+          conversationId: convoToStop,
+          stateDir: this.stateDir,
+          reason
+        });
+      }
+    }
+    if (this.native && this.native.isReady && typeof this.native.call === 'function') {
+      this.native.call('annotate', { clear: true }, 1500).catch(() => {});
+    }
+    this.emitActivity({
+      type: 'run_done',
+      ok: false,
+      narration: reason
+    });
+    return hadActive;
+  }
+
+  _loadCompanionDockPref() {
+    const def = {
+      enabled: process.env.DI_DRIVE_DOCK !== '0',
+      host: this.hostRouter ? this.hostRouter.getPreferredHost() : 'auto',
+      side: 'right',
+      alwaysVisible: false,
+      collapsed: false,
+      customPosition: false,
+      x: null,
+      y: null
+    };
+    try {
+      if (fs.existsSync(this._companionDockPath)) {
+        const raw = JSON.parse(fs.readFileSync(this._companionDockPath, 'utf8'));
+        if (raw && typeof raw === 'object') {
+          if (typeof raw.enabled === 'boolean') def.enabled = raw.enabled;
+          if (typeof raw.host === 'string' && raw.host.trim()) def.host = raw.host.trim().toLowerCase();
+          if (raw.side === 'left' || raw.side === 'right') def.side = raw.side;
+          if (typeof raw.alwaysVisible === 'boolean') def.alwaysVisible = raw.alwaysVisible;
+          if (typeof raw.collapsed === 'boolean') def.collapsed = raw.collapsed;
+          if (typeof raw.customPosition === 'boolean') def.customPosition = raw.customPosition;
+          if (Number.isFinite(raw.x)) def.x = Math.round(raw.x);
+          if (Number.isFinite(raw.y)) def.y = Math.round(raw.y);
+        }
+      }
+    } catch (_e) {}
+    return def;
+  }
+
+  _persistCompanionDockPref() {
+    try {
+      fs.mkdirSync(this.stateDir, { recursive: true });
+      const tmp = `${this._companionDockPath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(
+        tmp,
+        JSON.stringify({ ...this._companionDockState, updatedAt: new Date().toISOString() }, null, 2),
+        'utf8'
+      );
+      fs.renameSync(tmp, this._companionDockPath);
+    } catch (_e) {}
+  }
+
+  async _syncCompanionDock(action = 'update', overrides = {}) {
+    if (overrides.host) this._companionDockState.host = String(overrides.host).toLowerCase();
+    if (overrides.side === 'left' || overrides.side === 'right') this._companionDockState.side = overrides.side;
+    if (typeof overrides.alwaysVisible === 'boolean') this._companionDockState.alwaysVisible = overrides.alwaysVisible;
+    if (typeof overrides.collapsed === 'boolean') this._companionDockState.collapsed = overrides.collapsed;
+    if (typeof overrides.customPosition === 'boolean') this._companionDockState.customPosition = overrides.customPosition;
+    if (Number.isFinite(overrides.x)) this._companionDockState.x = Math.round(overrides.x);
+    if (Number.isFinite(overrides.y)) this._companionDockState.y = Math.round(overrides.y);
+    if (action === 'show') this._companionDockState.enabled = true;
+    else if (action === 'hide') this._companionDockState.enabled = false;
+    else if (action === 'collapse') this._companionDockState.collapsed = true;
+    else if (action === 'expand') this._companionDockState.collapsed = false;
+    else if (action === 'reset_position') {
+      this._companionDockState.customPosition = false;
+      this._companionDockState.x = null;
+      this._companionDockState.y = null;
+    }
+    if (
+      action === 'show' ||
+      action === 'hide' ||
+      action === 'collapse' ||
+      action === 'expand' ||
+      action === 'reset_position' ||
+      overrides.host ||
+      overrides.side ||
+      typeof overrides.collapsed === 'boolean' ||
+      typeof overrides.customPosition === 'boolean'
+    ) {
+      this._persistCompanionDockPref();
+    }
+    if (!this.native || !this.native.isReady || typeof this.native.call !== 'function') {
+      return { ...this._companionDockState, visible: false, nativeReady: false };
+    }
+    try {
+      const payload = {
+        action,
+        visible: this._companionDockState.enabled,
+        host: this._companionDockState.host,
+        side: this._companionDockState.side,
+        mode: this.autonomyMode,
+        alwaysVisible: Boolean(this._companionDockState.alwaysVisible),
+        collapsed: Boolean(this._companionDockState.collapsed),
+        customPosition: Boolean(this._companionDockState.customPosition)
+      };
+      if (this._companionDockState.customPosition && Number.isFinite(this._companionDockState.x) && Number.isFinite(this._companionDockState.y)) {
+        payload.x = this._companionDockState.x;
+        payload.y = this._companionDockState.y;
+      }
+      if (action === 'reset_position' || overrides.resetPosition) {
+        payload.resetPosition = true;
+      }
+      const res = await this.native.call('dock_companion', payload, 2500);
+      if (res && typeof res === 'object') {
+        return { ...this._companionDockState, ...res };
+      }
+    } catch (_e) {}
+    return { ...this._companionDockState, visible: false };
+  }
+
+  async _runSmoothCursorDemo() {
+    if (this.killSwitchLatched || this.paused) {
+      throw new Error('DI Drive is paused or OFF. Turn ON before running cursor demo.');
+    }
+    if (!this.native || !this.native.isReady) {
+      throw new Error('Native engine is not running.');
+    }
+    await this.native.call('annotate', { banner: 'DI Dive: Skydive Animated Cursor Active', durationMs: 2200 }, 2000).catch(() => {});
+    await this.native.call('move', { x: 460, y: 340, smooth: true, durationMs: 260, takeoverGuard: true }, 4000);
+    await this.native.call('move', { x: 1120, y: 420, smooth: true, durationMs: 280, takeoverGuard: true }, 4000);
+    await this.native.call('move', { x: 780, y: 280, smooth: true, durationMs: 240, takeoverGuard: true }, 4000);
+    return { ok: true, cursorDemo: true };
+  }
+
+  _wireNativeEvents() {
+    if (!this.native || typeof this.native.on !== 'function') return;
+    this.native.on('kill_switch', (data) => {
+      this.paused = true;
+      this.killSwitchLatched = true;
+      this.pauseReason = data?.reason || 'hardware_kill_switch';
+      this._persistSafetyState();
+      this._abortActiveRun(`Hard Kill Switch (${this.pauseReason})`, { notifyAntigravity: true });
+      this.telemetry.recordKillSwitch(this.pauseReason);
+    });
+    this.native.on('safety_paused', (data) => {
+      this.paused = true;
+      if (data?.killSwitchLatched === true) {
+        this.killSwitchLatched = true;
+      }
+      this.pauseReason = String(data?.reason || 'human_mouse_takeover');
+      this._persistSafetyState();
+      this._abortActiveRun(`Safety Paused (${this.pauseReason})`, { notifyAntigravity: true });
+      this._syncCompanionDock('update', { mode: this.autonomyMode }).catch(() => {});
+    });
+    this.native.on('companion_action', (data) => {
+      const act = String(data?.action || '').toLowerCase();
+      if (act === 'toggle_power') {
+        const enable = Boolean(data?.enable);
+        this._handleSafety({ action: enable ? 'resume' : 'kill', reason: enable ? 'companion_dock_on' : 'companion_dock_off' }).catch(() => {});
+      } else if (act === 'set_mode' && data?.mode) {
+        this._handleSafety({ action: 'set_mode', mode: data.mode }).catch(() => {});
+      } else if (act === 'dock_side' && (data?.side === 'left' || data?.side === 'right')) {
+        this._companionDockState.side = data.side;
+        if (data?.customPosition === false) {
+          this._companionDockState.customPosition = false;
+          this._companionDockState.x = null;
+          this._companionDockState.y = null;
+        }
+        this._persistCompanionDockPref();
+      } else if (act === 'dock_collapse') {
+        this._companionDockState.collapsed = Boolean(data?.collapsed);
+        this._persistCompanionDockPref();
+      } else if (act === 'dock_move') {
+        const isCustom = Boolean(data?.customPosition);
+        this._companionDockState.customPosition = isCustom;
+        if (isCustom && Number.isFinite(data?.x) && Number.isFinite(data?.y)) {
+          this._companionDockState.x = Math.round(data.x);
+          this._companionDockState.y = Math.round(data.y);
+        } else {
+          this._companionDockState.x = null;
+          this._companionDockState.y = null;
+        }
+        if (data?.side === 'left' || data?.side === 'right') {
+          this._companionDockState.side = data.side;
+        }
+        this._persistCompanionDockPref();
+      } else if (act === 'voice_toggle') {
+        this._runCompanionDockVoiceToggle(data?.host || null).catch(() => {});
+      } else if (act === 'cursor_demo') {
+        this._runSmoothCursorDemo().catch(() => {});
+      } else if (act === 'open_setup') {
+        const targetPort = this.port > 0 ? this.port : HUB_PORT;
+        const setupUrl = `http://${this.host}:${targetPort}/companion`;
+        if (process.platform === 'win32') {
+          try {
+            require('node:child_process').execFile('explorer.exe', [setupUrl], { windowsHide: true }, () => {});
+          } catch (_e) {}
+        }
+      }
+    });
+  }
+
+  _setDockVoiceUi(voiceState, voiceHint = '') {
+    if (!this.native || !this.native.isReady || typeof this.native.call !== 'function') return;
+    this.native
+      .call('dock_companion', { action: 'voice', voiceState, voiceHint }, 1500)
+      .catch(() => {});
+  }
+
+  _flashDockBanner(banner, durationMs = 2400) {
+    if (!this.native || !this.native.isReady || typeof this.native.call !== 'function') return;
+    this.native.call('annotate', { banner, durationMs }, 1500).catch(() => {});
+  }
+
+  async _runCompanionDockVoiceToggle(hostHint = null) {
+    // 1. Click while recording -> immediately finish & send speech!
+    if (this._nativeVoiceCapture) {
+      this._setDockVoiceUi('working', 'Finishing & dispatching voice command...');
+      this._nativeVoiceCapture.finish();
+      return;
+    }
+    // 2. Click while executing -> stop active task immediately!
+    if (this._activeRunAbort) {
+      this._abortActiveRun('Stopped from Sidebar Voice button.', { notifyAntigravity: true });
+      this._setDockVoiceUi('idle', '');
+      this._flashDockBanner('DI Dive: Voice task stopped', 1800);
+      return;
+    }
+    // 3. Respect OFF / Paused safety state with clear visual guidance
+    this._loadSafetyStateFromDisk();
+    if (this.killSwitchLatched || this.paused) {
+      this._flashDockBanner('DI Dive is OFF — Click the red OFF button on the sidebar to turn ON first', 3200);
+      return;
+    }
+
+    const correlationId = 'vc_dock_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
+    const tStart = Date.now();
+    const trace = (event, data = {}) =>
+      this._recordPipelineEvent(correlationId, event, { durationMs: Date.now() - tStart, ...data });
+    trace('MIC_ACTIVATION_REQUESTED', { component: 'companion_dock', result: 'ok', provider: 'auto' });
+
+    const activeLocalHost = this.hostRouter.resolveActiveHost({ requestedHost: hostHint || null });
+    const hasLocalHost = Boolean(activeLocalHost && activeLocalHost.ready);
+    if (!hasLocalHost && !voiceEngine.localModelReady()) {
+      this._flashDockBanner('DI Dive: No connected local AI Host (Antigravity / Claude / Codex / DeepSeek) is open', 3200);
+      return;
+    }
+
+    const runCtrl = new AbortController();
+    this._activeRunAbort = runCtrl;
+    if (!voiceEngine.getVoiceEngineStatus()?.workerWarm) {
+      try { voiceEngine.warmupLocalWorker(); } catch (_e) {}
+    }
+    this._setDockVoiceUi('listening', 'Speak in বাংলা or English · Click REC to finish');
+    this._flashDockBanner(
+      `DI Dive Listening (${hasLocalHost ? activeLocalHost.label : 'Local'}) — Speak in বাংলা or English...`,
+      4200
+    );
+
+    try {
+      const capture = voiceEngine.voiceProcess('capture', {
+        device: 'auto',
+        streamRate: 16000,
+        signal: runCtrl.signal,
+        onEvent: (e) => {
+          if (e.type === 'listening') {
+            const startElapsed = Date.now() - tStart;
+            trace('MIC_DEVICE_SELECTED', { component: 'audio', provider: e.device, result: 'ok', durationMs: startElapsed });
+            trace('AUDIO_CAPTURE_STARTED', { component: 'audio', provider: e.api, result: 'ok', durationMs: startElapsed });
+          } else if (e.type === 'speech') {
+            trace('SPEECH_DETECTED', { component: 'vad', result: 'ok' });
+          }
+        }
+      });
+      this._nativeVoiceCapture = capture;
+      const clip = await capture.promise;
+      this._nativeVoiceCapture = null;
+      const tCaptureCompleted = Date.now();
+      runCtrl.signal.throwIfAborted();
+
+      if (clip.type === 'no_speech' || clip.type === 'incomplete_audio') {
+        trace('TASK_CANCELLED', { component: 'vad', result: clip.type, provider: clip.device });
+        this._setDockVoiceUi('idle', '');
+        this._flashDockBanner('DI Dive: No speech heard — try speaking closer to the microphone', 2400);
+        return;
+      }
+
+      trace('AUDIO_CAPTURE_COMPLETED', { component: 'audio', provider: clip.device || 'wasapi', result: 'ok', durationMs: tCaptureCompleted - tStart });
+      const targetLabel = hasLocalHost ? activeLocalHost.label : 'Local Whisper';
+      this._setDockVoiceUi('working', `Executing via ${targetLabel}... (Click RUN to Stop)`);
+      this._flashDockBanner(`DI Dive: Executing voice command via ${targetLabel}...`, 3200);
+
+      let result;
+      if (hasLocalHost) {
+        result = await runVoiceAudioCommand(this, {
+          audioBase64: clip.audioBase64,
+          mimeType: 'audio/wav',
+          voiceInput: { explicit: true, source: 'companion_dock_mic' },
+          host: activeLocalHost.id,
+          lang: 'auto',
+          signal: runCtrl.signal,
+          correlationId,
+          captureCompletedAt: tCaptureCompleted
+        });
+      } else {
+        const local = await voiceEngine.voiceProcess('transcribe', {
+          audioBase64: clip.audioBase64,
+          signal: runCtrl.signal,
+          languageHint: 'auto'
+        }).promise;
+        const transcript = String(local?.transcript || '').trim();
+        if (!transcript) {
+          this._flashDockBanner('DI Dive: Could not recognize speech clearly', 2400);
+          return;
+        }
+        result = await runNaturalCommand(this, {
+          prompt: transcript,
+          voiceInput: { explicit: true, source: 'companion_dock_mic' },
+          lang: local?.bcp47 || 'auto',
+          signal: runCtrl.signal,
+          correlationId
+        });
+      }
+
+      const doneMsg = String(result?.summary || (result?.ok ? 'Done.' : 'Voice command finished.')).slice(0, 140);
+      this._flashDockBanner(`DI Dive: ${doneMsg}`, 3200);
+    } catch (err) {
+      if (!runCtrl.signal.aborted) {
+        this._flashDockBanner(`DI Dive: ${String(err?.message || 'Voice command stopped').slice(0, 120)}`, 2800);
+      }
+    } finally {
+      this._nativeVoiceCapture = null;
+      if (this._activeRunAbort === runCtrl) {
+        this._activeRunAbort = null;
+      }
+      this._setDockVoiceUi('idle', '');
+    }
+  }
+
+  _recordBlockedWindow(safetyResult, toolName) {
+    this.blockedWindows.push({
+      ts: new Date().toISOString(),
+      tool: toolName,
+      category: safetyResult.category,
+      matchedPattern: safetyResult.matchedPattern,
+      window: safetyResult.window
+    });
+    if (this.blockedWindows.length > 25) {
+      this.blockedWindows.shift();
+    }
+  }
+
+  async _enforceSensitiveWindowGuard(toolName, params = {}, windowCtx = null) {
+    // 1. Check explicit window target hints on ANY tool (screenshot, vision, ui_tree, find_elements, focus_window, etc.)
+    const hintedTitle = params.titleContains || params.title || '';
+    const hintedProc = params.processName || '';
+    if (hintedTitle || hintedProc) {
+      const targetCheck = checkWindowSafety({
+        title: hintedTitle,
+        processName: hintedProc
+      });
+      if (targetCheck.blocked) {
+        if (windowCtx) {
+          windowCtx.targetWindow = hintedTitle;
+          windowCtx.processName = hintedProc;
+        }
+        this.paused = true;
+        this.pauseReason = `sensitive_window:${targetCheck.matchedPattern}`;
+        this._recordBlockedWindow(targetCheck, toolName);
+        this.native.call('safety', { action: 'pause', reason: this.pauseReason }, 3000).catch(() => {});
+        throw new Error(`[Sensitive Window Auto-Pause] ${targetCheck.reason}`);
+      }
+    }
+
+    // 2. Check active foreground window
+    let activeWin = null;
+    try {
+      activeWin = await this.native.call('get_active_window', {}, 4000);
+    } catch (_e) {
+      activeWin = null;
+    }
+
+    if (activeWin && windowCtx) {
+      if (!windowCtx.targetWindow && activeWin.title) windowCtx.targetWindow = String(activeWin.title);
+      if (!windowCtx.processName && activeWin.processName) windowCtx.processName = String(activeWin.processName);
+    }
+
+    const activeSafety = checkWindowSafety(activeWin);
+    if (activeSafety.blocked) {
+      if (windowCtx && activeWin) {
+        windowCtx.targetWindow = String(activeWin.title || windowCtx.targetWindow || '');
+        windowCtx.processName = String(activeWin.processName || windowCtx.processName || '');
+      }
+      this.paused = true;
+      this.pauseReason = `sensitive_window:${activeSafety.matchedPattern}`;
+      this._recordBlockedWindow(activeSafety, toolName);
+      this.native.call('safety', { action: 'pause', reason: this.pauseReason }, 3000).catch(() => {});
+      throw new Error(`[Sensitive Window Auto-Pause] ${activeSafety.reason}`);
+    }
+
+    // 3. If targeting a specific non-foreground HWND, inspect that target window too
+    if (params.hwnd && (!activeWin || Number(activeWin.hwnd) !== Number(params.hwnd))) {
+      try {
+        const listed = await this.native.call('list_windows', {}, 4000);
+        const match = (listed?.windows || []).find((w) => Number(w.hwnd) === Number(params.hwnd));
+        if (match && windowCtx) {
+          windowCtx.targetWindow = String(match.title || windowCtx.targetWindow || '');
+          windowCtx.processName = String(match.processName || windowCtx.processName || '');
+        }
+        const hwndSafety = checkWindowSafety(match);
+        if (hwndSafety.blocked) {
+          this.paused = true;
+          this.pauseReason = `sensitive_window:${hwndSafety.matchedPattern}`;
+          this._recordBlockedWindow(hwndSafety, toolName);
+          this.native.call('safety', { action: 'pause', reason: this.pauseReason }, 3000).catch(() => {});
+          throw new Error(`[Sensitive Window Auto-Pause] ${hwndSafety.reason}`);
+        }
+      } catch (err) {
+        if (String(err?.message || '').includes('[Sensitive Window Auto-Pause]')) {
+          throw err;
+        }
+      }
+    }
+  }
+
+  async _syncNativeSafety(action, reason = '') {
+    if (!this.native || typeof this.native.call !== 'function') return null;
+    try {
+      return await this.native.call('safety', { action, reason }, 5000);
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  _recordAuditEntry({
+    tool,
+    allowed,
+    reason = '',
+    targetWindow = '',
+    processName = '',
+    outboundNetwork = false,
+    durationMs = 0
+  }) {
+    const entry = {
+      ts: new Date().toISOString(),
+      tool: String(tool || ''),
+      autonomyMode: this.autonomyMode,
+      allowed: Boolean(allowed),
+      reason: redactSecretString(String(reason || (allowed ? 'allowed' : 'blocked'))).slice(0, 320),
+      targetWindow: redactSecretString(String(targetWindow || '')).slice(0, 160),
+      processName: redactSecretString(String(processName || '')).slice(0, 80),
+      outboundNetwork: Boolean(outboundNetwork),
+      durationMs: Math.max(0, Math.round(Number(durationMs) || 0))
+    };
+
+    this._auditLog.push(entry);
+    if (this._auditLog.length > AUDIT_RING_MAX) {
+      this._auditLog.splice(0, this._auditLog.length - AUDIT_RING_MAX);
+    }
+
+    try {
+      fs.mkdirSync(this.stateDir, { recursive: true });
+      fs.appendFileSync(this.auditLogPath, `${JSON.stringify(entry)}\n`, 'utf8');
+    } catch (_e) {
+      // Never disrupt desktop tool calls if local audit file append fails
+    }
+
+    return entry;
+  }
+
+  _isDuplicateCommandId(commandId) {
+    const id = String(commandId || '').trim();
+    if (!id) return false;
+    const now = Date.now();
+    for (const [k, ts] of this._recentCommandIds.entries()) {
+      if (now - ts > 15000) this._recentCommandIds.delete(k);
+    }
+    if (this._recentCommandIds.has(id)) return true;
+    this._recentCommandIds.set(id, now);
+    return false;
+  }
+
+  _recordPipelineEvent(correlationId, event, data = {}) {
+    this._pipelineSeq += 1;
+    const entry = {
+      seq: this._pipelineSeq,
+      correlationId: String(correlationId || 'none'),
+      event: String(event || 'UNKNOWN'),
+      ts: new Date().toISOString(),
+      component: String(data.component || 'hub'),
+      durationMs: Number.isFinite(data.durationMs) ? Math.max(0, Math.round(data.durationMs)) : (Number.isFinite(data.elapsedMs) ? Math.max(0, Math.round(data.elapsedMs)) : undefined),
+      provider: data.provider ? redactSecretString(String(data.provider)).slice(0, 80) : undefined,
+      result: data.result ? String(data.result).slice(0, 60) : undefined,
+      error: data.error ? redactSecretString(String(data.error)).slice(0, 180) : undefined
+    };
+    this._pipelineEvents.push(entry);
+    if (this._pipelineEvents.length > 300) {
+      this._pipelineEvents.splice(0, this._pipelineEvents.length - 300);
+    }
+    return entry;
+  }
+
+  emitActivity(event = {}) {
+    this._activitySeq += 1;
+    const sanitized = {
+      id: this._activitySeq,
+      ts: new Date().toISOString(),
+      type: String(event.type || 'activity'),
+      runId: event.runId ? String(event.runId) : undefined,
+      mode: event.mode ? String(event.mode) : undefined,
+      intent: event.intent ? String(event.intent) : undefined,
+      model: event.model ? String(event.model) : undefined,
+      language: event.language ? String(event.language) : undefined,
+      stepIndex: typeof event.stepIndex === 'number' ? event.stepIndex : undefined,
+      totalSteps: typeof event.totalSteps === 'number' ? event.totalSteps : undefined,
+      tool: event.tool ? String(event.tool) : undefined,
+      target: event.target ? redactSecretString(String(event.target)).slice(0, 120) : undefined,
+      prompt: event.prompt ? redactSecretString(String(event.prompt)).slice(0, 240) : undefined,
+      narration: event.narration ? redactSecretString(String(event.narration)).slice(0, 280) : undefined,
+      summary: event.summary ? redactSecretString(String(event.summary)).slice(0, 240) : undefined,
+      error: event.error ? redactSecretString(String(event.error)).slice(0, 240) : undefined,
+      durationMs: typeof event.durationMs === 'number' ? Math.max(0, Math.round(event.durationMs)) : undefined,
+      ok: typeof event.ok === 'boolean' ? event.ok : undefined,
+      skipped: typeof event.skipped === 'boolean' ? event.skipped : undefined,
+      stage: event.type==='native_voice' ? String(event.stage||'') : undefined,
+      device: event.type==='native_voice' && event.device ? String(event.device).slice(0,200) : undefined,
+      db: event.type==='native_voice'&&Number.isFinite(event.db)?Math.max(-160,Math.min(0,event.db)):undefined,
+      rms: event.type==='native_voice'&&Number.isFinite(event.rms)?event.rms:undefined,
+      peak: event.type==='native_voice'&&Number.isFinite(event.peak)?event.peak:undefined,
+      noiseFloor: event.type==='native_voice'&&Number.isFinite(event.noiseFloor)?event.noiseFloor:undefined,
+      clippingPct: event.type==='native_voice'&&Number.isFinite(event.clippingPct)?event.clippingPct:undefined,
+      speechProb: event.type==='native_voice'&&Number.isFinite(event.speechProb)?event.speechProb:undefined,
+      frames: event.type==='native_voice'&&Number.isFinite(event.frames)?event.frames:undefined,
+      dropped: event.type==='native_voice'&&Number.isFinite(event.dropped)?event.dropped:undefined,
+      gain: event.type==='native_voice'&&Number.isFinite(event.gain)?event.gain:undefined,
+      transcript: event.type==='native_voice'&&event.transcript ? redactSecretString(String(event.transcript)).slice(0,3000):undefined
+    };
+
+    for (const k of Object.keys(sanitized)) {
+      if (sanitized[k] === undefined) delete sanitized[k];
+    }
+
+    // Live audio levels and interim transcripts are ephemeral, never replayed.
+    if(event.type!=='native_voice')this._activityEvents.push(sanitized);
+    if (this._activityEvents.length > ACTIVITY_RING_MAX) {
+      this._activityEvents.splice(0, this._activityEvents.length - ACTIVITY_RING_MAX);
+    }
+
+    if (this._eventClients.size > 0) {
+      const frame = `id: ${sanitized.id}\nevent: activity\ndata: ${JSON.stringify(sanitized)}\n\n`;
+      for (const client of Array.from(this._eventClients)) {
+        try {
+          client.res.write(frame);
+        } catch (_e) {
+          this._removeEventClient(client);
+        }
+      }
+    }
+
+    return sanitized;
+  }
+
+  _removeEventClient(client) {
+    if (!client) return;
+    if (client.heartbeat) clearInterval(client.heartbeat);
+    this._eventClients.delete(client);
+    try {
+      if (!client.res.writableEnded) client.res.end();
+    } catch (_e) {}
+  }
+
+  _getAntigravityStatus() {
+    if (!this.antigravityHostEnabled) {
+      return { running: false, installed: false, version: null, daemonPort: null };
+    }
+    const now = Date.now();
+    if (this._antigravityProbeCache.info && now - this._antigravityProbeCache.ts < 5000) {
+      return this._antigravityProbeCache.info;
+    }
+    let info = { running: false, installed: false, version: null, daemonPort: null };
+    try {
+      const detected = detectAntigravity();
+      info = {
+        running: Boolean(detected && detected.running && detected.languageServer),
+        installed: Boolean(detected && detected.installed),
+        version: detected?.version || null,
+        daemonPort: detected?.daemonPort || null
+      };
+    } catch (_e) {}
+    this._antigravityProbeCache = { ts: now, info };
+    return info;
+  }
+
+  _loadAuditTailFromDisk(maxEntries = AUDIT_RING_MAX) {
+    try {
+      if (!fs.existsSync(this.auditLogPath)) return [];
+      const stat = fs.statSync(this.auditLogPath);
+      if (!stat.size) return [];
+      const readLen = Math.min(stat.size, 256 * 1024);
+      const fd = fs.openSync(this.auditLogPath, 'r');
+      let raw = '';
+      try {
+        const buf = Buffer.alloc(readLen);
+        fs.readSync(fd, buf, 0, readLen, stat.size - readLen);
+        raw = buf.toString('utf8');
+      } finally {
+        try { fs.closeSync(fd); } catch (_c) {}
+      }
+      const lines = raw.split(/\r?\n/);
+      if (readLen < stat.size && lines.length > 0) lines.shift();
+      const parsed = [];
+      for (const line of lines) {
+        const t = line.trim();
+        if (!t) continue;
+        try {
+          const item = JSON.parse(t);
+          if (item && typeof item === 'object' && item.tool) {
+            parsed.push(item);
+          }
+        } catch (_bad) {}
+      }
+      return parsed.slice(-Math.max(1, maxEntries));
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  getSecurityTransparency() {
+    const mergedAudit = this._getMergedAuditLog(AUDIT_RING_MAX);
+    const outboundCloudCalls = mergedAudit.filter((e) => e.outboundNetwork).length;
+    const geminiApiKeyConfigured = Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
+    const ag = this._getAntigravityStatus();
+    return {
+      bindAddress: this.host || '127.0.0.1',
+      port: this.port,
+      autonomyMode: this.autonomyMode,
+      defaultModeEnv: 'DI_DRIVE_AUTONOMY_MODE',
+      outboundCloudPolicy:
+        'Opt-in only when GEMINI_API_KEY is set and desktop_vision_locate or voice is called; local Antigravity IDE bridge uses loopback IPC; 0 bytes leave localhost for UIA/local tools',
+      geminiApiKeyConfigured,
+      antigravitySubscriptionConnected: Boolean(ag.running),
+      outboundCloudCalls,
+      sensitiveWindowAutoPause: true,
+      sensitiveWindowCategories: ['password_manager', 'windows_security', 'banking_payment'],
+      killSwitches: ['Ctrl+Alt+Shift+P', 'Double-Esc', 'Human Mouse Takeover (>80px)'],
+      auditLogPath: this.auditLogPath,
+      uninstallCommand: 'npx -y di-drive uninstall',
+      localOnlyCapabilities: [
+        'Windows UI Automation tree & Invoke/Value/Toggle patterns',
+        'Local screenshots & 8x8 tile delta diff (stay on 127.0.0.1)',
+        'Skydive click-through screen overlay & Bezier input',
+        'Tier-0 VionixAI Chrome Extension federation (127.0.0.1:17380-17410)'
+      ]
+    };
+  }
+
+  _getMergedAuditLog(limit = AUDIT_RING_MAX) {
+    const diskTail = this._loadAuditTailFromDisk(limit);
+    if (diskTail.length === 0) return this._auditLog.slice(-limit);
+    const combined = [...diskTail];
+    const seen = new Set(diskTail.map((e) => `${e.ts}|${e.tool}|${e.durationMs}|${e.allowed}`));
+    for (const item of this._auditLog) {
+      const key = `${item.ts}|${item.tool}|${item.durationMs}|${item.allowed}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        combined.push(item);
+      }
+    }
+    combined.sort((a, b) => String(a.ts || '').localeCompare(String(b.ts || '')));
+    return combined.slice(-limit);
+  }
+
+  getAuditSnapshot(limit = AUDIT_RING_MAX) {
+    const safeLimit = Math.max(1, Math.min(AUDIT_RING_MAX, Number(limit) || AUDIT_RING_MAX));
+    const recentActions = this._getMergedAuditLog(safeLimit);
+    return {
+      securityTransparency: this.getSecurityTransparency(),
+      recentActions
+    };
+  }
+
+  async _getActiveWindowCached() {
+    const now = Date.now();
+    if (this._activeWindowCache.win && now - this._activeWindowCache.ts < 1500) {
+      return this._activeWindowCache.win;
+    }
+    if (!this.native || !this.native.isReady || typeof this.native.call !== 'function') {
+      return this._activeWindowCache.win || null;
+    }
+    try {
+      const win = await this.native.call('get_active_window', {}, 900);
+      if (win && typeof win === 'object') {
+        this._activeWindowCache = { ts: now, win };
+        return win;
+      }
+    } catch (_e) {}
+    return this._activeWindowCache.win || null;
+  }
+
+  _buildSafetySnapshot(nativeState = null) {
+    if (nativeState && nativeState.paused === true && !this.paused) {
+      this.paused = true;
+      this.pauseReason = nativeState.pauseReason || 'native_pause';
+    }
+    return {
+      paused: this.paused,
+      pauseReason: this.pauseReason,
+      killSwitchLatched: this.killSwitchLatched,
+      autonomyMode: this.autonomyMode,
+      killSwitchHotkey: nativeState?.killSwitchHotkey || 'Ctrl+Alt+Shift+P',
+      doubleEscapeKillSwitch: true,
+      blockedWindowCount: this.blockedWindows.length,
+      recentBlockedWindows: this.blockedWindows.slice(-10),
+      securityTransparency: this.getSecurityTransparency()
+    };
+  }
+
+  async executeWorkspaceOp(action, params = {}) {
+    const started = Date.now();
+    const op = String(action || 'overview').trim().toLowerCase();
+    const isMutating = op === 'mkdir' || op === 'create_folder';
+
+    try {
+      this._loadSafetyStateFromDisk();
+
+      // Gate 0: Hard Kill Switch OFF blocks ALL workspace reads & writes
+      if (this.killSwitchLatched) {
+        throw new Error(
+          `[HARD KILL SWITCH OFF] DI Dive is turned OFF (${this.pauseReason || 'user_kill_switch'}). Workspace operation "${op}" blocked.`
+        );
+      }
+
+      // Gate 1: Pause blocks mutating workspace ops
+      if (this.paused && isMutating) {
+        throw new Error(`DI Dive is PAUSED (${this.pauseReason || 'manual_pause'}). Cannot run "${op}".`);
+      }
+
+      // Gate 2: Autonomy Mode (`read_only` / `ask`)
+      if (isMutating && this.autonomyMode === AUTONOMY_MODES.READ_ONLY) {
+        throw new Error(`[Safety Block] Blocked workspace write "${op}" because autonomy mode is "read_only".`);
+      }
+      if (isMutating && this.autonomyMode === AUTONOMY_MODES.ASK && params.confirmHighRisk !== true) {
+        throw new Error(`[Safety Block] Autonomy mode is "ask": workspace write "${op}" requires confirmHighRisk: true.`);
+      }
+
+      let result;
+      if (op === 'resolve') {
+        result = resolveUserFolder(params.path || params.folder || params.target, {
+          allowMissing: Boolean(params.allowMissing)
+        });
+      } else if (op === 'list' || op === 'ls') {
+        result = listFolder(params.path || params.folder || params.target, {
+          maxEntries: params.maxEntries,
+          includeHidden: Boolean(params.includeHidden),
+          filter: params.filter || ''
+        });
+      } else if (op === 'find' || op === 'search') {
+        result = findFiles(params.path || params.root || params.folder || 'home', {
+          query: params.query || '',
+          ext: params.ext || '',
+          maxDepth: params.maxDepth,
+          maxResults: params.maxResults
+        });
+      } else if (op === 'read' || op === 'preview') {
+        result = readFileSnippet(params.path || params.file || params.target, {
+          maxBytes: params.maxBytes
+        });
+      } else if (op === 'mkdir' || op === 'create_folder') {
+        result = createFolder(params.path || params.folder || params.target);
+      } else if (op === 'overview' || op === 'drives') {
+        result = getWorkspaceOverview();
+      } else {
+        throw new Error(`Unsupported workspace action: "${op}". Use resolve, list, find, read, mkdir, or overview.`);
+      }
+
+      const durationMs = Date.now() - started;
+      this._recordAuditEntry({
+        tool: `workspace:${op}`,
+        allowed: true,
+        reason: 'allowed',
+        targetWindow: String(result?.path || result?.root || params.path || params.folder || 'Local PC'),
+        processName: 'workspace-ops',
+        outboundNetwork: false,
+        durationMs
+      });
+      return result;
+    } catch (err) {
+      const durationMs = Date.now() - started;
+      const errMsg = redactSecrets(err?.message || String(err));
+      this._recordAuditEntry({
+        tool: `workspace:${op}`,
+        allowed: false,
+        reason: errMsg,
+        targetWindow: String(params.path || params.folder || params.target || 'Local PC'),
+        processName: 'workspace-ops',
+        outboundNetwork: false,
+        durationMs
+      });
+      throw err;
+    }
+  }
+
+  _describeLiveToolAction(name, params = {}) {
+    const short = (s, n = 34) => {
+      const clean = String(s || '').replace(/\s+/g, ' ').trim();
+      return clean.length > n ? `${clean.slice(0, n)}…` : clean;
+    };
+    switch (name) {
+      case 'desktop_launch_app':
+        return `DI Dive · Opening ${short(params.target || 'app')}`;
+      case 'desktop_focus_window':
+        return `DI Dive · Focusing ${short(params.titleContains || params.processName || 'window')}`;
+      case 'desktop_click':
+        return `DI Dive · Clicking ${short(params.name || params.ref || (Number.isFinite(params.x) ? `(${params.x}, ${params.y})` : 'target'))}`;
+      case 'desktop_invoke':
+        return `DI Dive · Activating ${short(params.name || params.ref || 'control')}`;
+      case 'desktop_set_value':
+        return `DI Dive · Filling ${short(params.name || params.ref || 'field')}`;
+      case 'desktop_type':
+        return `DI Dive · Writing (${String(params.text || '').length} chars)`;
+      case 'desktop_hotkey':
+        return `DI Dive · Shortcut ${short(params.keys || params.chord || '')}`;
+      case 'desktop_scroll':
+        return `DI Dive · Scrolling ${(Number(params.amount) || -360) < 0 ? 'down' : 'up'}`;
+      case 'desktop_drag':
+        return 'DI Dive · Dragging element';
+      case 'desktop_clipboard':
+        return String(params.action || '').toLowerCase() === 'set'
+          ? `DI Dive · Preparing text (${String(params.text || '').length} chars)`
+          : '';
+      case 'desktop_browser_handoff':
+        return String(params.action || '').toLowerCase() === 'call' && params.toolName
+          ? `DI Dive · Chrome · ${short(params.toolName)}`
+          : '';
+      default:
+        return '';
+    }
+  }
+
+  _emitAutoLiveBanner(name, params = {}) {
+    if (!this.native || !this.native.isReady || typeof this.native.call !== 'function') return;
+    if (this.killSwitchLatched || this.paused) return;
+    const banner = this._describeLiveToolAction(name, params);
+    if (!banner) return;
+    this.native.call('annotate', { banner, durationMs: 2800 }, 600).catch(() => {});
+  }
+
+  async executeTool(name, rawParams = {}, timeoutMs = 30000, opts = {}) {
+    if (name === '_hub_telemetry') {
+      return this.telemetry.getLearningsSnapshot();
+    }
+    if (name === '_hub_chrome_federation') {
+      return probeChromeHubs({ timeoutMs: 600 });
+    }
+    if (name === '_hub_audit') {
+      return this.getAuditSnapshot();
+    }
+
+    const started = Date.now();
+    const params = normalizeParams(name, rawParams);
+    const windowCtx = {
+      targetWindow: String(params.titleContains || params.title || ''),
+      processName: String(params.processName || '')
+    };
+
+    try {
+      this._loadSafetyStateFromDisk();
+      const write = isWriteTool(name, params);
+
+      // Gate 0: Hard Kill Switch OFF — blocks ALL desktop tools (reads & writes) across every process until explicitly turned ON
+      const isClearOverlayOnly = name === 'desktop_annotate' && params && params.clear === true;
+      if (this.killSwitchLatched && name !== 'desktop_safety' && name !== 'desktop_status' && !isClearOverlayOnly) {
+        throw new Error(
+          `[HARD KILL SWITCH OFF] DI Drive is turned OFF (${this.pauseReason || 'user_kill_switch'}). STOP immediately — do NOT retry or call any other tools until the user explicitly turns DI Drive back ON.`
+        );
+      }
+
+      // Gate 1: Pause latch blocks all write operations
+      if (this.paused && write && name !== 'desktop_safety') {
+        throw new Error(
+          `DI Drive is currently PAUSED (${this.pauseReason || 'manual_pause'}). Resume via desktop_safety(action="resume") or the Command HUD.`
+        );
+      }
+
+      // Gate 2: Autonomy Mode & Action Risk policy
+      const risk = checkActionRisk(name, params, this.autonomyMode);
+      if (!risk.allowed) {
+        throw new Error(`[Safety Block] ${risk.reason}`);
+      }
+
+      // Gate 3: Sensitive Window Auto-Pause before reading sensitive content, capturing vision/screen, or mutating desktop state
+      if (TOOLS_REQUIRING_WINDOW_CHECK.has(name)) {
+        await this._enforceSensitiveWindowGuard(name, params, windowCtx);
+      }
+
+      opts.signal?.throwIfAborted();
+      this._emitAutoLiveBanner(name, params);
+      const result = await this._dispatchTool(name, params, timeoutMs, opts);
+
+      const resWin = (result && (result.window || result.activeWindow)) || null;
+      const targetWindow = (resWin && resWin.title) || windowCtx.targetWindow || '';
+      const processName = (resWin && resWin.processName) || windowCtx.processName || '';
+      const durationMs = Date.now() - started;
+
+      this._recordAuditEntry({
+        tool: name,
+        allowed: true,
+        reason: params.confirmHighRisk ? 'allowed (confirmed)' : 'allowed',
+        targetWindow,
+        processName,
+        outboundNetwork: name === 'desktop_vision_locate',
+        durationMs
+      });
+
+      this.telemetry.record({
+        tool: name,
+        ok: true,
+        durationMs,
+        result
+      });
+      if (name !== 'desktop_annotate') {
+        this.emitActivity({
+          type: 'tool_done',
+          tool: name,
+          target: targetWindow || processName || '',
+          ok: true,
+          durationMs
+        });
+      }
+      return result;
+    } catch (err) {
+      const durationMs = Date.now() - started;
+      const errMsg = err?.message || String(err);
+      let targetWindow = windowCtx.targetWindow || '';
+      let processName = windowCtx.processName || '';
+      if ((!targetWindow || !processName) && /Sensitive Window Auto-Pause/i.test(errMsg) && this.blockedWindows.length > 0) {
+        const latest = this.blockedWindows[this.blockedWindows.length - 1];
+        if (latest && latest.window) {
+          targetWindow = targetWindow || latest.window.title || '';
+          processName = processName || latest.window.processName || '';
+        }
+      }
+
+      this._recordAuditEntry({
+        tool: name,
+        allowed: false,
+        reason: errMsg,
+        targetWindow,
+        processName,
+        outboundNetwork: false,
+        durationMs
+      });
+
+      this.telemetry.record({
+        tool: name,
+        ok: false,
+        durationMs,
+        error: err
+      });
+      this.emitActivity({
+        type: 'tool_blocked',
+        tool: name,
+        target: targetWindow || processName || '',
+        ok: false,
+        durationMs,
+        error: errMsg
+      });
+      throw err;
+    }
+  }
+
+  async _dispatchTool(name, params, timeoutMs, opts = {}) {
+    switch (name) {
+      case 'desktop_status': {
+        let ping = null;
+        let nativeError = null;
+        try {
+          ping = await this.native.call('ping', {}, 6000);
+          if (ping && typeof ping.paused === 'boolean' && ping.paused && !this.paused) {
+            this.paused = true;
+            this.pauseReason = ping.pauseReason || 'native_pause';
+          }
+        } catch (e) {
+          nativeError = e.message;
+        }
+        const chromeFederation =
+          params.probeChrome === false
+            ? null
+            : await probeChromeHubs({ timeoutMs: 450 });
+        const snap = this.telemetry.getLearningsSnapshot();
+
+        const effectiveHudPort = this.port > 0 ? this.port : HUB_PORT;
+        const effectiveHudUrl = `http://${this.host}:${effectiveHudPort}/hud`;
+        const connectors = listHostConnectorStatuses({ pairedHost: this._companionDockState?.host || 'auto' });
+        const companionDock = await this._syncCompanionDock('status');
+
+        return {
+          ok: Boolean(ping),
+          service: SERVICE_NAME,
+          version: VERSION,
+          host: this.host,
+          port: this.port,
+          hudPort: effectiveHudPort,
+          hudUrl: effectiveHudUrl,
+          companionUrl: `http://${this.host}:${effectiveHudPort}/companion`,
+          paused: this.paused,
+          pauseReason: this.pauseReason,
+          killSwitchLatched: this.killSwitchLatched,
+          autonomyMode: this.autonomyMode,
+          killSwitchHotkey: 'Ctrl+Alt+Shift+P',
+          nativeReady: Boolean(ping),
+          nativePid: ping?.pid || this.native.pid || null,
+          ...(nativeError ? { nativeError } : {}),
+          virtualScreen: ping?.virtualScreen || null,
+          cursor: ping?.cursor || null,
+          activeWindow: ping?.activeWindow || null,
+          activeWindowSafety: checkWindowSafety(ping?.activeWindow),
+          cachedRefCount: ping?.cachedRefCount ?? 0,
+          toolCount: TOOLS.length,
+          companionDock,
+          connectors,
+          telemetry: {
+            totalCalls: snap.totalCalls,
+            totalErrors: snap.totalErrors,
+            p50Ms: snap.p50Ms,
+            p95Ms: snap.p95Ms,
+            uiaCalls: snap.uiaCalls,
+            visionCalls: snap.visionCalls,
+            uiaEfficiencyPct: snap.uiaEfficiencyPct,
+            chromeDelegations: snap.chromeDelegations,
+            safetyBlocks: snap.safetyBlocks,
+            killSwitchCount: snap.killSwitchCount
+          },
+          chromeHubs: chromeFederation ? chromeFederation.hubs : [],
+          chromeFederation
+        };
+      }
+
+      case 'desktop_list_windows': {
+        const res = await this.native.call('list_windows', { filter: params.filter || '' }, timeoutMs);
+        const windows = (res?.windows || []).map((w) => ({
+          ...w,
+          isBrowser: isBrowserWindow(w),
+          safety: checkWindowSafety(w)
+        }));
+        return {
+          count: windows.length,
+          windows
+        };
+      }
+
+      case 'desktop_focus_window':
+        return this.native.call('focus_window', params, timeoutMs);
+
+      case 'desktop_launch_app': {
+        const target = String(params.target || '').trim();
+        if (!target) {
+          throw new Error("Parameter 'target' is required.");
+        }
+        if (/[\\/]/.test(target) || target.startsWith('.')) {
+          validatePathSafety(target);
+        }
+        return this.native.call(
+          'launch_app',
+          { target, arguments: params.arguments || '' },
+          timeoutMs
+        );
+      }
+
+      case 'desktop_ui_tree': {
+        const res = await this.native.call('ui_tree', params, timeoutMs);
+        const winSafety = checkWindowSafety(res?.window);
+        if (winSafety.blocked) {
+          this.paused = true;
+          this.pauseReason = `sensitive_window:${winSafety.matchedPattern}`;
+          this._recordBlockedWindow(winSafety, name);
+          this._syncNativeSafety('pause', this.pauseReason).catch(() => {});
+          throw new Error(`[Sensitive Window Auto-Pause] ${winSafety.reason}`);
+        }
+        const browserWin = isBrowserWindow(res?.window);
+        const elementCount = Array.isArray(res?.elements) ? res.elements.length : Number(res?.elementCount || 0);
+        const sparseUia = elementCount <= 6;
+        const escalationHint = sparseUia
+          ? browserWin
+            ? 'Sparse UIA tree on a browser window (<=6 nodes). Escalate to Tier-0 desktop_browser_handoff(action="call") for DOM/CDP/WebMCP control instead of clicking pixels.'
+            : 'Sparse UIA tree (<=6 nodes — likely Canvas/Electron/GPU UI). Escalate to Tier-2 desktop_screenshot(hwnd, backgroundCapture=true, annotateSom=true) or desktop_vision_locate instead of guessing coordinates.'
+          : null;
+        return {
+          ...res,
+          windowSafety: winSafety,
+          isBrowserWindow: browserWin,
+          sparseUia,
+          ...(escalationHint ? { escalationHint } : {})
+        };
+      }
+
+      case 'desktop_find_elements':
+        return this.native.call('find_elements', params, timeoutMs);
+
+      case 'desktop_invoke':
+        return this.native.call('invoke', params, timeoutMs);
+
+      case 'desktop_set_value':
+        return this.native.call('set_value', params, timeoutMs);
+
+      case 'desktop_click':
+        return this.native.call('click', params, timeoutMs);
+
+      case 'desktop_move':
+        return this.native.call('move', params, timeoutMs);
+
+      case 'desktop_drag':
+        return this._handleDrag(params, timeoutMs);
+
+      case 'desktop_type':
+        return this.native.call('type_text', params, timeoutMs);
+
+      case 'desktop_hotkey':
+        return this.native.call('hotkey', params, timeoutMs);
+
+      case 'desktop_scroll':
+        return this.native.call('scroll', params, timeoutMs);
+
+      case 'desktop_screenshot': {
+        const shotParams = await this._resolveScreenshotParams(params);
+        return this.native.call('screenshot', shotParams, timeoutMs);
+      }
+
+      case 'desktop_vision_locate':
+        return this._handleVisionLocate(params, timeoutMs);
+
+      case 'desktop_annotate':
+        return this.native.call('annotate', params, timeoutMs);
+
+      case 'desktop_clipboard': {
+        const action = String(params.action || 'get').toLowerCase();
+        const res = await this.native.call('clipboard', { action, text: params.text || '' }, timeoutMs);
+        if (action !== 'set') {
+          const analysis = detectPromptInjectionSignals(res?.text || '');
+          return { ...res, injectionCheck: analysis };
+        }
+        return res;
+      }
+
+      case 'desktop_wait_for':
+        return this._handleWaitFor(params, opts);
+
+      case 'desktop_batch_actions':
+        return this._handleBatchActions(params, timeoutMs, opts);
+
+      case 'desktop_safety':
+        return this._handleSafety(params);
+
+      case 'desktop_browser_handoff': {
+        const handoffAction = String(params.action || 'advise').toLowerCase();
+        if (handoffAction === 'call') {
+          const toolName = params.toolName;
+          const args = params.arguments || {};
+          const call = (name, input, port = params.port || null) => callChromeTool({
+            toolName:name, args:input, preferredBrand:params.preferredBrand || null,
+            preferredPort:port, timeoutMs:params.timeoutMs || 30000
+          });
+          let pointerMoved = false;
+          const cache = this._visibleBrowserTargets || (this._visibleBrowserTargets = new Map());
+          const now = Date.now();
+          for (const [key,v] of cache) if (v.expires < now) cache.delete(key);
+          if (/^chrome_(click|type|hover|select_option)$/.test(toolName) && args.tabId != null && (args.ref || args.selector)) {
+            let candidates = [...cache.values()].filter(v => v.tabId === args.tabId &&
+              (!params.port || params.port === v.port) && (args.ref ? v.ref === args.ref : v.selector === args.selector));
+            // A CSS selector can be grounded freshly rather than relying on an old
+            // find-elements result. Ambiguous or occluded matches remain DOM-only.
+            if (!candidates.length && args.selector && !args.ref && this.native.isReady) {
+              try {
+                const fresh = await call('chrome_find_elements',{tabId:args.tabId,query:args.selector,limit:4});
+                const data=fresh.data?.result||fresh.data;
+                const matches=(data?.matches||data?.elements||[]).filter(el=>el.selector===args.selector&&el.visible!==false&&el.screenCenter&&el.screenRect?.width>=2&&el.screenRect?.height>=2&&(el.rect||el.bounds));
+                if(matches.length===1&&data.tabId===args.tabId){
+                  const el=matches[0],rect=el.rect||el.bounds,c=el.screenCenter;
+                  if(Number.isFinite(c.x)&&Number.isFinite(c.y)&&(rect.left??rect.x??-1)>=0&&(rect.top??rect.y??-1)>=0)
+                    candidates=[{port:fresh.hub.port,tabId:args.tabId,x:c.x,y:c.y,expires:Date.now()+3500}];
+                }
+              } catch (error) { opts.signal?.throwIfAborted(); }
+            }
+            if (candidates.length === 1 && this.native.isReady) {
+              const target = candidates[0];
+              const tabsResult = await call('chrome_list_tabs', {includeViewport:false}, target.port);
+              const tabs = tabsResult.data?.result || tabsResult.data;
+              const active = tabs?.tabs?.find(t => t.tabId === args.tabId && t.active);
+              const win = await this.native.call('get_active_window', {}, 1500);
+              const bounds = win?.bounds;
+              const x = target.x, y = target.y;
+              if (tabs?.activeTabId === args.tabId && active?.title && win?.isForeground &&
+                  /^(chrome|msedge|brave|vivaldi|opera)$/i.test(win.processName || '') &&
+                  String(win.title || '').includes(active.title) && bounds &&
+                  x >= bounds.x && y >= bounds.y && x < bounds.x + bounds.width && y < bounds.y + bounds.height &&
+                  Date.now() <= target.expires) {
+                await this.executeTool('desktop_move', {x,y,smooth:true,durationMs:220,takeoverGuard:true}, 3000, opts);
+                const after = await this.native.call('get_active_window', {}, 1500);
+                if (after?.hwnd !== win.hwnd) throw new Error('Foreground changed during pointer movement; browser action cancelled.');
+                pointerMoved = true;
+                params = {...params, port:target.port};
+              }
+            }
+          }
+          opts.signal?.throwIfAborted();
+          const result = await call(toolName,args,params.port || null);
+          const found = result.data?.result || result.data;
+          if (toolName === 'chrome_find_elements' && found?.tabId != null) {
+            for (const el of found.matches || found.elements || []) {
+              const c = el.screenCenter, r = el.screenRect, rect = el.rect || el.bounds;
+              if (!c || !r || !rect || el.visible === false || r.width < 2 || r.height < 2 ||
+                  !Number.isFinite(c.x) || !Number.isFinite(c.y) ||
+                  (rect.left ?? rect.x ?? -1) < 0 || (rect.top ?? rect.y ?? -1) < 0) continue;
+              const ref = el.ref, selector = el.selector;
+              if (!ref && !selector) continue;
+              cache.set([result.hub.port,found.tabId,ref || selector].join(':'),{port:result.hub.port,tabId:found.tabId,ref,selector,x:c.x,y:c.y,expires:Date.now()+3500});
+            }
+          }
+          if (/^chrome_(click|type|hover|select_option)$/.test(toolName)) return {...result,pointerMoved};
+          return result;
+        }
+        if (handoffAction === 'telemetry') {
+          return fetchChromeTelemetry({
+            preferredBrand: params.preferredBrand || null,
+            preferredPort: params.port || null,
+            timeoutMs: params.timeoutMs || 2500
+          });
+        }
+        let activeWin = null;
+        try {
+          if (this.native.isReady) {
+            activeWin = await this.native.call('get_active_window', {}, 2500);
+          }
+        } catch (_e) {}
+        return adviseBrowserHandoff({
+          intent: params.intent || '',
+          url: params.url || '',
+          preferredBrand: params.preferredBrand || null,
+          activeWindow: activeWin,
+          timeoutMs: params.timeoutMs || 600
+        });
+      }
+
+      default:
+        throw new Error(`Unknown tool: ${name}`);
+    }
+  }
+
+  async _handleDrag(params, timeoutMs) {
+    const req = { ...params };
+    if ((req.fromRef || req.toRef) && (req.fromX === undefined || req.toX === undefined)) {
+      const found = await this.native.call('find_elements', { refresh: false }, 5000);
+      const matches = found?.matches || [];
+      if (req.fromRef && req.fromX === undefined) {
+        const src = matches.find((m) => m.ref === req.fromRef);
+        if (!src) throw new Error(`Source UIA ref not found: ${req.fromRef}`);
+        req.fromX = src.center.x;
+        req.fromY = src.center.y;
+      }
+      if (req.toRef && req.toX === undefined) {
+        const dst = matches.find((m) => m.ref === req.toRef);
+        if (!dst) throw new Error(`Destination UIA ref not found: ${req.toRef}`);
+        req.toX = dst.center.x;
+        req.toY = dst.center.y;
+      }
+    }
+    return this.native.call('drag', req, timeoutMs);
+  }
+
+  async _resolveScreenshotParams(params = {}) {
+    const out = { ...params };
+    const hasExplicitTarget = Boolean(
+      (out.hwnd !== undefined && out.hwnd !== null && out.hwnd !== '') ||
+      out.titleContains ||
+      out.processName
+    );
+    if (hasExplicitTarget && out.backgroundCapture === undefined) {
+      try {
+        if (this.native.isReady) {
+          const active = await this.native.call('get_active_window', {}, 1500);
+          const sameHwnd = out.hwnd && Number(active?.hwnd) === Number(out.hwnd);
+          const sameTitle =
+            out.titleContains &&
+            String(active?.title || '').toLowerCase().includes(String(out.titleContains).toLowerCase());
+          const sameProc =
+            out.processName &&
+            String(active?.processName || '').toLowerCase().includes(String(out.processName).toLowerCase());
+          if (!sameHwnd && !sameTitle && !sameProc) {
+            out.backgroundCapture = true;
+          }
+        }
+      } catch (_e) {
+        out.backgroundCapture = true;
+      }
+    }
+    return out;
+  }
+
+  async _handleVisionLocate(params, timeoutMs) {
+    let visionMod;
+    try {
+      visionMod = require('./vision-fallback');
+    } catch (err) {
+      throw new Error(`Vision fallback module (src/vision-fallback.js) is unavailable: ${err.message}`);
+    }
+
+    const target = String(params.target || params.description || '').trim();
+    if (!target) {
+      throw new Error("Parameter 'target' is required for desktop_vision_locate.");
+    }
+
+    const shotParams = await this._resolveScreenshotParams({
+      hwnd: params.hwnd,
+      titleContains: params.titleContains,
+      activeWindowOnly: Boolean(params.activeWindowOnly),
+      deltaOnly: Boolean(params.deltaOnly),
+      backgroundCapture: params.backgroundCapture,
+      region: params.region,
+      maxWidth: Math.min(1920, Number(params.maxWidth) || 1024),
+      format: 'jpeg',
+      quality: 82
+    });
+
+    const screenshot =
+      params.screenshot ||
+      (await this.native.call('screenshot', shotParams, timeoutMs));
+
+    const located = await visionMod.locateElementWithVision({
+      target,
+      screenshot,
+      uiaHint: params.uiaHint || '',
+      model: params.model,
+      fast: Boolean(params.fast)
+    });
+
+    if (params.annotate && located?.found && located?.center) {
+      await this.native
+        .call(
+          'annotate',
+          {
+            kind: 'ring',
+            x: located.center.x,
+            y: located.center.y,
+            label: located.label || target,
+            durationMs: 2200
+          },
+          3000
+        )
+        .catch(() => {});
+    }
+
+    return located;
+  }
+
+  async _handleWaitFor(params, opts = {}) {
+    const maxWait = Math.max(250, Math.min(60000, Number(params.timeoutMs) || 10000));
+    const interval = Math.max(100, Math.min(5000, Number(params.intervalMs) || 250));
+    const started = Date.now();
+    let attempts = 0;
+
+    if (params.visualChange) {
+      // Seed baseline tile hash before polling for change
+      await this.native.call(
+        'screenshot',
+        {
+          hwnd: params.hwnd,
+          maxWidth: 640,
+          format: 'jpeg',
+          quality: 60
+        },
+        10000
+      );
+    }
+
+    while (Date.now() - started < maxWait) {
+      this._loadSafetyStateFromDisk();
+      if (this.killSwitchLatched || this.paused) {
+        throw new Error(`[HARD KILL SWITCH OFF] desktop_wait_for aborted (${this.pauseReason || 'kill_switch'}).`);
+      }
+      if (opts.signal?.aborted) {
+        throw new Error('desktop_wait_for cancelled.');
+      }
+      attempts += 1;
+
+      if (params.windowTitle || params.processName) {
+        const list = await this.native.call(
+          'list_windows',
+          { filter: params.windowTitle || params.processName },
+          5000
+        );
+        const match = (list?.windows || []).find((w) => {
+          const okT =
+            !params.windowTitle ||
+            String(w.title || '').toLowerCase().includes(String(params.windowTitle).toLowerCase());
+          const okP =
+            !params.processName ||
+            String(w.processName || '').toLowerCase().includes(String(params.processName).toLowerCase());
+          return okT && okP;
+        });
+        if (match) {
+          return { matched: true, condition: 'window', elapsedMs: Date.now() - started, attempts, match };
+        }
+      } else if (params.elementName || params.role || params.automationId) {
+        const res = await this.native.call(
+          'find_elements',
+          {
+            hwnd: params.hwnd,
+            query: params.elementName || '',
+            role: params.role || '',
+            automationId: params.automationId || '',
+            refresh: true
+          },
+          6000
+        );
+        if (res && res.count > 0) {
+          return {
+            matched: true,
+            condition: 'element',
+            elapsedMs: Date.now() - started,
+            attempts,
+            match: res.matches[0],
+            count: res.count
+          };
+        }
+      } else if (params.visualChange) {
+        const minTiles = Math.max(1, Number(params.minChangedTiles) || 1);
+        const shot = await this.native.call(
+          'screenshot',
+          { hwnd: params.hwnd, maxWidth: 640, format: 'jpeg', quality: 60 },
+          10000
+        );
+        if (shot?.delta?.hadPreviousFrame && shot.delta.changedTiles >= minTiles) {
+          return {
+            matched: true,
+            condition: 'visualChange',
+            elapsedMs: Date.now() - started,
+            attempts,
+            delta: shot.delta
+          };
+        }
+      } else {
+        throw new Error('desktop_wait_for requires windowTitle, processName, elementName/role/automationId, or visualChange=true.');
+      }
+
+      await sleep(Math.min(interval, Math.max(50, maxWait - (Date.now() - started))));
+    }
+
+    return {
+      matched: false,
+      timedOut: true,
+      elapsedMs: Date.now() - started,
+      attempts
+    };
+  }
+
+  async _handleBatchActions(params, timeoutMs, opts = {}) {
+    const steps = Array.isArray(params.steps) ? params.steps : [];
+    if (steps.length === 0) {
+      throw new Error('desktop_batch_actions requires a non-empty "steps" array.');
+    }
+
+    const continueOnError = Boolean(params.continueOnError);
+    const results = [];
+    let lastMatchedRef = null;
+    let lastMatchedHwnd = null;
+
+    for (let i = 0; i < steps.length; i++) {
+      this._loadSafetyStateFromDisk();
+      if (this.killSwitchLatched) {
+        throw new Error(`[HARD KILL SWITCH OFF] Batch aborted at step #${i + 1}: DI Drive is turned OFF (${this.pauseReason}).`);
+      }
+      if (this.paused) {
+        throw new Error(`Batch aborted at step #${i + 1}: DI Drive is PAUSED (${this.pauseReason}).`);
+      }
+      if (opts.signal?.aborted) {
+        throw new Error(`Batch cancelled at step #${i + 1}.`);
+      }
+
+      const step = steps[i] || {};
+      const rawAction = String(step.tool || step.action || step.type || '').toLowerCase();
+      const stepParams = { ...(step.params || step) };
+      if (!rawAction.startsWith('desktop_')) {
+        delete stepParams.action;
+      }
+      const usePrevRef = Boolean(step.usePreviousRef || stepParams.usePreviousRef);
+      delete stepParams.usePreviousRef;
+      delete stepParams.tool;
+      delete stepParams.type;
+      delete stepParams.params;
+      if (params.confirmHighRisk && stepParams.confirmHighRisk === undefined) {
+        stepParams.confirmHighRisk = true;
+      }
+
+      try {
+        let stepRes;
+        if (rawAction === 'sleep' || rawAction === 'delay') {
+          const ms = Math.max(0, Math.min(15000, Number(step.ms ?? stepParams.ms ?? 250)));
+          await sleep(ms);
+          stepRes = { sleptMs: ms };
+        } else {
+          const toolMap = {
+            focus: 'desktop_focus_window',
+            focus_window: 'desktop_focus_window',
+            launch: 'desktop_launch_app',
+            launch_app: 'desktop_launch_app',
+            ui_tree: 'desktop_ui_tree',
+            find_elements: 'desktop_find_elements',
+            invoke: 'desktop_invoke',
+            set_value: 'desktop_set_value',
+            click: 'desktop_click',
+            move: 'desktop_move',
+            drag: 'desktop_drag',
+            type: 'desktop_type',
+            type_text: 'desktop_type',
+            hotkey: 'desktop_hotkey',
+            scroll: 'desktop_scroll',
+            screenshot: 'desktop_screenshot',
+            annotate: 'desktop_annotate',
+            clipboard: 'desktop_clipboard',
+            wait: 'desktop_wait_for',
+            wait_for: 'desktop_wait_for'
+          };
+          const mappedTool = rawAction.startsWith('desktop_') ? rawAction : toolMap[rawAction];
+          if (!mappedTool) {
+            throw new Error(`Unsupported batch step action: "${rawAction}"`);
+          }
+          if (mappedTool === 'desktop_focus_window' && step.windowAction) {
+            stepParams.action = step.windowAction;
+          }
+          if (mappedTool === 'desktop_clipboard' && step.clipboardAction) {
+            stepParams.action = step.clipboardAction;
+          }
+          if (usePrevRef && lastMatchedRef && !stepParams.ref) {
+            stepParams.ref = lastMatchedRef;
+          }
+          if (
+            (mappedTool === 'desktop_click' || mappedTool === 'desktop_invoke' || mappedTool === 'desktop_move' || mappedTool === 'desktop_set_value') &&
+            !stepParams.ref &&
+            stepParams.name &&
+            stepParams.x === undefined &&
+            stepParams.y === undefined
+          ) {
+            // Auto-ground name against live UIA so single-turn batches never fail on stale RefCache
+            const grounded = await this.native.call(
+              'find_elements',
+              { hwnd: stepParams.hwnd || lastMatchedHwnd || undefined, query: stepParams.name, refresh: true },
+              5000
+            ).catch(() => null);
+            const firstMatch = grounded?.matches?.[0];
+            if (firstMatch?.ref) {
+              stepParams.ref = firstMatch.ref;
+              lastMatchedRef = firstMatch.ref;
+            }
+          }
+          const normalizedStepParams = normalizeParams(mappedTool, stepParams);
+          const stepRisk = checkActionRisk(mappedTool, normalizedStepParams, this.autonomyMode);
+          if (!stepRisk.allowed) {
+            throw new Error(`[Safety Block] ${stepRisk.reason}`);
+          }
+          if (TOOLS_REQUIRING_WINDOW_CHECK.has(mappedTool)) {
+            await this._enforceSensitiveWindowGuard(mappedTool, normalizedStepParams);
+          }
+          opts.signal?.throwIfAborted();
+          this._emitAutoLiveBanner(mappedTool, normalizedStepParams);
+          stepRes = await this._dispatchTool(mappedTool, normalizedStepParams, timeoutMs, opts);
+          if (stepRes?.match?.ref) lastMatchedRef = stepRes.match.ref;
+          else if (stepRes?.matches?.[0]?.ref) lastMatchedRef = stepRes.matches[0].ref;
+          if (stepRes?.match?.hwnd) lastMatchedHwnd = stepRes.match.hwnd;
+          else if (stepRes?.window?.hwnd) lastMatchedHwnd = stepRes.window.hwnd;
+        }
+        results.push({ step: i + 1, action: rawAction, ok: true, result: stepRes });
+      } catch (err) {
+        const msg = err?.message || String(err);
+        results.push({ step: i + 1, action: rawAction, ok: false, error: msg });
+        const isSecurityError = /Sensitive Window Auto-Pause|Safety Block|PAUSED/i.test(msg);
+        if (!continueOnError || isSecurityError) {
+          throw new Error(`Batch failed at step #${i + 1} (${rawAction}): ${msg}`);
+        }
+      }
+    }
+
+    return {
+      completedSteps: results.length,
+      totalSteps: steps.length,
+      allOk: results.every((r) => r.ok),
+      results
+    };
+  }
+
+  async _handleSafety(params = {}) {
+    this._loadSafetyStateFromDisk();
+    const action = String(params.action || 'status').toLowerCase();
+
+    if (params.mode !== undefined) {
+      const requestedMode = String(params.mode).toLowerCase();
+      if (!VALID_AUTONOMY_MODES.includes(requestedMode)) {
+        throw new Error(`Invalid autonomy mode "${params.mode}". Expected one of: ${VALID_AUTONOMY_MODES.join(', ')}.`);
+      }
+      this.autonomyMode = requestedMode;
+    }
+
+    let nativeState = null;
+    if (action === 'kill' || action === 'off' || action === 'hard_stop') {
+      this.paused = true;
+      this.killSwitchLatched = true;
+      this.pauseReason = String(params.reason || 'user_kill_switch');
+      this._persistSafetyState();
+      this._abortActiveRun(`DI Drive turned OFF (${this.pauseReason})`, { notifyAntigravity: true });
+      this.telemetry.recordKillSwitch(this.pauseReason);
+      nativeState = await this._syncNativeSafety('kill', this.pauseReason);
+    } else if (action === 'pause') {
+      this.paused = true;
+      this.pauseReason = String(params.reason || 'manual_pause');
+      if (params.killSwitch === true || /kill|off|hud_pause|natural_command/i.test(this.pauseReason)) {
+        this.killSwitchLatched = true;
+      }
+      this._persistSafetyState();
+      if (this.killSwitchLatched) {
+        this._abortActiveRun(`DI Drive turned OFF (${this.pauseReason})`, { notifyAntigravity: true });
+        this.telemetry.recordKillSwitch(this.pauseReason);
+      }
+      nativeState = await this._syncNativeSafety(this.killSwitchLatched ? 'kill' : 'pause', this.pauseReason);
+    } else if (action === 'resume' || action === 'clear_kill_switch' || action === 'on') {
+      this.paused = false;
+      this.pauseReason = '';
+      this.killSwitchLatched = false;
+      this._persistSafetyState();
+      nativeState = await this._syncNativeSafety('resume', '');
+    } else if (action === 'set_mode') {
+      if (!params.mode) {
+        throw new Error("Parameter 'mode' ('auto' | 'ask' | 'read_only') is required for action='set_mode'.");
+      }
+      this._persistSafetyState();
+      nativeState = await this._syncNativeSafety('status', '');
+      await this._syncCompanionDock('update', { mode: this.autonomyMode });
+    } else if (action === 'dock_show' || action === 'dock_hide' || action === 'dock_collapse' || action === 'dock_expand' || action === 'dock_reset') {
+      const dockActionMap = {
+        dock_show: 'show',
+        dock_hide: 'hide',
+        dock_collapse: 'collapse',
+        dock_expand: 'expand',
+        dock_reset: 'reset_position'
+      };
+      const dockState = await this._syncCompanionDock(dockActionMap[action], {
+        host: params.host,
+        side: params.side,
+        resetPosition: action === 'dock_reset'
+      });
+      nativeState = await this._syncNativeSafety('status', '');
+      return { ...this._buildSafetySnapshot(nativeState), companionDock: dockState };
+    } else if (action === 'connect_host') {
+      const targetHost = String(params.host || 'all').trim().toLowerCase();
+      const report = connectHostTarget(targetHost);
+      const dockState = targetHost !== 'all'
+        ? await this._syncCompanionDock('show', { host: targetHost })
+        : await this._syncCompanionDock('status');
+      nativeState = await this._syncNativeSafety('status', '');
+      return {
+        ...this._buildSafetySnapshot(nativeState),
+        connectReport: report,
+        companionDock: dockState,
+        connectors: listHostConnectorStatuses({ pairedHost: this._companionDockState?.host || 'auto' })
+      };
+    } else if (action === 'select_host') {
+      const hostStatus = this.hostRouter.setPreferredHost(params.host || 'auto');
+      const dockState = await this._syncCompanionDock('update', { host: hostStatus.preferredHost });
+      nativeState = await this._syncNativeSafety('status', '');
+      return { ...this._buildSafetySnapshot(nativeState), hostStatus, companionDock: dockState };
+    } else if (action === 'cursor_demo') {
+      const demo = await this._runSmoothCursorDemo();
+      nativeState = await this._syncNativeSafety('status', '');
+      return { ...this._buildSafetySnapshot(nativeState), ...demo };
+    } else {
+      nativeState = await this._syncNativeSafety('status', '');
+    }
+
+    if (action === 'kill' || action === 'off' || action === 'hard_stop' || action === 'pause' || action === 'resume' || action === 'on' || action === 'clear_kill_switch') {
+      this._syncCompanionDock('update', { mode: this.autonomyMode }).catch(() => {});
+    }
+    return this._buildSafetySnapshot(nativeState);
+  }
+
+  _isLoopbackRequest(req) {
+    const remote = req.socket?.remoteAddress || '';
+    return LOOPBACK_ADDRS.has(remote);
+  }
+
+  _isAllowedHostHeader(req) {
+    const rawHost = String(req.headers.host || '').trim().toLowerCase();
+    if (!rawHost) return false;
+    const match = rawHost.match(/^(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/);
+    if (!match) return false;
+    if (match[2] !== undefined && this.port > 0 && Number(match[2]) !== this.port) {
+      return false;
+    }
+    return true;
+  }
+
+  _isAllowedOrigin(req) {
+    const origin = req.headers.origin;
+    if (!origin) return true;
+    const allowed = new Set([
+      `http://127.0.0.1:${this.port}`,
+      `http://localhost:${this.port}`,
+      `http://[::1]:${this.port}`
+    ]);
+    return allowed.has(String(origin).trim().toLowerCase());
+  }
+
+  _isAuthorizedBearer(req) {
+    const header = String(req.headers.authorization || '');
+    if (!header.toLowerCase().startsWith('bearer ')) return false;
+    const supplied = header.slice(7).trim();
+    return timingSafeEquals(supplied, this.token);
+  }
+
+  _getVoiceConfigSafe() {
+    let voiceMod = null;
+    try {
+      voiceMod = require('./voice-live');
+    } catch (_e) {}
+
+    let cfg;
+    if (voiceMod && typeof voiceMod.createVoiceSessionConfig === 'function') {
+      cfg = voiceMod.createVoiceSessionConfig({ tools: TOOLS });
+    } else {
+      cfg = {
+        model: 'gemini-live-1',
+        apiKeyConfigured: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
+        available: false
+      };
+    }
+
+    // Defense-in-depth: guarantee no raw API key ever leaks from GET /api/voice/config
+    const sanitized = JSON.parse(redactSecrets(JSON.stringify(cfg)));
+    if (sanitized && typeof sanitized === 'object') {
+      delete sanitized.apiKey;
+      delete sanitized.key;
+      const ag = this._getAntigravityStatus();
+      sanitized.antigravityRunning = ag.running;
+      sanitized.antigravityVersion = ag.version;
+    }
+    return sanitized;
+  }
+
+  _serveHud(req, res) {
+    if (!this._isLoopbackRequest(req) || !this._isAllowedHostHeader(req) || !this._isAllowedOrigin(req)) {
+      sendJson(res, 403, { error: 'Forbidden: HUD is strictly loopback-only with valid local Host and no foreign Origin.' });
+      return;
+    }
+
+    const hudPath = path.join(PROJECT_ROOT, 'ui', 'hud.html');
+    let html;
+    try {
+      html = fs.readFileSync(hudPath, 'utf8');
+    } catch (_e) {
+      html =
+        '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>DI Drive Command HUD</title></head>' +
+        '<body><h1>DI Drive Command HUD</h1><script>const DI_TOKEN = "{{DI_DRIVE_TOKEN}}";</script></body></html>';
+    }
+
+    // Inject local Bearer token ONLY for verified loopback requests with no foreign Origin
+    const injected = html.replace('{{DI_DRIVE_TOKEN}}', () => this.token).replace('/* DI_DIVE_VOICE_POLICY */', () => fs.readFileSync(path.join(PROJECT_ROOT, 'src', 'voice-policy.js'), 'utf8'));
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Frame-Options': 'DENY',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer'
+    });
+    res.end(injected);
+  }
+
+  async _handleHttpRequest(req, res) {
+    const parsedUrl = new URL(req.url || '/', `http://${this.host}:${this.port || HUB_PORT}`);
+    const pathname = parsedUrl.pathname;
+    const method = (req.method || 'GET').toUpperCase();
+
+    // 0. DNS Rebinding Guard: reject any foreign Host header on all routes
+    if (!this._isAllowedHostHeader(req)) {
+      sendJson(res, 403, { error: 'Forbidden: invalid or foreign Host header rejected by DI Drive DNS Rebinding Guard.' });
+      return;
+    }
+
+    if (method === 'OPTIONS') {
+      if (!this._isAllowedOrigin(req)) {
+        sendJson(res, 403, { error: 'Forbidden Origin' });
+        return;
+      }
+      const origin = req.headers.origin;
+      res.writeHead(204, {
+        ...(origin ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {}),
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Authorization, Content-Type'
+      });
+      res.end();
+      return;
+    }
+
+    // 1. Public safe loopback health check
+    if (method === 'GET' && pathname === '/health') {
+      this._loadSafetyStateFromDisk();
+      const ag = this._getAntigravityStatus();
+      const hostStatus = this.hostRouter
+        ? this.hostRouter.getStatus()
+        : { preferredHost: 'auto', activeHost: ag.running ? 'antigravity' : null, activeHostLabel: ag.running ? 'Antigravity' : null, supportsAudioInput: Boolean(ag.running), zeroApiKeyReady: Boolean(ag.running), hosts: {} };
+      const activeWindow = await this._getActiveWindowCached();
+      sendJson(res, 200, {
+        ok: true,
+        service: SERVICE_NAME,
+        version: VERSION,
+        host: this.host,
+        port: this.port,
+        paused: this.paused,
+        pauseReason: this.pauseReason,
+        killSwitchLatched: this.killSwitchLatched,
+        autonomyMode: this.autonomyMode,
+        killSwitchHotkey: 'Ctrl+Alt+Shift+P',
+        nativeReady: this.native.isReady,
+        activeWindow: activeWindow
+          ? {
+              hwnd: activeWindow.hwnd,
+              title: redactSecretString(String(activeWindow.title || '')).slice(0, 140),
+              processName: String(activeWindow.processName || '')
+            }
+          : null,
+        toolCount: TOOLS.length,
+        activeHost: hostStatus.activeHost,
+        activeHostLabel: hostStatus.activeHostLabel,
+        preferredHost: hostStatus.preferredHost,
+        supportsAudioInput: hostStatus.supportsAudioInput,
+        zeroApiKeyReady: hostStatus.zeroApiKeyReady,
+        hosts: hostStatus.hosts,
+        antigravityRunning: ag.running,
+        antigravityVersion: ag.version,
+        antigravityHostEnabled: this.antigravityHostEnabled,
+        geminiApiConfigured: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
+        geminiApiQuotaBlocked: !isGeminiApiAvailable(),
+        realtimeCloudSttAvailable: Boolean(
+          !hostStatus.zeroApiKeyReady &&
+          ((process.env.DI_DIVE_STT_PROVIDER === 'openai' && process.env.OPENAI_API_KEY && isProviderAvailable('openai_realtime')) ||
+          ((process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) && isGeminiApiAvailable()))
+        ),
+        voicePipelineRevision: "2026-12-29-zero-key-v4",
+        providerHealth: getAllProviderHealth(),
+        voiceEngine: voiceEngine.getVoiceEngineStatus(),
+        lastAudioDiagnostics: this._lastAudioDiagnostics,
+        swarmEnabled: true,
+        maxSwarmWorkers: MAX_SWARM_CONCURRENCY,
+        workspaceOpsEnabled: true,
+        nativeVoice: true,
+        localVoiceModel: voiceEngine.localModelReady(),
+        liveTranscriptionModel:'gemini-transcribe-live-1',
+        openaiTranscriptionConfigured:Boolean(process.env.DI_DIVE_STT_PROVIDER==='openai'&&process.env.OPENAI_API_KEY),
+        voiceAudioBridge: Boolean(ag.running || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
+        agentBusy: Boolean(this._activeRunAbort),
+        uptimeSec: Math.round((Date.now() - this.startedAt) / 1000),
+        securityTransparency: this.getSecurityTransparency()
+      });
+      return;
+    }
+
+    // 2. Local Command HUD & Skydive Companion Panel (loopback + no foreign Origin)
+    if (method === 'GET' && pathname === '/companion') {
+      if (!this._isLoopbackRequest(req) || !this._isAllowedHostHeader(req) || !this._isAllowedOrigin(req)) {
+        sendJson(res, 403, { error: 'Forbidden' });
+        return;
+      }
+      const compPath = path.join(PROJECT_ROOT, 'ui', 'companion-app.html');
+      const html = fs.readFileSync(compPath, 'utf8').replace('{{DI_DRIVE_TOKEN}}', () => this.token);
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Frame-Options': 'DENY',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer'
+      });
+      res.end(html);
+      return;
+    }
+
+    if (method === 'GET' && (pathname === '/hud' || pathname === '/')) {
+      this._serveHud(req, res);
+      return;
+    }
+
+    // 2b. App icon favicon (loopback-only)
+    if (method === 'GET' && pathname === '/favicon.ico') {
+      const icoPath = path.join(PROJECT_ROOT, 'assets', 'di-drive.ico');
+      try {
+        if (fs.existsSync(icoPath)) {
+          const buf = fs.readFileSync(icoPath);
+          res.writeHead(200, {
+            'Content-Type': 'image/x-icon',
+            'Cache-Control': 'public, max-age=3600',
+            'Content-Length': buf.length
+          });
+          res.end(buf);
+          return;
+        }
+      } catch (_e) {}
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    // 3. All privileged routes enforce Origin Guard (403) + Bearer Auth (401)
+    if (!this._isAllowedOrigin(req)) {
+      sendJson(res, 403, { error: 'Forbidden: cross-origin request rejected by DI Drive Origin Guard.' });
+      return;
+    }
+    if (!this._isAuthorizedBearer(req)) {
+      sendJson(res, 401, { error: 'Unauthorized: missing or invalid Bearer token.' });
+      return;
+    }
+
+    const corsHeaders = req.headers.origin
+      ? { 'Access-Control-Allow-Origin': req.headers.origin, Vary: 'Origin' }
+      : {};
+
+    try {
+      if (method === 'POST' && pathname === '/mcp') {
+        const body = await readJsonBody(req);
+        if (Array.isArray(body)) {
+          const responses = [];
+          for (const item of body) {
+            if (item && (item.id === undefined || item.id === null)) {
+              this.dispatcher.handleNotification(item);
+            } else {
+              const r = await this.dispatcher.handleRequest(item);
+              if (r) responses.push(r);
+            }
+          }
+          sendJson(res, 200, responses, corsHeaders);
+          return;
+        }
+        if (body && (body.id === undefined || body.id === null)) {
+          this.dispatcher.handleNotification(body);
+          res.writeHead(202, corsHeaders);
+          res.end();
+          return;
+        }
+        const response = await this.dispatcher.handleRequest(body);
+        sendJson(res, 200, response, corsHeaders);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/telemetry') {
+        sendJson(res, 200, this.telemetry.getLearningsSnapshot(), corsHeaders);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/audit') {
+        const limitParam = Number(parsedUrl.searchParams.get('limit')) || AUDIT_RING_MAX;
+        const limit = Math.max(1, Math.min(AUDIT_RING_MAX, limitParam));
+        sendJson(res, 200, this.getAuditSnapshot(limit), corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/tool') {
+        const body = await readJsonBody(req);
+        const tool = String(body.tool || '').trim();
+        if (!tool) {
+          sendJson(res, 400, { ok: false, error: 'Missing "tool" parameter.' }, corsHeaders);
+          return;
+        }
+        const result = await this.executeTool(tool, body.params || {});
+        sendJson(res, 200, { ok: true, tool, result }, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/chrome/call') {
+        const body = await readJsonBody(req);
+        const toolName = String(body.toolName || body.tool || '').trim();
+        if (!toolName) {
+          sendJson(res, 400, { ok: false, error: 'Missing "toolName" parameter.' }, corsHeaders);
+          return;
+        }
+        const result = await this.executeTool('desktop_browser_handoff', {
+          action: 'call',
+          toolName,
+          arguments: body.arguments || body.params || {},
+          preferredBrand: body.preferredBrand || null,
+          port: body.port || null,
+          timeoutMs: body.timeoutMs
+        });
+        sendJson(res, 200, result, corsHeaders);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/chrome/telemetry') {
+        const preferredBrand = parsedUrl.searchParams.get('brand') || null;
+        const portParam = parsedUrl.searchParams.get('port');
+        const result = await this.executeTool('desktop_browser_handoff', {
+          action: 'telemetry',
+          preferredBrand,
+          port: portParam ? Number(portParam) : null
+        });
+        sendJson(res, 200, result, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/fs') {
+        const body = await readJsonBody(req);
+        const action = String(body.action || 'overview').trim();
+        const result = await this.executeWorkspaceOp(action, body);
+        sendJson(res, 200, result, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/safety') {
+        const body = await readJsonBody(req);
+        const result = await this.executeTool('desktop_safety', {
+          action: body.action || (body.mode ? 'set_mode' : 'status'),
+          mode: body.mode,
+          reason: body.reason
+        });
+        sendJson(res, 200, { ok: true, ...result }, corsHeaders);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/voice/config') {
+        sendJson(res, 200, this._getVoiceConfigSafe(), corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/question') {
+        const body = await readJsonBody(req);
+        if (this.killSwitchLatched || this._question) {
+          sendJson(res,409,{ok:false,error:'Unavailable or busy'},corsHeaders);
+          return;
+        }
+        const controller = new AbortController();
+        this._question = controller;
+        res.once('close', () => controller.abort());
+        try {
+          const result = await answerQuestion({image:body.image,question:body.question,apiKey:body.apiKey,signal:controller.signal});
+          if (!controller.signal.aborted) sendJson(res,200,result,corsHeaders);
+        } finally { this._question = null; }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/voice/transcribe') {
+        const body = await readJsonBody(req);
+        const started = Date.now();
+        const result = await transcribeAudioAutoLang({
+          audioBase64: body.audioBase64,
+          mimeType: body.mimeType,
+          apiKey: body.apiKey,
+          model: body.model
+        });
+        this._recordAuditEntry({
+          tool: `voice_transcribe:${result.model}`,
+          allowed: true,
+          reason: `auto-detected ${result.detectedLang} (${result.bcp47})`,
+          targetWindow: 'Voice Microphone',
+          processName: result.model,
+          outboundNetwork: true,
+          durationMs: Date.now() - started
+        });
+        sendJson(res, 200, result, corsHeaders);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/events') {
+        const wantsStream =
+          String(req.headers.accept || '').toLowerCase().includes('text/event-stream') ||
+          parsedUrl.searchParams.get('stream') === '1';
+
+        if (!wantsStream) {
+          const limit = Math.max(1, Math.min(ACTIVITY_RING_MAX, Number(parsedUrl.searchParams.get('limit')) || 40));
+          sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              paused: this.paused,
+              autonomyMode: this.autonomyMode,
+              events: this._activityEvents.slice(-limit)
+            },
+            corsHeaders
+          );
+          return;
+        }
+
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Content-Type-Options': 'nosniff',
+          ...corsHeaders
+        });
+
+        const snapshot = {
+          ok: true,
+          paused: this.paused,
+          autonomyMode: this.autonomyMode,
+          events: this._activityEvents.slice(-20)
+        };
+        res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
+
+        const client = {
+          res,
+          heartbeat: setInterval(() => {
+            try {
+              res.write(': keepalive\n\n');
+            } catch (_e) {
+              this._removeEventClient(client);
+            }
+          }, 15000)
+        };
+        client.heartbeat.unref?.();
+        this._eventClients.add(client);
+        req.on('close', () => this._removeEventClient(client));
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/orchestrator/plan') {
+        const body = await readJsonBody(req);
+        const rawPrompt = String(body.prompt || '').trim();
+        if (!rawPrompt) {
+          sendJson(res, 400, { ok: false, error: 'Missing "prompt" parameter.' }, corsHeaders);
+          return;
+        }
+        const activeWindow = await this._getActiveWindowCached();
+        const context = {
+          foregroundWindow: activeWindow,
+          recentConversation: Array.isArray(this._conversationMemory) ? this._conversationMemory.slice(-4) : []
+        };
+        const normalized = normalizeAndGroundUtterance(rawPrompt, context);
+        const plan = deconstructExecutionPlan(normalized, context);
+        sendJson(res, 200, { ok: true, normalized, plan }, corsHeaders);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/hosts/connectors') {
+        const connectors = listHostConnectorStatuses({ pairedHost: this._companionDockState?.host || 'auto' });
+        sendJson(res, 200, { ok: true, connectors, companionDock: this._companionDockState }, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/hosts/connect') {
+        const body = await readJsonBody(req);
+        const targetHost = String(body.host || 'all').trim().toLowerCase();
+        const report = connectHostTarget(targetHost);
+        let hostStatus = this.hostRouter.getStatus({ forceRefresh: true });
+        if (['antigravity', 'claude', 'codex', 'deepseek'].includes(targetHost)) {
+          hostStatus = this.hostRouter.setPreferredHost(targetHost);
+        }
+        const companionDock =
+          body.dock !== false && targetHost !== 'all'
+            ? await this._syncCompanionDock('show', { host: targetHost, side: body.side })
+            : await this._syncCompanionDock('status');
+        const connectors = listHostConnectorStatuses({ pairedHost: this._companionDockState?.host || 'auto' });
+        sendJson(res, 200, { ok: true, report, hostStatus, companionDock, connectors }, corsHeaders);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/companion/dock') {
+        const dockState = await this._syncCompanionDock('status');
+        sendJson(res, 200, { ok: true, companionDock: dockState }, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/companion/dock') {
+        const body = await readJsonBody(req);
+        const dockAction = String(body.action || 'show').toLowerCase();
+        const dockState = await this._syncCompanionDock(dockAction, {
+          host: body.host,
+          side: body.side,
+          alwaysVisible: typeof body.alwaysVisible === 'boolean' ? body.alwaysVisible : undefined,
+          collapsed: typeof body.collapsed === 'boolean' ? body.collapsed : undefined,
+          resetPosition: Boolean(body.resetPosition)
+        });
+        sendJson(res, 200, { ok: true, companionDock: dockState }, corsHeaders);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/hosts/status') {
+        const forceRefresh = parsedUrl.searchParams.get('refresh') === '1';
+        const status = this.hostRouter.getStatus({ forceRefresh, probeVersion: forceRefresh });
+        sendJson(res, 200, status, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/hosts/select') {
+        const body = await readJsonBody(req);
+        const status = this.hostRouter.setPreferredHost(body.host || 'auto');
+        if (status.activeHost && !status.supportsAudioInput) {
+          try { voiceEngine.warmupLocalWorker(); } catch (_e) {}
+        }
+        sendJson(res, 200, status, corsHeaders);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/voice/devices') {
+        const refresh = parsedUrl.searchParams.get('refresh') === '1';
+        const result=await voiceEngine.voiceProcess('devices', { refresh }).promise;
+        sendJson(res,200,{ok:true,devices:result.devices,engine:voiceEngine.getVoiceEngineStatus()},corsHeaders);return;
+      }
+      if (method === 'GET' && pathname === '/api/voice/diagnostics') {
+        const hostStatus = this.hostRouter.getStatus();
+        sendJson(res,200,{
+          ok:true,
+          version:VERSION,
+          voicePipelineRevision:'2026-12-29-zero-key-v4',
+          activeHost:hostStatus.activeHost,
+          activeHostLabel:hostStatus.activeHostLabel,
+          preferredHost:hostStatus.preferredHost,
+          supportsAudioInput:hostStatus.supportsAudioInput,
+          zeroApiKeyReady:hostStatus.zeroApiKeyReady,
+          hosts:hostStatus.hosts,
+          realtimeCloudSttAvailable:Boolean(
+            !hostStatus.zeroApiKeyReady &&
+            ((process.env.DI_DIVE_STT_PROVIDER==='openai'&&process.env.OPENAI_API_KEY&&isProviderAvailable('openai_realtime'))||
+            ((process.env.GEMINI_API_KEY||process.env.GOOGLE_API_KEY)&&isGeminiApiAvailable()))
+          ),
+          providerHealth:getAllProviderHealth(),
+          voiceEngine:voiceEngine.getVoiceEngineStatus(),
+          lastAudioDiagnostics:this._lastAudioDiagnostics,
+          antigravity:this._getAntigravityStatus(),
+          pinnedConversationId:this._antigravityConversationId||null,
+          events:this._pipelineEvents.slice(-120)
+        },corsHeaders);return;
+      }
+      if (method === 'POST' && pathname === '/api/voice/warmup') {
+        const warm=voiceEngine.warmupLocalWorker();
+        sendJson(res,200,{...warm,engine:voiceEngine.getVoiceEngineStatus()},corsHeaders);return;
+      }
+      if (method === 'POST' && pathname === '/api/voice/native/finish') {
+        this._nativeVoiceCapture?.finish();
+        sendJson(res,200,{ok:true},corsHeaders);
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/voice/native/command') {
+        const body = await readJsonBody(req);
+        this._loadSafetyStateFromDisk();
+        const correlationId = String(body.correlationId || body.commandId || ('vc_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex')));
+        const tStart = Date.now();
+        const trace = (event, data = {}) => this._recordPipelineEvent(correlationId, event, { durationMs: Date.now() - tStart, ...data });
+        trace('MIC_ACTIVATION_REQUESTED', { component: 'hub', result: 'ok', provider: body.device || 'auto' });
+        if (this._isDuplicateCommandId(body.commandId)) {
+          trace('TASK_CANCELLED', { component: 'hub', result: 'duplicate_suppressed' });
+          sendJson(res,200,{ok:false,duplicate:true,correlationId,summary:'Duplicate command suppressed.'},corsHeaders);return;
+        }
+        if (this._activeRunAbort || this.paused || this.killSwitchLatched) {
+          trace('TASK_CANCELLED', { component: 'hub', result: 'blocked_or_busy' });
+          sendJson(res,409,{ok:false,correlationId,error:'Voice blocked by safety state or active task.'},corsHeaders);return;
+        }
+        const runCtrl = new AbortController();
+        this._activeRunAbort = runCtrl;
+        const onClose=()=>{if(!res.writableEnded)runCtrl.abort(new Error('Voice client disconnected'));};
+        res.on('close',onClose);
+        let live=null;
+        let firstFrameLogged=false;
+        let firstPartialLogged=false;
+        const effectiveVoiceInput =
+          body.voiceInput && typeof body.voiceInput === 'object'
+            ? { explicit: body.voiceInput.explicit !== false, source: body.voiceInput.source || 'hud_mic', ...body.voiceInput }
+            : { explicit: true, source: 'hud_mic' };
+        const activeLocalHost = this.hostRouter.resolveActiveHost({ requestedHost: body.host || null });
+        const hasLocalHost = Boolean(activeLocalHost && activeLocalHost.ready);
+        const key = hasLocalHost ? '' : String(body.apiKey||process.env.GEMINI_API_KEY||process.env.GOOGLE_API_KEY||'').trim();
+        const openAI = hasLocalHost ? '' : (process.env.DI_DIVE_STT_PROVIDER==='openai'&&process.env.OPENAI_API_KEY);
+        const device=String(body.device??'auto');
+        const emit=(stage,extra={})=>this.emitActivity({type:'native_voice',correlationId,stage,...extra});
+        try {
+          if(!/^(?:auto|[0-9]{1,4})$/.test(device))throw new Error('Invalid microphone device.');
+          if(!hasLocalHost && !(key&&isGeminiApiAvailable()) && !openAI && !voiceEngine.localModelReady()){
+            trace('TASK_FAILED', { component: 'hub', result: 'no_provider' });
+            sendJson(res,200,{ok:false,correlationId,voiceUnavailable:true,summary:'No connected local AI Host Agent, local speech model, or opt-in speech provider.'},corsHeaders);return;
+          }
+          // NEVER open external paid API WebSockets when a local AI Host Agent is connected!
+          if(!hasLocalHost && (openAI||(key&&isGeminiApiAvailable()))){
+            try{
+              const provider=openAI?createOpenAIRealtimeTranscriber:createLiveTranscriber;
+              live=provider({apiKey:openAI||key,signal:runCtrl.signal,onEvent:e=>{
+                if(e.type==='interim'&&!firstPartialLogged){firstPartialLogged=true;trace('PARTIAL_TRANSCRIPT_RECEIVED',{component:'stt',provider:openAI?'openai_realtime':'gemini_live',result:'ok'});}
+                emit(e.type,{narration:e.type==='provider_ready'?(openAI?'OpenAI Realtime connected':'Gemini Live connected'):e.message||'',transcript:e.text||''});
+              }});
+            }catch(err){trace('TASK_FAILED',{component:'stt',provider:openAI?'openai_realtime':'gemini_live',result:'connect_failed',error:err?.message});emit('provider_error',{narration:'Realtime speech provider could not start'});}
+          }
+          const capture=voiceEngine.voiceProcess('capture',{device,streamRate:openAI?24000:16000,signal:runCtrl.signal,onEvent:e=>{
+            if(e.type==='audio_chunk'){
+              if(!firstFrameLogged){firstFrameLogged=true;trace('AUDIO_FRAME_RECEIVED',{component:'audio',result:'ok'});}
+              live?.write(e.audioBase64);return;
+            }
+            if(e.type==='listening'){
+              const startElapsed = Date.now() - tStart;
+              trace('MIC_DEVICE_SELECTED',{component:'audio',provider:e.device,result:'ok',durationMs:startElapsed});
+              trace('AUDIO_CAPTURE_STARTED',{component:'audio',provider:e.api,result:'ok',durationMs:startElapsed});
+              this._lastAudioDiagnostics={device:e.device,selectedDevice:e.selectedDevice||e.device,actualDevice:e.actualDevice||e.device,deviceId:e.deviceId,api:e.api,sampleRate:e.sampleRate,captureStartLatencyMs:startElapsed,fallbackUsed:Boolean(e.fallbackUsed),updatedAt:new Date().toISOString()};
+            }
+            if(e.type==='speech'){trace('SPEECH_DETECTED',{component:'vad',result:'ok'});}
+            if(e.type==='level'){
+              this._lastAudioDiagnostics={...(this._lastAudioDiagnostics||{}),rms:e.rms,db:e.db,peak:e.peak,noiseFloor:e.noiseFloor,clippingPct:e.clippingPct,speechProb:e.speechProb,frames:e.frames,dropped:e.dropped,gain:e.gain,updatedAt:new Date().toISOString()};
+              emit('level',{db:e.db,rms:e.rms,peak:e.peak,noiseFloor:e.noiseFloor,clippingPct:e.clippingPct,speechProb:e.speechProb,frames:e.frames,dropped:e.dropped,gain:e.gain});return;
+            }
+            emit(e.type,{narration:e.type==='speech'?'Speech detected':e.type==='listening'?'Listening: '+e.device+' ('+e.api+')':e.message||'',device:e.device});
+          }});
+          this._nativeVoiceCapture=capture;
+          const clip=await capture.promise;
+          this._nativeVoiceCapture=null;
+          const tCaptureCompleted = Date.now();
+          runCtrl.signal.throwIfAborted();
+          if(clip.type==='incomplete_audio'){trace('TASK_FAILED',{component:'audio',result:'incomplete_audio',error:clip.message});sendJson(res,200,{ok:false,correlationId,ignored:true,summary:clip.message||'Incomplete audio. No command executed.'},corsHeaders);return;}
+          if(clip.type==='no_speech'){
+            trace('TASK_CANCELLED',{component:'vad',result:'no_speech',provider:clip.device});
+            sendJson(res,200,{ok:false,correlationId,ignored:true,summary:'No speech detected. Check microphone selection and input meter.',device:clip.device,peak:clip.peak},corsHeaders);return;
+          }
+          trace('AUDIO_CAPTURE_COMPLETED',{component:'audio',provider:clip.device||'wasapi',result:'ok',durationMs:tCaptureCompleted - tStart});
+
+          // ZERO-KEY HOST-FIRST EXECUTION: Route directly to connected Local AI Host Agent!
+          if(hasLocalHost){
+            emit('transcribing',{narration:`Routing directly to ${activeLocalHost.label}...`});
+            const result=await runVoiceAudioCommand(this,{
+              audioBase64:clip.audioBase64,
+              mimeType:'audio/wav',
+              voiceInput:effectiveVoiceInput,
+              host:activeLocalHost.id,
+              lang:body.languageHint||'auto',
+              model:body.model,
+              signal:runCtrl.signal,
+              correlationId,
+              captureCompletedAt:tCaptureCompleted,
+              issuedAt:body.issuedAt,
+              issuedAtMs:body.issuedAtMs,
+              clientTimestampMs:body.clientTimestampMs,
+              expiresAtMs:body.expiresAtMs,
+              ttlMs:body.ttlMs,
+              deadline:body.deadline
+            });
+            sendJson(res,200,{...result,correlationId},corsHeaders);
+            return;
+          }
+
+          // Last-resort fallback ONLY when zero local AI hosts are ready
+          emit('transcribing',{narration:'Finalizing speech'});
+          trace('TRANSCRIPTION_STARTED',{component:'stt',result:'ok'});
+          let trans=null;
+          let lastError='';
+          if(live){
+            try{trans=await live.finish();if(!String(trans?.transcript||'').trim())trans=null;}catch(e){lastError=e.message;}
+          }
+          runCtrl.signal.throwIfAborted();
+          if(!trans&&voiceEngine.localModelReady()){
+            try{
+              const local=await voiceEngine.voiceProcess('transcribe',{audioBase64:clip.audioBase64,signal:runCtrl.signal,languageHint:body.languageHint||'auto'}).promise;
+              if(local?.lowQuality){
+                lastError='Local model rejected uncertain/repetitive output ('+(local.reason||'low_confidence')+')';
+                recordProviderError('local_whisper',new Error(lastError));
+              }else if(String(local?.transcript||'').trim()){
+                recordProviderSuccess('local_whisper');
+                trans={...local,engine:'local_whisper'};
+              }
+            }catch(e){lastError='Local transcription failed';recordProviderError('local_whisper',e);}
+          }
+          if(!trans&&openAI){
+            try{trans=await transcribeOpenAI({audioBase64:clip.audioBase64,apiKey:openAI,signal:runCtrl.signal});if(!String(trans?.transcript||'').trim())trans=null;}
+            catch(e){lastError='OpenAI transcription unavailable';}
+          }
+          if(!trans&&key&&!openAI&&isGeminiApiAvailable()){
+            try{const result=await transcribeAudioAutoLang({audioBase64:clip.audioBase64,mimeType:'audio/wav',apiKey:key,signal:runCtrl.signal});trans={...result,engine:'gemini_audio_rest'};recordProviderSuccess('gemini_rest');}
+            catch(e){lastError='Gemini streaming and REST transcription unavailable';recordProviderError('gemini_rest',e);}
+          }
+          runCtrl.signal.throwIfAborted();
+          if(!trans){trace('TASK_FAILED',{component:'stt',result:'unavailable',error:lastError});sendJson(res,200,{ok:false,correlationId,voiceUnavailable:true,summary:lastError||'Speech provider unavailable.'},corsHeaders);return;}
+          const transcript=String(trans.transcript||'').trim();
+          if(!transcript){trace('TASK_CANCELLED',{component:'stt',result:'empty_transcript'});sendJson(res,200,{ok:false,correlationId,ignored:true,summary:'Speech provider returned no intelligible command.',voiceEngine:trans.engine},corsHeaders);return;}
+          trace('FINAL_TRANSCRIPT_RECEIVED',{component:'stt',provider:trans.engine,result:'ok'});
+          emit('command',{narration:'Command received',transcript});
+          trace('COMMAND_DISPATCHED',{component:'agent_runner',provider:trans.engine,result:'ok'});
+          const result=await runNaturalCommand(this,{prompt:transcript,voiceInput:effectiveVoiceInput,apiKey:body.apiKey,model:body.model,lang:trans.bcp47||'auto',signal:runCtrl.signal,correlationId,issuedAt:body.issuedAt,issuedAtMs:body.issuedAtMs,clientTimestampMs:body.clientTimestampMs,expiresAtMs:body.expiresAtMs,ttlMs:body.ttlMs,deadline:body.deadline});
+          trace('INTENT_RESOLVED',{component:'agent_runner',result:result.intent||'agent'});
+          trace(result.ok?'TASK_COMPLETED':'TASK_FAILED',{component:'hub',provider:trans.engine,result:result.ok?'ok':'failed',error:result.error||undefined});
+          sendJson(res,200,{...result,correlationId,transcript,voiceEngine:trans.engine,bcp47:trans.bcp47},corsHeaders);
+        } finally {
+          live?.cancel();
+          res.removeListener('close',onClose);
+          this._nativeVoiceCapture=null;
+          if(this._activeRunAbort===runCtrl)this._activeRunAbort=null;
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/voice/command') {
+        const body = await readJsonBody(req);
+        if (this._isDuplicateCommandId(body.commandId)) {
+          sendJson(res, 200, { ok: false, duplicate: true, summary: 'Duplicate command suppressed.' }, corsHeaders);
+          return;
+        }
+        const correlationId = String(body.correlationId || body.commandId || ('vc_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex')));
+        const tCaptureDone = Date.now();
+        if (body.clientCaptureTimings && typeof body.clientCaptureTimings === 'object') {
+          const startMs = Math.max(0, Math.round(Number(body.clientCaptureTimings.activationToStartMs) || 0));
+          const totalCapMs = Math.max(startMs, Math.round(Number(body.clientCaptureTimings.totalCaptureMs) || startMs));
+          this._recordPipelineEvent(correlationId, 'MIC_ACTIVATION_REQUESTED', { component: 'hud_mic', provider: body.clientCaptureTimings.device || 'browser_fast_capture', result: 'ok', durationMs: 0 });
+          this._recordPipelineEvent(correlationId, 'AUDIO_CAPTURE_STARTED', { component: 'hud_mic', provider: 'webaudio_mediarecorder', result: 'ok', durationMs: startMs });
+          this._recordPipelineEvent(correlationId, 'AUDIO_CAPTURE_COMPLETED', { component: 'hud_mic', provider: 'webaudio_mediarecorder', result: 'ok', durationMs: totalCapMs });
+        } else {
+          this._recordPipelineEvent(correlationId, 'AUDIO_CAPTURE_COMPLETED', { component: 'hub', provider: 'direct_audio_clip', result: 'ok', durationMs: 0 });
+        }
+        const runCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+        if (this._activeRunAbort) {
+          sendJson(res,409,{ok:false,error:'Task in progress / কাজ চলছে'},corsHeaders);
+          return;
+        }
+        this._activeRunAbort = runCtrl;
+        try {
+          const result = await runVoiceAudioCommand(this, {
+            audioBase64: body.audioBase64,
+            voiceInput: body.voiceInput,
+            mimeType: body.mimeType,
+            host: body.host || null,
+            apiKey: body.apiKey,
+            model: body.model,
+            lang: body.lang,
+            correlationId,
+            captureCompletedAt: tCaptureDone,
+            issuedAt: body.issuedAt,
+            issuedAtMs: body.issuedAtMs,
+            clientTimestampMs: body.clientTimestampMs,
+            expiresAtMs: body.expiresAtMs,
+            ttlMs: body.ttlMs,
+            deadline: body.deadline,
+            signal: runCtrl ? runCtrl.signal : undefined
+          });
+          sendJson(res, 200, { ...result, correlationId }, corsHeaders);
+        } finally {
+          if (this._activeRunAbort === runCtrl) {
+            this._activeRunAbort = null;
+          }
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/swarm/run') {
+        const body = await readJsonBody(req);
+        const goal = String(body.goal || body.prompt || '').trim();
+        const tasks = Array.isArray(body.tasks) ? body.tasks : null;
+        if (!goal && (!tasks || tasks.length === 0)) {
+          sendJson(res, 400, { ok: false, error: 'Missing "goal" or "tasks" array for Swarm run.' }, corsHeaders);
+          return;
+        }
+        const runCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+        if (this._activeRunAbort) {
+          sendJson(res,409,{ok:false,error:'Task in progress / কাজ চলছে'},corsHeaders);
+          return;
+        }
+        this._activeRunAbort = runCtrl;
+        try {
+          const result = await runSwarmOrchestration(this, {
+            goal,
+            tasks,
+            concurrency: body.concurrency,
+            model: body.model,
+            apiKey: body.apiKey,
+            lang: body.lang,
+            signal: runCtrl ? runCtrl.signal : undefined
+          });
+          sendJson(res, 200, result, corsHeaders);
+        } finally {
+          if (this._activeRunAbort === runCtrl) {
+            this._activeRunAbort = null;
+          }
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/agent/cancel') {
+        const hadActive = this._abortActiveRun('Cancelled active task by user.', { notifyAntigravity: true });
+        sendJson(res, 200, { ok: true, cancelled: hadActive }, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/agent/run') {
+        const body = await readJsonBody(req);
+        const prompt = String(body.prompt || '').trim();
+        if (!prompt) {
+          sendJson(res, 400, { ok: false, error: 'Missing "prompt" parameter.' }, corsHeaders);
+          return;
+        }
+        if (this._isDuplicateCommandId(body.commandId)) {
+          sendJson(res, 200, { ok: false, duplicate: true, summary: 'Duplicate command suppressed.' }, corsHeaders);
+          return;
+        }
+        const correlationId = String(body.correlationId || body.commandId || ('cmd_' + Date.now().toString(36)));
+        this._recordPipelineEvent(correlationId, 'COMMAND_DISPATCHED', { component: 'hub', result: 'ok' });
+        const runCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+        if (this._activeRunAbort) {
+          sendJson(res,409,{ok:false,error:'Task in progress / কাজ চলছে'},corsHeaders);
+          return;
+        }
+        this._activeRunAbort = runCtrl;
+        try {
+          const result = await runNaturalCommand(this, {
+            prompt,
+            voiceInput: body.voiceInput,
+            host: body.host || null,
+            model: body.model,
+            maxSteps: body.maxSteps,
+            apiKey: body.apiKey,
+            lang: body.lang,
+            correlationId,
+            issuedAt: body.issuedAt,
+            issuedAtMs: body.issuedAtMs,
+            clientTimestampMs: body.clientTimestampMs,
+            expiresAtMs: body.expiresAtMs,
+            ttlMs: body.ttlMs,
+            deadline: body.deadline,
+            signal: runCtrl ? runCtrl.signal : undefined
+          });
+          this._recordPipelineEvent(correlationId, result.ok ? 'TASK_COMPLETED' : 'TASK_FAILED', { component: 'hub', result: result.ok ? 'ok' : 'failed', durationMs: result.durationMs });
+          sendJson(res, 200, { ...result, correlationId }, corsHeaders);
+        } finally {
+          if (this._activeRunAbort === runCtrl) {
+            this._activeRunAbort = null;
+          }
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/demo/run') {
+        const body = await readJsonBody(req);
+        const result = await runGuidedDemo(this, {
+          openNotepad: body.openNotepad !== false,
+          lang: body.lang
+        });
+        sendJson(res, 200, result, corsHeaders);
+        return;
+      }
+
+      sendJson(res, 404, { error: `Not found: ${method} ${pathname}` }, corsHeaders);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: redactSecrets(err?.message || String(err)) }, corsHeaders);
+    }
+  }
+
+  async start({ startHttp = true, startNative = true } = {}) {
+    if (startHttp && !this._server) {
+      this._server = http.createServer((req, res) => {
+        this._handleHttpRequest(req, res).catch((err) => {
+          if (!res.headersSent) {
+            sendJson(res, 500, { ok: false, error: redactSecrets(err?.message || String(err)) });
+          }
+        });
+      });
+
+      await new Promise((resolve, reject) => {
+        const onErr = (err) => {
+          this._server?.off('listening', onListening);
+          reject(err);
+        };
+        const onListening = () => {
+          this._server?.off('error', onErr);
+          const addr = this._server.address();
+          if (addr && typeof addr === 'object') {
+            this.port = addr.port;
+          }
+          resolve();
+        };
+        this._server.once('error', onErr);
+        this._server.once('listening', onListening);
+        this._server.listen(this._requestedPort, this.host);
+      });
+    }
+
+    if (startNative && process.platform === 'win32' && this.native && typeof this.native.start === 'function') {
+      await this.native.start();
+    }
+
+    // Real desktop hub boot: pre-warm WASAPI+VAD capture daemon, auto-attach Skydive companion dock, and check quota
+    if (startHttp && startNative) {
+      this._bootWarmupAndQuotaCheck();
+      if (this._companionDockState && this._companionDockState.enabled && process.env.DI_DRIVE_DOCK !== '0') {
+        this._syncCompanionDock('show', {
+          host: this._companionDockState.host || 'auto',
+          side: this._companionDockState.side || 'right'
+        }).catch(() => {});
+      }
+    }
+
+    return {
+      host: this.host,
+      port: this.port,
+      url: this.url,
+      hudUrl: this.hudUrl
+    };
+  }
+
+  _bootWarmupAndQuotaCheck() {
+    try { voiceEngine.warmupCaptureWorker(); } catch (_e) {}
+    try { voiceEngine.warmupLocalWorker(); } catch (_e) {}
+    // Refresh Chrome Federation cache asynchronously so single-pass host turns have 0ms browser context
+    probeChromeHubs()
+      .then((hubs) => { this._chromeProbeCache = { ts: Date.now(), hubs: Array.isArray(hubs) ? hubs : (hubs?.hubs || []) }; })
+      .catch(() => {});
+
+    const activeLocalHost = this.hostRouter ? this.hostRouter.resolveActiveHost() : null;
+    if (activeLocalHost && activeLocalHost.ready) {
+      // ZERO external API calls at boot when a local AI Host Agent is connected!
+      return;
+    }
+
+    const key = String(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+    if (!key || !isGeminiApiAvailable() || typeof globalThis.fetch !== 'function') return;
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
+    timer?.unref?.();
+    globalThis.fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({ contents: [{ parts: [{ text: 'ok' }] }], generationConfig: { maxOutputTokens: 1 } }),
+      signal: ctrl ? ctrl.signal : undefined
+    }).then(async (r) => {
+      if (!r.ok) {
+        const txt = await r.text().catch(() => '');
+        markGeminiApiQuotaBlocked(`${r.status} ${txt}`);
+      } else {
+        recordProviderSuccess('gemini_rest');
+      }
+    }).catch(() => {}).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
+  async stop() {
+    voiceEngine.stopLocalWorker();
+    for (const client of Array.from(this._eventClients)) {
+      this._removeEventClient(client);
+    }
+
+    try {
+      this.telemetry.flushSync();
+    } catch (_e) {}
+
+    if (this.native && typeof this.native.stop === 'function') {
+      try {
+        await this.native.stop();
+      } catch (_e) {}
+    }
+
+    if (this._server) {
+      const srv = this._server;
+      this._server = null;
+      await new Promise((resolve) => {
+        srv.close(() => resolve());
+        if (typeof srv.closeAllConnections === 'function') {
+          srv.closeAllConnections();
+        }
+      });
+    }
+  }
+}
+
+module.exports = {
+  DiDriveHub,
+  DEFAULT_INSTRUCTIONS
+};
