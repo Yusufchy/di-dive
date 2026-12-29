@@ -1,5 +1,5 @@
 cask "di-dive" do
-  version "0.2.0-preview.8"
+  version "0.4.0"
   # Placeholder SHA256 — updated automatically from release SHA256SUMS.txt on tagged releases
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
 

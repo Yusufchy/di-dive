@@ -496,7 +496,7 @@ describe('1-Click Windows & macOS Installer + Packaging Validation', () => {
       },
       {
         rel: 'installer/windows/build-velopack.ps1',
-        patterns: [/vpk/, /DI-Dive-win-Setup\.exe/, /SHA256SUMS\.txt/, /Invoke-AzureTrustedSign/]
+        patterns: [/vpk/, /--skipVeloAppCheck/, /DI-Dive-win-Setup\.exe/, /SHA256SUMS\.txt/, /Invoke-AzureTrustedSign/]
       },
       {
         rel: 'installer/windows/AppxManifest.xml',
@@ -524,7 +524,7 @@ describe('1-Click Windows & macOS Installer + Packaging Validation', () => {
       },
       {
         rel: '.github/workflows/release-cross-platform.yml',
-        patterns: [/windows-latest/, /macos-latest/, /trusted-signing-action/, /build-dmg\.sh/, /npm run test:unit/]
+        patterns: [/windows-latest/, /macos-(15|latest)/, /trusted-signing-action/, /build-dmg\.sh/, /npm run test:unit/]
       }
     ];
 

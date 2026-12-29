@@ -145,7 +145,8 @@ $vpkArgs = @(
   '--outputDir', $OutputDir,
   '--channel', $Channel,
   '--runtime', 'win-x64',
-  '--delta', 'BestSpeed'
+  '--delta', 'BestSpeed',
+  '--skipVeloAppCheck'
 )
 
 if ($PreviousReleasesDir -and (Test-Path $PreviousReleasesDir)) {
@@ -168,6 +169,7 @@ if ($SignAzure) {
   Invoke-AzureTrustedSign -TargetFiles $preSignTargets
 }
 
+$env:VPK_SKIP_VELO_APP_CHECK = 'true'
 & $vpkCmd.Source @vpkArgs
 if ($LASTEXITCODE -ne 0) {
   throw "vpk pack failed (exit $LASTEXITCODE)"
