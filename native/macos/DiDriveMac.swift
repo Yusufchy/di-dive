@@ -2004,7 +2004,7 @@ private final class DiDriveDaemon {
                 guard CFGetTypeID(cf) == AXUIElementGetTypeID() else { continue }
                 let win = unsafeDowncast(cf, to: AXUIElement.self)
                 // Check attached sheets first (standard NSOpenPanel / NSSavePanel modal sheet)
-                if let sheets = axCopyAttribute(win, kAXSheetsAttribute) as? [Any] {
+                if let sheets = axCopyAttribute(win, "AXSheets") as? [Any] {
                     for sItem in sheets {
                         let scf = sItem as CFTypeRef
                         guard CFGetTypeID(scf) == AXUIElementGetTypeID() else { continue }
@@ -2126,7 +2126,7 @@ private final class DiDriveDaemon {
             // NSOpenPanel: Cmd+Shift+G accepts the full path directly
             try sendKeyChord("cmd+shift+g")
             Thread.sleep(forTimeInterval: 0.18)
-            if let sheet = (axCopyAttribute(dialogEl, kAXSheetsAttribute) as? [Any])?.first.flatMap({ item -> AXUIElement? in
+            if let sheet = (axCopyAttribute(dialogEl, "AXSheets") as? [Any])?.first.flatMap({ item -> AXUIElement? in
                 let cf = item as CFTypeRef
                 return CFGetTypeID(cf) == AXUIElementGetTypeID() ? unsafeDowncast(cf, to: AXUIElement.self) : nil
             }), let pathInput = findTextField(in: sheet) {
