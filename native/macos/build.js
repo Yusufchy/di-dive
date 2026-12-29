@@ -27,7 +27,7 @@ const BASE_FRAMEWORKS = [
   '-framework', 'Vision',
   '-framework', 'CoreMedia',
   '-framework', 'AVFoundation',
-  '-weak_framework', 'ScreenCaptureKit'
+  '-Xlinker', '-weak_framework', '-Xlinker', 'ScreenCaptureKit'
 ];
 
 function resolveSwiftc() {

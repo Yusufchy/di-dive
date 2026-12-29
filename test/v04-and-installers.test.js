@@ -472,6 +472,9 @@ describe('Cross-Platform NativeBridge & macOS DiDriveMac.swift Contract', () => 
       'DiDriveMac.swift must post events via CGEventPost / CGEvent.post(tap: .cghidEventTap)'
     );
     assert.match(src, /\bAXIsProcessTrustedWithOptions\b/, 'DiDriveMac.swift must check AXIsProcessTrustedWithOptions');
+
+    const macBuildSrc = fs.readFileSync(path.join(REPO_ROOT, 'native', 'macos', 'build.js'), 'utf8');
+    assert.match(macBuildSrc, /'-Xlinker',\s*'-weak_framework',\s*'-Xlinker',\s*'ScreenCaptureKit'/, 'native/macos/build.js must pass -weak_framework via -Xlinker for swiftc');
   });
 });
 
