@@ -60,6 +60,8 @@ const {isGeminiApiAvailable,isProviderAvailable,markGeminiApiQuotaBlocked,getAll
 const {createOpenAIRealtimeTranscriber} = require('./openai-live-transcription');
 const { answerQuestion, runNaturalCommand, runGuidedDemo, runVoiceAudioCommand, transcribeAudioAutoLang } = require('./agent-runner');
 const { normalizeAndGroundUtterance, deconstructExecutionPlan, inspectToolOutputForSafetyStop } = require('./autonomous-orchestrator');
+const { CognitiveMemoryEngine } = require('./memory-engine');
+const { compileExecutionContract } = require('./prompt-compiler');
 const { TaskQueuePlanner } = require('./task-planner');
 const { runSwarmOrchestration, MAX_SWARM_CONCURRENCY } = require('./swarm-engine');
 const {
@@ -247,6 +249,8 @@ class DiDriveHub {
         serviceName: SERVICE_NAME,
         version: VERSION
       });
+
+    this.memoryEngine = new CognitiveMemoryEngine({ stateDir: this.stateDir });
 
     this.native = nativeBridge || new NativeBridge({ stateDir: this.stateDir });
     this._wireNativeEvents();
@@ -3073,6 +3077,8 @@ class DiDriveHub {
         autonomyMode: this.autonomyMode,
         killSwitchHotkey: 'Ctrl+Alt+Shift+P',
         nativeReady: this.native.isReady,
+        memoryReady: Boolean(this.memoryEngine),
+        cognitiveMemory: this.memoryEngine ? this.memoryEngine.getSummary().counts : null,
         activeWindow: activeWindow
           ? {
               hwnd: activeWindow.hwnd,
@@ -3402,7 +3408,74 @@ class DiDriveHub {
         };
         const normalized = normalizeAndGroundUtterance(rawPrompt, context);
         const plan = deconstructExecutionPlan(normalized, context);
-        sendJson(res, 200, { ok: true, normalized, plan }, corsHeaders);
+        const executionContract = compileExecutionContract(rawPrompt, {
+          memoryEngine: this.memoryEngine,
+          foregroundWindow: activeWindow,
+          foregroundApp: activeWindow?.processName || '',
+          projectHint: body.projectHint || '',
+          recentConversation: context.recentConversation
+        });
+        sendJson(res, 200, { ok: true, normalized, plan, executionContract }, corsHeaders);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/memory') {
+        sendJson(res, 200, { ok: true, memory: this.memoryEngine.getSummary() }, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/memory/query') {
+        const body = await readJsonBody(req);
+        const q = String(body.query || body.prompt || '').trim();
+        if (!q) {
+          sendJson(res, 400, { ok: false, error: 'Missing "query" parameter.' }, corsHeaders);
+          return;
+        }
+        const result = this.memoryEngine.queryMemory(
+          q,
+          {
+            projectHint: body.projectHint || body.project || '',
+            domainHint: body.domainHint || body.domain || '',
+            foregroundApp: body.foregroundApp || ''
+          },
+          { topK: body.topK || 6 }
+        );
+        sendJson(res, 200, { ok: true, ...result }, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/memory/learn') {
+        const body = await readJsonBody(req);
+        const activeTaint = Boolean(this._lastTaintState?.tainted);
+        const resLearn = this.memoryEngine.admitMemoryWrite(
+          body.tier || 'semantic',
+          body.entry || body,
+          {
+            source: body.source || (activeTaint ? 'UNTRUSTED_WEB' : 'TRUSTED_USER'),
+            tainted: Boolean(body.tainted || activeTaint),
+            verified: body.verified === true
+          }
+        );
+        sendJson(res, resLearn.admitted ? 200 : 403, { ok: resLearn.admitted, ...resLearn }, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/prompt/compile') {
+        const body = await readJsonBody(req);
+        const rawPrompt = String(body.prompt || '').trim();
+        if (!rawPrompt) {
+          sendJson(res, 400, { ok: false, error: 'Missing "prompt" parameter.' }, corsHeaders);
+          return;
+        }
+        const activeWindow = await this._getActiveWindowCached();
+        const contract = compileExecutionContract(rawPrompt, {
+          memoryEngine: this.memoryEngine,
+          foregroundWindow: activeWindow,
+          foregroundApp: body.foregroundApp || activeWindow?.processName || '',
+          projectHint: body.projectHint || '',
+          recentConversation: Array.isArray(this._conversationMemory) ? this._conversationMemory.slice(-4) : []
+        });
+        sendJson(res, 200, { ok: true, contract }, corsHeaders);
         return;
       }
 

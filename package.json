@@ -1,6 +1,6 @@
 {
   "name": "di-drive",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "DI Dive (di-drive) — Open-source ChatGPT Skydive alternative & local Windows desktop automation MCP server. Control Windows 11 apps (UIA), Chrome (CDP) & voice from Claude Code, OpenAI Codex, Google Antigravity, Gemini CLI, DeepSeek & VS Code.",
   "license": "MIT",
   "author": "Yusuf Chowdhury <https://digitalintelligence.review/about#yusuf-chowdury>",
@@ -45,9 +45,10 @@
     "uninstall-hosts": "node scripts/uninstall.js",
     "doctor": "node src/mcp-server.js doctor",
     "test:audit-1000": "node --test test/thousand-audit-matrix.test.js",
-    "test:unit": "node --test test/assistant.test.js test/unit.test.js test/voice-policy.test.js test/voice-continuity.test.js test/gmail-command.test.js test/stream-transcription.test.js test/ui-navigation.test.js test/native-voice-fallback.test.js test/voice-audit.test.js test/voice-master-repair.test.js test/companion-dock.test.js test/nextgen-upgrades.test.js test/v04-and-installers.test.js test/task-planner.test.js test/audit-remediation-v041.test.js test/thousand-audit-matrix.test.js",
+    "test:realworld-1000": "node --test test/realworld-1000-automation-audit.test.js",
+    "test:unit": "node --test test/assistant.test.js test/unit.test.js test/voice-policy.test.js test/voice-continuity.test.js test/gmail-command.test.js test/stream-transcription.test.js test/ui-navigation.test.js test/native-voice-fallback.test.js test/voice-audit.test.js test/voice-master-repair.test.js test/companion-dock.test.js test/nextgen-upgrades.test.js test/v04-and-installers.test.js test/task-planner.test.js test/audit-remediation-v041.test.js test/thousand-audit-matrix.test.js test/realworld-1000-automation-audit.test.js",
     "test:e2e": "node --test test/e2e-windows.test.js",
-    "test": "node native/windows/build.js && node --test test/assistant.test.js test/unit.test.js test/e2e-windows.test.js test/voice-policy.test.js test/voice-continuity.test.js test/gmail-command.test.js test/stream-transcription.test.js test/ui-navigation.test.js test/native-voice-fallback.test.js test/voice-audit.test.js test/voice-master-repair.test.js test/companion-dock.test.js test/nextgen-upgrades.test.js test/v04-and-installers.test.js test/task-planner.test.js test/audit-remediation-v041.test.js test/thousand-audit-matrix.test.js"
+    "test": "node native/windows/build.js && node --test test/assistant.test.js test/unit.test.js test/e2e-windows.test.js test/voice-policy.test.js test/voice-continuity.test.js test/gmail-command.test.js test/stream-transcription.test.js test/ui-navigation.test.js test/native-voice-fallback.test.js test/voice-audit.test.js test/voice-master-repair.test.js test/companion-dock.test.js test/nextgen-upgrades.test.js test/v04-and-installers.test.js test/task-planner.test.js test/audit-remediation-v041.test.js test/thousand-audit-matrix.test.js test/realworld-1000-automation-audit.test.js"
   },
   "mcpName": "io.github.Yusufchy/di-drive",
   "files": [

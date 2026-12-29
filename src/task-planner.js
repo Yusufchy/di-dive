@@ -26,7 +26,7 @@ const STOP_RE =
   /^(?:(?:please\s+)?(?:stop|pause|halt|freeze|cancel(?:\s+all)?|abort|off|turn\s+off|kill(?:\s+switch)?)|বন্ধ\s*কর(?:ো|ুন|েন)?|থাম(?:ো|ুন|েন)?|অফ\s*কর(?:ো|ুন|েন)?|বাতিল\s*কর(?:ো|ুন|েন)?)[.!?।]*$/iu;
 
 const AMENDMENT_MARKER_RE =
-  /(?:^(?:also|and\s+also|plus|additionally|make\s+sure|in\s+that|on\s+that|for\s+that|update\s+that|change\s+that|instead(?:\s+of)?|don't\s+forget|do\s+not\s+save\s+draft|use\s+the\s+same|same\s+title|keep\s+the\s+title)\b|\b(?:in\s+that\s+same|to\s+that\s+post|on\s+the\s+same\s+page|replace\s+it\s+with)\b|(?:পুরো\s+নিউজটি|ওই\s*(?:পোস্ট|নিউজ|পেজ|কাজ|ইমেজ)|ওখানে|ওটাতে|এটাতে|এটার\s+সাথে|একইভাবে|সেম\s+(?:নিউজ|টাইটেল|ছবি|ডিটেইলস)|টাইটেল\s+সেইম|ড্রাফটে\s+সেভ\s+করেন\s+না|বাংলাটা\s+দরকার\s+নাই|ইংলিশ\s+নিউজটা\s+সব\s+জায়গায়|আরও\s+ডিটেইলসে|খুবই\s+ইনফরমেটিভ))/iu;
+  /(?:^(?:also|and\s+also|plus|additionally|make\s+sure|in\s+that|on\s+that|for\s+that|update\s+that|change\s+that|instead(?:\s+of)?|don't\s+forget|do\s+not\s+save\s+draft|use\s+the\s+same|same\s+title|keep\s+the\s+title|plain\s+text|no\s+markdown|without\s+markdown|draft\s+only)\b|\b(?:in\s+that\s+same|to\s+that\s+post|on\s+the\s+same\s+page|replace\s+it\s+with|plain\s+text|no\s+asterisks?|without\s+markdown|draft\s+only)\b|(?:পুরো\s+নিউজটি|ওই\s*(?:পোস্ট|নিউজ|পেজ|কাজ|ইমেজ)|ওখানে|ওটাতে|এটাতে|এটার\s+সাথে|একইভাবে|সেম\s+(?:নিউজ|টাইটেল|ছবি|ডিটেইলস)|টাইটেল\s+সেইম|ড্রাফটে\s+সেভ\s+করেন\s+না|বাংলাটা\s+দরকার\s+নাই|ইংলিশ\s+নিউজটা\s+সব\s+জায়গায়|আরও\s+ডিটেইলসে|খুবই\s+ইনফরমেটিভ|প্লেন\s+টেক্সট|স্টার\s+মার্ক|শুধু\s+ড্রাফট|ড্রাফট\s+রাখবেন|পাবলিশ\s+করবেন\s+না))/iu;
 
 const DEFERRED_TAIL_BARRIER_RE =
   /(?:\b(?:after\s+(?:all\s+)?(?:previous|earlier|those|these)\s+(?:tasks?|work|steps?)\s+(?:finish|complete|are\s+done)|once\s+everything\s+else\s+is\s+done|do\s+this\s+last|next\s+task\s+after)\b|(?:এই\s+সমস্ত\s+কাজ(?:গুলো)?\s+শেষ\s+হ(?:ই|লে|ওয়ার\s+পরে)|আগের\s+কাজ(?:গুলো)?\s+শেষ\s+হ(?:ওয়ার|বার)\s+পরে|আগে\s+.+\s+পরে\s+এটার?\s+কাজ|এটা\s+পরবর্তী\s+কাজ))/iu;
@@ -82,7 +82,8 @@ function selectOptimalTechRoute(prompt) {
     /github/,
     /linkedin|লিঙ্কডইন/,
     /\bx\.com\b|\btwitter\b|এক্সে/,
-    /facebook|ফেসবুক/,
+    /facebook|ফেসবুক|ফেজবুক/,
+    /instagram|ইনস্টাগ্রাম/,
     /hugging\s*face|হাগিং/,
     /zoombangla|inews|wordpress|wp-admin/
   ].filter((rx) => rx.test(text)).length;
@@ -94,25 +95,31 @@ function selectOptimalTechRoute(prompt) {
       rationale: 'Multi-platform workflow: batch per-origin browser/API operations in parallel shards after dependencies complete.'
     };
   }
-  if (/(?:\bgit\s+(?:clone|commit|push|status)|npm\s+(?:run|test|install)|node\s+--test|package\.json|\.js\b|\.ts\b)/.test(text)) {
+  // OCR, Image Creation, Photocard, Banner, Thumbnail creation, Resize/Crop/Watermark, Design tools
+  if (/(?:photoshop|canvas|\bocr\b|screenshot|স্ক্রিনশট|ছবি\s+তৈরি|ইমেজ\s+তৈরি|ডিজাইন|ফটোকার্ড|photocard|কোট\s+কার্ড|nano\s+banana|\bwatermark\b|\bresize\b.+\bphotos?\b|\bcrop\b.+\bscreenshot\b|create\s+(?:a\s+)?(?:1920x1080\s+)?(?:youtube\s+)?thumbnail|design\s+a\s+.+(?:image|banner)|generate\s+a\s+.+(?:banner|image)|\bcanva\b|\bfigma\b)/.test(text) &&
+      !/(?:ক্যাপশন|caption|reel\s+caption|রিল\s+ক্যাপশন|audit\s+youtube\s+video\s+thumbnail)/.test(text) &&
+      !/https?:\/\//.test(text)) {
     return {
-      tier: 'local_workspace_cli',
-      toolset: 'Direct Workspace File/Git/CLI Execution',
-      rationale: 'Codebase or repository task: deterministic local file and CLI execution is faster and 100% lossless.'
+      tier: 'tier2_delta_vision_media',
+      toolset: 'Deterministic Pillow/Canvas Compositing + Tier-2 8x8 Delta Vision / OCR',
+      rationale: 'Visual/design/OCR asset task: combine studio base asset or local OCR with crisp typography and readback verification.'
     };
   }
-  if (/(?:https?:\/\/|chrome|browser|wp-admin|wordpress|zoombangla|inews|facebook|linkedin|github\.com|x\.com|ক্রোম|ব্রাউজার|ওয়েবসাইট|পেইজ|পোস্ট|নিউজ)/.test(text)) {
+  // Local Dev, Git, CI/Deploy, Docker, SSH, PM2, Cloudflare Worker, Installer Staging, Video Render Pipeline, and Deterministic File/CSV/Excel/PDF processing
+  if (/(?:\bgit\s+(?:clone|commit|push|status|branch|merge)|npm\s+(?:run|test|install)|node\s+--test|package\.json|\.(?:js|ts)\b|\b(?:deploy|docker|ssh|pm2|nginx|cloudflare\s+worker|wrangler|sha-256|checksums?)\b|প্রোডাকশনে\s+ডেপ্ল[য়য়]|ডেপ্ল[য়য়]\s+কর|stage\s+windows\s+installer|\b(?:uvp|ffmpeg|gemini\s*4\s*live)\b|extract\s+\d+\s+vertical|dubbed\s+audio\s+stems|(?:\b(?:extract\s+tables|rename\s+and\s+organize|compress\s+.+\s+archive|compare\s+.+\s+backup|parse\s+rows|move\s+.+\s+from\s+downloads)\b))/.test(text) &&
+      !/https?:\/\//.test(text)) {
+    return {
+      tier: 'local_workspace_cli',
+      toolset: 'Direct Workspace File/Git/CLI/Media Pipeline Execution',
+      rationale: 'Codebase, deploy, local media render, or file-data pipeline: deterministic CLI execution is fastest and 100% lossless.'
+    };
+  }
+  // Tier-0 Chrome CDP / WebMCP (URLs, Browsers, Social Media, YouTube Studio, Web Messaging: Gmail/Slack/Discord/Messenger)
+  if (/(?:https?:\/\/|\b(?:chrome|browser|wp-admin|wordpress|zoombangla|inews|facebook|linkedin|github\.com|github\s+actions|x\.com|twitter|instagram|youtube|studio|shorts|auto-dub|gmail|slack|discord|messenger|playwright)\b|ক্রোম|ব্রাউজার|ওয়েবসাইট|পেইজ|পোস্ট|নিউজ|ফেসবুক|ফেজবুক|ইউটিউব|ইউটুব|ইনস্টাগ্রাম|লিঙ্কডইন|জিমেইল|স্ল্যাক|ডিসকর্ড|মেসেঞ্জার)/.test(text)) {
     return {
       tier: 'tier0_chrome_cdp',
       toolset: 'Tier-0 Federated Chrome CDP / WebMCP (`desktop_browser_handoff`)',
       rationale: 'Authenticated web workflow: <5 ms loopback Chrome CDP/REST execution with zero pixel guessing.'
-    };
-  }
-  if (/(?:photoshop|canvas|ocr|screenshot|স্ক্রিনশট|ছবি\s+তৈরি|ইমেজ\s+তৈরি|ডিজাইন)/.test(text)) {
-    return {
-      tier: 'tier2_delta_vision_media',
-      toolset: 'Deterministic Pillow/Canvas Compositing + Tier-2 8x8 Delta Vision',
-      rationale: 'Visual/design asset task: combine studio base asset with crisp vector typography and readback verification.'
     };
   }
   return {

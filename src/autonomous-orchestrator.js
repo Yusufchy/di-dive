@@ -661,12 +661,17 @@ const SPELLED_LATIN_RE = /\b([A-Za-z])(?:[\s.-]+([A-Za-z])){2,}\b/g;
 const ASR_PHRASE_REPAIRS = [
   [/ক্যাল\s+কুলেটর/gu, 'ক্যালকুলেটর'],
   [/নোট\s+প্যাড/gu, 'নোটপ্যাড'],
-  [/হোয়াটস\s+অ্যাপ|হোয়াটস\s+অ্যাপ|হোয়াটসাপ/gu, 'হোয়াটসঅ্যাপ'],
+  [/হোয়াটস\s+অ্যাপ|হোয়াটস\s+অ্যাপ|হোয়াটসাপ|হোয়াটস্যাপ|হোয়াটস্যাপ/gu, 'হোয়াটসঅ্যাপ'],
   [/গুগল\s+ক্রোম\s+ব্রাউজার/gu, 'গুগল ক্রোম'],
   [/ডি\s*(?:ডাইভ|ড্রাইভ|আই\s*বি|আই\s*ভি\s*ই)/gu, 'DI Dive'],
   [/স্কাই\s*(?:ড্রাইভ|ডাইভ)/gu, 'Skydive'],
   [/ক্লক\s*ওড|ক্লাউড\s*কোড|ক্লাউড\s*কোর/gu, 'Claude Code'],
-  [/এন্টি\s+গ্রাভিটি|অ্যান্টি\s+গ্র্যাভিটি/gu, 'Antigravity']
+  [/এন্টি\s+গ্রাভিটি|অ্যান্টি\s+গ্র্যাভিটি/gu, 'Antigravity'],
+  [/ফেজবুক|ফেইসবুক/gu, 'Facebook'],
+  [/ইউটুব/gu, 'YouTube'],
+  [/গিটাব|গিট\s+হাব/gu, 'GitHub'],
+  [/টেলিগাম/gu, 'Telegram'],
+  [/ক্যানভা/gu, 'Canva']
 ];
 
 function collapseSpelledTokens(input) {
@@ -820,13 +825,13 @@ function classifyClauseToolset(clause) {
   if (/\b(?:stop|pause|cancel|halt|off|kill\s*switch)\b|(?:বন্ধ\s*কর|থাম|অফ\s*কর|কিল\s*সুইচ)/iu.test(s)) {
     return { domain: 'safety_control', toolset: 'Safety Guard (`desktop_safety`)' };
   }
-  if (/\b(?:chrome|tab|url|http|website|web|gmail|youtube|google|search)\b|(?:ক্রোম|ট্যাব|ব্রাউজার|জিমেইল|ওয়েবসাইট|ওয়েবসাইট|ইউটিউব|গুগল)/iu.test(s)) {
+  if (/(?:https?:\/\/|\b(?:chrome|tab|url|http|https|website|web|gmail|youtube|studio|google|search|facebook|instagram|linkedin|twitter|x\.com|github|notion|cloudflare|canva|figma|slack|discord|messenger|wordpress|wp-admin|zoombangla|inews|digitalintelligence\.review|forms\.gle|ivacbd)\b|(?:ক্রোম|ট্যাব|ব্রাউজার|জিমেইল|ওয়েবসাইট|ওয়েবসাইট|ইউটিউব|গুগল|ফেসবুক|গিটহাব|ক্যানভা|স্ল্যাক|ডিসকর্ড|মেসেঞ্জার))/iu.test(s)) {
     return {
       domain: 'browser_federation',
       toolset: 'Tier-0 Browser Federation (`desktop_browser_handoff` -> `:17380–:17410` `chrome_webmcp`, `chrome_deep_read`, `chrome_batch_actions`, `chrome_open_url`)'
     };
   }
-  if (/\b(?:file|folder|directory|path|read\s+file|create\s+folder|find\s+file|drive)\b|(?:ফাইল|ফোল্ডার|ডিরেক্টরি)/iu.test(s)) {
+  if (/\b(?:file|folder|directory|path|read\s+file|create\s+folder|find\s+file|drive|csv|xlsx|pdf|docx|archive|compress|backup|deploy|docker|git|npm)\b|(?:ফাইল|ফোল্ডার|ডিরেক্টরি|এক্সেল)/iu.test(s)) {
     return {
       domain: 'local_file_ops',
       toolset: 'Local File & Workspace Ops (`/api/fs` / `workspace-ops`)'
@@ -910,7 +915,8 @@ function compileOrchestratorPrompt({
   capabilityManifest = null,
   stateDir = null,
   skills = null,
-  foregroundApp = ''
+  foregroundApp = '',
+  memoryEngine = null
 } = {}) {
   const isAudio = mode === 'audio' && Boolean(clipPath);
   const cleanPreTranscript = String(preTranscript || '').trim();
@@ -939,6 +945,44 @@ function compileOrchestratorPrompt({
     ? matchProceduralSkill(matchUtterance, effectiveFgApp, effectiveSkills)
     : null;
   const playbookBlock = matchedSkill ? formatPlaybookHint(matchedSkill) : '';
+
+  // Retrieve 3-Tier Cognitive Memory & Compile-Then-Execute contract hints safely (zero circular deps)
+  let cognitiveContractBlock = '';
+  if (matchUtterance) {
+    try {
+      const { compileExecutionContract } = require('./prompt-compiler');
+      const contract = compileExecutionContract(matchUtterance, {
+        memoryEngine,
+        stateDir: stateDir || (runtime && runtime.stateDir) || null,
+        foregroundApp: typeof effectiveFgApp === 'string' ? effectiveFgApp : (effectiveFgApp?.processName || ''),
+        runtime: runtime || {},
+        capabilityManifest: resolvedManifest
+      });
+      if (contract) {
+        const contractLines = [
+          `[Pre-Execution Meta-Prompt Contract: domain=${contract.domain}, project=${contract.project}, route=${contract.route?.tier || 'tier1_windows_uia'}, actionability=${contract.actionability}]`
+        ];
+        if (contract.selfCorrection?.detected) {
+          contractLines.push(`Self-Correction Override: Ignore "${contract.selfCorrection.rejected}"; act strictly on "${contract.selfCorrection.chosen}".`);
+        }
+        if (Array.isArray(contract.negatedActions) && contract.negatedActions.length) {
+          contractLines.push('Hard Negation Constraints: ' + contract.negatedActions.map((n) => n.constraint).join(' | '));
+        }
+        if (contract.actionability === 'clarify_required' && contract.clarificationQuestion) {
+          contractLines.push(`Ambiguity Guard: Ask 1 concise question before any side effect -> "${contract.clarificationQuestion}"`);
+        }
+        const { formatMemoryContextBlock } = require('./memory-engine');
+        const memBlock = formatMemoryContextBlock({
+          semantic: (contract.retrievedMemories || []).filter((m) => m.tier === 'semantic'),
+          procedural: (contract.retrievedMemories || []).filter((m) => m.tier === 'procedural'),
+          lessons: (contract.retrievedMemories || []).filter((m) => m.tier === 'lessons'),
+          episodic: (contract.retrievedMemories || []).filter((m) => m.tier === 'episodic')
+        });
+        if (memBlock) contractLines.push(memBlock);
+        cognitiveContractBlock = contractLines.join('\n');
+      }
+    } catch (_contractErr) {}
+  }
 
   const groundingLines = [];
   if (norm.spelledHints?.length) {
@@ -999,6 +1043,7 @@ function compileOrchestratorPrompt({
         : 'Reply in 1–2 concise natural sentences in the exact language of the user prompt (Bengali for Bengali/Banglish, English for English).'),
     `\nLive Capability Manifest: ${resolvedManifest.summary}`,
     VERIFY_BEFORE_REFUSE_DIRECTIVE,
+    cognitiveContractBlock ? '\n' + cognitiveContractBlock : '',
     playbookBlock ? '\n' + playbookBlock : '',
     groundingLines.length ? '\nOrchestrator Pre-Analysis:\n' + groundingLines.map((l) => `- ${l}`).join('\n') : '',
     planBlock ? '\n' + planBlock : '',

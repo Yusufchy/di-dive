@@ -87,16 +87,18 @@ function classifyTaskTeam(task) {
   if (/desktop_(?:click|move|drag|type|hotkey|focus_window|launch_app|invoke|set_value)/.test(text)) {
     return 'desktop';
   }
-  if (/(?:chrome|tab|url|http|web|search|gmail|wordpress|zoombangla|fetch|scrape|browser)/.test(text)) {
-    return 'browser';
-  }
-  if (/(?:folder|directory|files?\s+in|find\s+.+\s+in|ফোল্ডার|ফাইল|[a-z]:\\)/i.test(text)) {
-    return 'files';
-  }
-  if (/(?:image|screenshot|photo|crop|resize|video|audio|media)/.test(text)) {
+  // Visual / media design & video editing assets (when not a direct web URL upload/download task)
+  if (!/https?:\/\//.test(text) && /(?:photocard|ফটোকার্ড|কোট\s+কার্ড|thumbnail|banner|watermark|nano\s+banana|\b(?:canva|figma|photoshop|image|screenshot|photo|crop|resize|video|audio|media|ffmpeg|shorts)\b)/.test(text)) {
     return 'media';
   }
-  if (/(?:verify|audit|qa|check|validate|status|list windows)/.test(text)) {
+  // Browser / web platforms (strict word boundary on \btab\b so "tables" never triggers browser!)
+  if (/(?:https?:\/\/|\b(?:chrome|tabs?|url|http|https|web|search|gmail|wordpress|wp-admin|zoombangla|inews|fetch|scrape|browser|youtube|studio|facebook|linkedin|instagram|twitter|x\.com|slack|discord|messenger|github|cloudflare|notion|playwright)\b|ক্রোম|ব্রাউজার|ফেসবুক|ইউটিউব|ইনস্টাগ্রাম|জিমেইল)/.test(text)) {
+    return 'browser';
+  }
+  if (/(?:\b(?:folder|directory|files?\s+in|find\s+.+\s+in|csv|xlsx|pdf|docx|archive|compress|backup|rename|parse\s+rows|extract\s+tables|deploy|docker|git|npm)\b|ফোল্ডার|ফাইল|[a-z]:\\)/i.test(text)) {
+    return 'files';
+  }
+  if (/(?:\b(?:verify|audit|qa|check|validate|status|list\s+windows)\b)/.test(text)) {
     return 'qa';
   }
   return 'desktop';

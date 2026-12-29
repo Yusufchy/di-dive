@@ -2400,7 +2400,8 @@ async function runNaturalCommand(
       deadline: commandDeadline,
       runtime: liveRuntime,
       stateDir: hub?.stateDir || null,
-      foregroundApp: hub?._activeWindowCache?.win || ''
+      foregroundApp: hub?._activeWindowCache?.win || '',
+      memoryEngine: hub?.memoryEngine || null
     });
 
     if (orchestratorPlan.subTasks.length > 1 || orchestratorNorm.entityHints.length > 0 || orchestratorNorm.spelledHints.length > 0) {
@@ -2555,6 +2556,19 @@ async function runNaturalCommand(
             toolHint: hostSteps[0]?.tool || modeTag
           });
         } catch (_skillErr) {}
+        if (hub?.memoryEngine && typeof hub.memoryEngine.recordVerifiedEpisode === 'function') {
+          try {
+            hub.memoryEngine.recordVerifiedEpisode({
+              prompt: orchestratorNorm.normalizedTranscript || cleanPrompt,
+              domain: orchestratorPlan?.primaryDomain || 'desktop_uia',
+              toolHint: hostSteps[0]?.tool || modeTag,
+              steps: hostSteps.length ? hostSteps.map((s) => s.label || s.tool) : [`Verified via ${hostLabel}`],
+              outcome: 'verified',
+              tainted: false,
+              correlationId: cid
+            });
+          } catch (_memErr) {}
+        }
       }
 
       if (hub) {
@@ -3436,7 +3450,8 @@ async function runVoiceAudioCommand(
       deadline: audioDeadline,
       runtime: liveAudioRuntime,
       stateDir: hub?.stateDir || null,
-      foregroundApp: hub?._activeWindowCache?.win || ''
+      foregroundApp: hub?._activeWindowCache?.win || '',
+      memoryEngine: hub?.memoryEngine || null
     });
 
     const agSteps = [];
@@ -3611,6 +3626,19 @@ async function runVoiceAudioCommand(
             toolHint: 'antigravity_host'
           });
         } catch (_skillErr) {}
+        if (hub?.memoryEngine && typeof hub.memoryEngine.recordVerifiedEpisode === 'function') {
+          try {
+            hub.memoryEngine.recordVerifiedEpisode({
+              prompt: postNorm?.normalizedTranscript || resolvedTranscript,
+              domain: 'voice_multimodal',
+              toolHint: 'antigravity_host',
+              steps: agSteps.length ? agSteps.map((s) => s.label || s.tool) : ['Verified via Antigravity voice turn'],
+              outcome: 'verified',
+              tainted: false,
+              correlationId: cid
+            });
+          } catch (_memErr) {}
+        }
       }
 
       if (hub) {
