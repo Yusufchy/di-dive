@@ -107,7 +107,7 @@ describe('Codex Audit Remediation v0.4.1 Regression Suite', () => {
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const port = server.address().port;
     try {
-      const compat = await checkRunningHubCompatibility(port);
+      const compat = await checkRunningHubCompatibility(port, { timeoutMs: 5000 });
       assert.equal(compat.running, true);
       assert.equal(compat.compatible, false);
       assert.equal(compat.runningVersion, '0.2.0-preview.8');
