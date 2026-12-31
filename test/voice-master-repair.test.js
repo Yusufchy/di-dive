@@ -332,7 +332,9 @@ describe('Zero-Key Multi-Host & Single-Pass Voice Suite (2026-12-29-zero-key-v4)
     assert.match(ps1, /2026-12-29-zero-key-v4/);
     assert.match(hubSrc, /2026-12-29-zero-key-v4/);
     assert.doesNotMatch(pySrc, /from scipy/);
-    assert.match(pySrc, /multilingual=\(lang_arg is None\)/);
+    assert.match(pySrc, /repetition_penalty=1\.15/);
+    assert.match(pySrc, /no_repeat_ngram_size=3/);
+    assert.match(pySrc, /script_mismatch_for_bn/);
   });
 
   it('5-Stage Autonomous Orchestrator normalizes spelled/fuzzy entities, resolves ellipsis, deconstructs tool-chains, and enforces safety stop signals', async () => {

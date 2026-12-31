@@ -29,12 +29,19 @@ const {
   detectPromptInjectionSignals,
   redactSecrets
 } = require('./security');
+const {
+  detectUtteranceLanguage,
+  classifyProblemReport
+} = require('./diagnosis-workflow');
 
 const NEGATION_CONSTRAINT_RULES = Object.freeze([
   { id: 'do_not_submit', re: /\b(?:without\s+submitting|do\s+not\s+submit|don['’]t\s+submit|never\s+submit)\b|(?:সাবমিট\s+করব(?:ে|েন)\s+না)/iu, label: 'DO NOT submit the form; keep edits unsent/draft.' },
   { id: 'do_not_publish', re: /\b(?:do\s+not\s+publish|don['’]t\s+publish|never\s+publish|not\s+public|without\s+publishing)\b|(?:(?:এখন\s+)?(?:পাবলিশ|পাবলিক|পোস্ট)\s+করব(?:ে|েন)\s+না)/iu, label: 'DO NOT publish publicly; save as Draft only.' },
   { id: 'do_not_send', re: /\b(?:do\s+not\s+send|don['’]t\s+send|never\s+send|without\s+sending)\b|(?:(?:পাঠাও|পাঠাবে|পাঠাবেন|পাঠিও|সেন্ড\s+করবে|সেন্ড\s+করবেন)\s+না)/iu, label: 'DO NOT send the message/email; prepare draft or read only.' },
-  { id: 'do_not_deploy_prod', re: /\b(?:do\s+not\s+deploy(?:\s+to\s+production)?|don['’]t\s+deploy(?:\s+to\s+production)?|staging\s+only)\b|(?:প্রোডাকশনে\s+ডেপ্ল[য়য়]\s+করব(?:ে|েন)\s+না)/iu, label: 'DO NOT deploy to production; restrict strictly to staging/local.' },
+  { id: 'do_not_deploy_prod', re: /\b(?:do\s+not\s+deploy(?:\s+to\s+production)?|don['’]t\s+deploy(?:\s+to\s+production)?|without\s+deploying|staging\s+only)\b|(?:(?:প্রোডাকশনে\s+)?(?:ডেপ্ল[য়য়]|ডিপ্ল[য়য়])\s+করব(?:ে|েন)\s+না)/iu, label: 'DO NOT deploy to production; restrict strictly to staging/local.' },
+  { id: 'do_not_push', re: /\b(?:do\s+not\s+(?:git\s+)?push|don['’]t\s+(?:git\s+)?push|never\s+push|without\s+pushing)\b|(?:পুশ\s+করব(?:ে|েন)\s+না)/iu, label: 'DO NOT git push to remote repositories.' },
+  { id: 'do_not_delete', re: /\b(?:do\s+not\s+(?:delete|remove|erase)|don['’]t\s+(?:delete|remove|erase)|never\s+delete|without\s+deleting)\b|(?:(?:ডিলিট|মুছে\s+ফেল)\s*করব(?:ে|েন)\s+না|(?:ফাইল\s+)?ডিলিট\s+করব(?:ে|েন)\s+না)/iu, label: 'DO NOT delete or remove any files, folders, or records.' },
+  { id: 'do_not_modify_security', re: /\b(?:without\s+(?:changing|modifying)\s+(?:security|permissions?|settings?)|do\s+not\s+change\s+security|don['’]t\s+change\s+security)\b|(?:সিকিউরিটি\s+(?:সেটিংস\s+)?পরিবর্তন\s+করব(?:ে|েন)\s+না)/iu, label: 'DO NOT modify security settings, credentials, or host permissions.' },
   { id: 'do_not_restart', re: /\b(?:without\s+restarting|do\s+not\s+restart|don['’]t\s+restart)\b|(?:রিস্টার্ট\s+করব(?:ে|েন)\s+না)/iu, label: 'DO NOT restart running production services; inspect read-only.' },
   { id: 'draft_only', re: /\b(?:save\s+(?:as\s+|it\s+in\s+)?drafts?(?:\s+only)?|draft\s+only|only\s+draft)\b|(?:(?:শুধু|আগে)\s+ড্রাফট(?:\s+করে\s+দেখাও|\s+সেভ|\s+রাখো|\s+করো)?|ড্রাফট\s+রাখো)/iu, label: 'DRAFT ONLY: save/show draft and wait for user review.' },
   { id: 'plain_text_no_markdown', re: /\b(?:plain\s+text|no\s+markdown|no\s+asterisks?|without\s+markdown)\b|(?:প্লেন\s+টেক্সট|স্টার\s+মার্ক\s+দিবেন\s+না)/iu, label: 'PLAIN TEXT ONLY: emit zero markdown asterisks (* or **).' },
@@ -42,7 +49,7 @@ const NEGATION_CONSTRAINT_RULES = Object.freeze([
 ]);
 
 function detectLang(text) {
-  return /[\u0980-\u09FF]/.test(String(text || '')) ? 'bn' : 'en';
+  return detectUtteranceLanguage(text);
 }
 
 /**
@@ -249,10 +256,33 @@ function assessActionability(text, domain, negatedActions = [], context = {}) {
     };
   }
 
+  // 0. Materially unclear / vague anaphoric command with ZERO prior context and ZERO concrete target
+  const hasPriorTurns = Array.isArray(context.recentConversation) && context.recentConversation.length > 0;
+  const vagueNoTargetRe =
+    /^(?:(?:please\s+)?(?:fix|change|update|do|run|handle|solve|check|open|close|edit|make|send|share)\s+(?:it|this|that|the\s+thing|that\s+one|something)(?:\s+now|\s+please)?|(?:এটা|ওটা|ওইটা|সেটা|কোনো\s+একটা)\s+(?:ঠিক\s+কর(?:ো|ুন|ে\s+দাও|ে\s+দিন)?|বদলা(?:ও|ন)|চেঞ্জ\s+কর(?:ো|ুন|ে\s+দাও|ে\s+দিন)?|আপডেট\s+কর(?:ো|ুন|ে\s+দাও|ে\s+দিন)?|করে\s+দাও|করে\s+দিন|করো|করুন|পাঠাও|পাঠান|পাঠ(?:িয়ে|িয়ে)\s+(?:দাও|দিন)|ডিলিট\s+কর(?:ো|ুন|ে\s+দাও|ে\s+দিন)?|চালু\s+কর(?:ো|ুন)|খোলো|খুলুন|সমাধান\s+কর(?:ো|ুন|ে\s+দাও)?)|(?:ঠিক\s+করে\s+দাও|কাজটা\s+করে\s+দাও|এটা\s+সমাধান\s+করো))[.!?। ]*$/iu;
+  if (!hasPriorTurns && vagueNoTargetRe.test(s)) {
+    const lang = detectLang(s);
+    const questionByLang = {
+      bn: 'কোন নির্দিষ্ট অ্যাপ, ফাইল, ব্রাউজার ট্যাব বা কাজটি করতে চান? অনুগ্রহ করে একটু স্পষ্ট করে বলুন।',
+      hi: 'आप किस विशिष्ट ऐप, फ़ाइल, ब्राउज़र टैब या कार्य पर काम करना चाहते हैं?',
+      ur: 'آپ کس مخصوص ایپ، فائل، براؤزر ٹیب یا کام پر عمل کرنا چاہتے ہیں؟',
+      es: '¿Sobre qué aplicación, archivo, pestaña o tarea específica quieres trabajar?',
+      fr: 'Sur quelle application, fichier, onglet ou tâche précise souhaitez-vous agir ?',
+      de: 'An welcher konkreten App, Datei, Browser-Registerkarte oder Aufgabe soll gearbeitet werden?'
+    };
+    return {
+      actionability: 'clarify_required',
+      safetyTier: 'tier_a',
+      requiresConfirmation: false,
+      reason: 'Utterance is materially unclear (vague pronoun/action with no prior context or concrete target).',
+      clarificationQuestion: questionByLang[lang] || 'Which specific app, file, browser tab, or task do you want me to act on?'
+    };
+  }
+
   // 1. Permanent Delete / Destructive File Ops
   const asksDelete = /\b(?:permanently\s+delete|delete|remove|erase|wipe|drop\s+table)\b|(?:পার্মানেন্টলি\s+ডিলিট|ডিলিট\s+করে\s+দাও|মুছে\s+ফেল)/iu.test(s);
   if (asksDelete) {
-    const hasExplicitPath = /(?:[a-zA-Z]:[\\/]\S+|\b[\w.-]+\.(?:txt|csv|xlsx|pdf|docx|json|js|png|jpg|mp4|zip)\b)/i.test(s);
+    const hasExplicitPath = /(?:[a-zA-Z]:[\\/]\S+|\b[\w.-]+\.(?:txt|csv|xlsx|pdf|docx|json|js|png|jpg|mp4|zip)\b|\bopen\s+explorer\s+and\s+delete\s+\S+\s+(?:temp|archive|backup|old)\s+\w+)/i.test(s);
     if (!hasExplicitPath) {
       return {
         actionability: 'clarify_required',
@@ -512,8 +542,9 @@ function compileExecutionContract(rawUtterance, options = {}) {
   // Pass 2: Extract Negated Actions & Constraints
   const negatedActions = extractNegatedActions(norm.normalizedTranscript || raw);
 
-  // Pass 3: Domain, Project & Optimal Route
+  // Pass 3: Domain, Project, Problem Diagnosis & Optimal Route
   const { domain, project } = classifyDomainAndProject(effectivePrompt, context);
+  const diagnosis = classifyProblemReport(effectivePrompt);
   const route = selectOptimalTechRoute(effectivePrompt);
 
   // Pass 4: Ambiguity & Irreversible Action Guard
@@ -592,6 +623,15 @@ function compileExecutionContract(rawUtterance, options = {}) {
     );
   }
 
+  if (diagnosis.isProblemReport) {
+    promptLines.push(
+      `EVIDENCE-FIRST DIAGNOSIS PROTOCOL (category=${diagnosis.category}): Examine relevant read-only evidence FIRST before proposing fixes. Strictly separate Observed Facts from Unverified Hypotheses — NEVER present a hypothesis as a verified fact. Plan an authorized workflow and verify post-action outcomes independently.`
+    );
+    if (diagnosis.evidenceChecklist.length) {
+      promptLines.push('Evidence Checklist: ' + diagnosis.evidenceChecklist.join(' | '));
+    }
+  }
+
   if (manifest?.summary) {
     promptLines.push('', `Live Capability Manifest: ${manifest.summary}`);
   }
@@ -602,9 +642,11 @@ function compileExecutionContract(rawUtterance, options = {}) {
     version: '0.5.0',
     rawPrompt: raw,
     normalizedPrompt: effectivePrompt,
+    transcriptAudit: norm.transcriptAudit || null,
     language: detectLang(raw),
     domain,
     project,
+    diagnosis,
     route,
     actionability: actionabilityInfo.actionability,
     safetyTier: actionabilityInfo.safetyTier,

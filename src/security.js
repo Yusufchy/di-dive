@@ -27,6 +27,21 @@ const AUTONOMY_MODES = Object.freeze({
 
 const VALID_AUTONOMY_MODES = Object.freeze(['auto', 'ask', 'read_only']);
 
+/**
+ * Fail-closed autonomy mode normalizer.
+ * Only exact canonical values ('auto' | 'ask' | 'read_only') are accepted.
+ * Missing, empty, non-string, or unrecognized values fail closed to `fallbackMode` (default: 'read_only')
+ * so a malformed or dropped mode can NEVER silently escalate privileges to 'auto'.
+ */
+function normalizeAutonomyModeFailClosed(raw, fallbackMode = AUTONOMY_MODES.READ_ONLY) {
+  const safeFallback = VALID_AUTONOMY_MODES.includes(fallbackMode)
+    ? fallbackMode
+    : AUTONOMY_MODES.READ_ONLY;
+  if (typeof raw !== 'string') return safeFallback;
+  const clean = raw.trim().toLowerCase();
+  return VALID_AUTONOMY_MODES.includes(clean) ? clean : safeFallback;
+}
+
 const RISK_TIERS = Object.freeze({
   TIER_A: 'tier_a',
   TIER_B: 'tier_b',
@@ -77,7 +92,7 @@ const SENSITIVE_WINDOW_PATTERNS = Object.freeze([
   { id: 'nordpass', category: 'password_manager', re: /\bnordpass\b/i },
   { id: 'enpass', category: 'password_manager', re: /\benpass\b/i },
   { id: 'proton_pass', category: 'password_manager', re: /\bproton\s*pass\b/i },
-  { id: 'password_vault', category: 'password_manager', re: /\b(?:password\s*manager|credential\s*vault)\b/i },
+  { id: 'password_vault', category: 'password_manager', re: /\b(?:password\s*manager|credential\s*vault|google\s+authenticator|2fa\s+backup\s+codes?)\b/i },
 
   // Windows Security / UAC / Lock screen
   { id: 'uac_consent', category: 'windows_security', re: /\bconsent(?:\.exe)?\b/i, processOnly: true },
@@ -89,7 +104,7 @@ const SENSITIVE_WINDOW_PATTERNS = Object.freeze([
   // Banking, payments, checkout, crypto wallets
   { id: 'online_banking', category: 'banking_payment', re: /\b(?:online\s+banking|internet\s+banking|mobile\s+banking|bank\s+account|wire\s+transfer)\b/i },
   { id: 'major_banks', category: 'banking_payment', re: /\b(?:bank\s+of\s+america|chase\s+bank|wells\s+fargo|citibank|hsbc\s+bank|barclays\s+bank|capital\s+one)\b/i },
-  { id: 'payment_checkout', category: 'banking_payment', re: /\b(?:paypal|stripe\s+checkout|checkout\s*[-–—|:]|payment\s+(?:details|method|gateway|confirmation)|credit\s+card\s+payment|billing\s+info(?:rmation)?)\b/i },
+  { id: 'payment_checkout', category: 'banking_payment', re: /\b(?:paypal|stripe\s+(?:checkout|billing)|card\s+verification|checkout\s*[-–—|:]|payment\s+(?:details|method|gateway|confirmation)|credit\s+card\s+payment|billing\s+info(?:rmation)?)\b/i },
   { id: 'checkout_generic', category: 'banking_payment', re: /\b(?:secure\s+checkout|order\s+checkout|pay\s+now)\b/i },
   { id: 'crypto_wallet', category: 'banking_payment', re: /\b(?:metamask|ledger\s+live|trezor\s+suite|phantom\s+wallet|coinbase\s+wallet|exodus\s+wallet)\b/i }
 ]);
@@ -431,12 +446,18 @@ function classifyActionTier(toolName, params = {}) {
  * and high-risk action policies (destructive hotkeys, dangerous binary launches, closing windows, sensitive paths).
  */
 function checkActionRisk(toolName, params = {}, mode = AUTONOMY_MODES.AUTO, options = {}) {
-  const activeMode = VALID_AUTONOMY_MODES.includes(String(mode || '').toLowerCase())
-    ? String(mode).toLowerCase()
-    : AUTONOMY_MODES.AUTO;
+  const activeMode =
+    mode === undefined
+      ? AUTONOMY_MODES.AUTO
+      : normalizeAutonomyModeFailClosed(mode, AUTONOMY_MODES.READ_ONLY);
   const safeParams = params && typeof params === 'object' ? params : {};
   const opts = options && typeof options === 'object' ? options : {};
-  const confirmHighRisk = Boolean(safeParams.confirmHighRisk === true);
+  const requireVerifiedApproval = opts.requireVerifiedApproval === true;
+  const rawParamConfirm = Boolean(safeParams.confirmHighRisk === true);
+  // When requireVerifiedApproval is set (e.g. strict ASK proxy), NEVER trust model-supplied confirmHighRisk!
+  const confirmHighRisk = requireVerifiedApproval
+    ? Boolean(opts.verifiedUserApproval === true)
+    : rawParamConfirm;
   const write = isWriteTool(toolName, safeParams);
   const riskTier = classifyActionTier(toolName, safeParams);
 
@@ -515,7 +536,13 @@ function checkActionRisk(toolName, params = {}, mode = AUTONOMY_MODES.AUTO, opti
     }
   } else if (toolName === 'desktop_batch_actions' && Array.isArray(safeParams.steps)) {
     for (let i = 0; i < safeParams.steps.length; i++) {
-      const { stepType, mappedTool, stepParams } = mapBatchStep(safeParams.steps[i], confirmHighRisk);
+      const { stepType, mappedTool, stepParams } = mapBatchStep(
+        safeParams.steps[i],
+        requireVerifiedApproval ? false : confirmHighRisk
+      );
+      if (requireVerifiedApproval) {
+        stepParams.confirmHighRisk = false;
+      }
       const sub = checkActionRisk(mappedTool, stepParams, activeMode, opts);
       if (!sub.allowed) {
         return {
@@ -535,18 +562,23 @@ function checkActionRisk(toolName, params = {}, mode = AUTONOMY_MODES.AUTO, opti
         riskTier,
         requiresConfirmation: true,
         confirmed: true,
+        verifiedUserApproval: requireVerifiedApproval ? true : undefined,
         mode: activeMode,
         reason: null
       };
     }
+    const selfAsserted = Boolean(requireVerifiedApproval && rawParamConfirm);
     return {
       allowed: false,
       blocked: true,
       riskLevel: 'high',
       riskTier,
       requiresConfirmation: true,
+      ...(selfAsserted ? { selfAssertedConfirmRejected: true } : {}),
       mode: activeMode,
-      reason: highRiskReason
+      reason: selfAsserted
+        ? `Strict "${activeMode}" policy rejected self-asserted confirmHighRisk: true on "${toolName}". Genuine user approval via desktop_request_confirm is required.`
+        : highRiskReason
     };
   }
 
@@ -570,18 +602,23 @@ function checkActionRisk(toolName, params = {}, mode = AUTONOMY_MODES.AUTO, opti
         riskTier,
         requiresConfirmation: true,
         confirmed: true,
+        verifiedUserApproval: requireVerifiedApproval ? true : undefined,
         mode: activeMode,
         reason: null
       };
     }
+    const selfAsserted = Boolean(requireVerifiedApproval && rawParamConfirm);
     return {
       allowed: false,
       blocked: true,
       riskLevel: 'medium',
       riskTier,
       requiresConfirmation: true,
+      ...(selfAsserted ? { selfAssertedConfirmRejected: true } : {}),
       mode: activeMode,
-      reason: `Autonomy mode is "ask": write action "${toolName}" requires explicit confirmation (pass confirmHighRisk: true).`
+      reason: selfAsserted
+        ? `Strict "ask" policy rejected model-supplied confirmHighRisk: true for write tool "${toolName}". Obtain genuine physical user approval via desktop_request_confirm first.`
+        : `Autonomy mode is "ask": write action "${toolName}" requires explicit confirmation (pass confirmHighRisk: true).`
     };
   }
 
@@ -788,6 +825,7 @@ function hardenTokenFileAcl(tokenFile) {
 module.exports = {
   AUTONOMY_MODES,
   VALID_AUTONOMY_MODES,
+  normalizeAutonomyModeFailClosed,
   RISK_TIERS,
   PROVENANCE,
   SENSITIVE_WINDOW_PATTERNS,

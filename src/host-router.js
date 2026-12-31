@@ -6,11 +6,15 @@ const codexAdapter = require('./hosts/codex');
 const deepseekAdapter = require('./hosts/deepseek');
 const {
   VALID_HOST_CHOICES,
+  normalizeHostChoice,
+  canonicalHostToDockHost,
+  loadDockedHostPreference,
   loadHostPreference,
   saveHostPreference
 } = require('./hosts/session-store');
 const voiceEngine = require('./voice-engine');
 const { VOICE_STATES } = voiceEngine;
+const { normalizeAutonomyModeFailClosed } = require('./security');
 
 const ADAPTERS = Object.freeze({
   antigravity: antigravityAdapter,
@@ -35,9 +39,14 @@ class HostSessionRouter {
     return this._preferredHost || 'auto';
   }
 
+  getDockedHost() {
+    return loadDockedHostPreference(this.stateDir);
+  }
+
   setPreferredHost(hostId) {
-    const clean = String(hostId || 'auto').trim().toLowerCase();
-    if (!VALID_HOST_CHOICES.includes(clean)) {
+    const raw = hostId === null || hostId === undefined || String(hostId).trim() === '' ? 'auto' : hostId;
+    const clean = normalizeHostChoice(raw);
+    if (!clean) {
       throw new Error(`Unsupported host "${hostId}". Expected one of: ${VALID_HOST_CHOICES.join(', ')}.`);
     }
     this._preferredHost = saveHostPreference(this.stateDir, clean);
@@ -93,32 +102,159 @@ class HostSessionRouter {
     return hosts;
   }
 
-  resolveActiveHost({ requestedHost = null, antigravityOverride = null, forceRefresh = false } = {}) {
-    if (!this.enabled && !antigravityOverride && !requestedHost) {
-      return null;
+  resolveActiveHostDetail({ requestedHost = null, antigravityOverride = null, forceRefresh = false } = {}) {
+    const preferredHost = this.getPreferredHost();
+    const dock = this.getDockedHost();
+    const dockedHost = dock.enabled ? dock.canonicalHost : null;
+    const dockedHostRaw = dock.enabled ? dock.rawHost : null;
+
+    const rawReq = requestedHost === null || requestedHost === undefined ? '' : String(requestedHost).trim();
+    const hasExplicitReq = rawReq.length > 0 && rawReq.toLowerCase() !== 'auto';
+
+    if (!this.enabled && !antigravityOverride && !hasExplicitReq) {
+      return {
+        host: null,
+        routingSource: 'disabled',
+        targetHost: null,
+        preferredHost,
+        dockedHost,
+        dockedHostRaw,
+        unavailableReason: null
+      };
     }
+
     const hosts = this._detectAll({ forceRefresh, antigravityOverride });
-    const choice = String(requestedHost || this._preferredHost || 'auto').trim().toLowerCase();
 
-    if (choice !== 'auto' && hosts[choice]) {
-      return hosts[choice].ready ? hosts[choice] : null;
+    // 1. Explicit per-request host override (e.g. "codex", "codex-cli", "claude-code", "deepseek-harness", "antigravity").
+    //    NOTE: passing requestedHost="auto" or "" defers to preferredHost / dockedHost instead of clobbering user selection!
+    if (hasExplicitReq) {
+      const reqNorm = normalizeHostChoice(rawReq);
+      if (!reqNorm || reqNorm === 'auto' || !hosts[reqNorm]) {
+        return {
+          host: null,
+          routingSource: 'explicit_request_unsupported',
+          targetHost: rawReq.toLowerCase(),
+          preferredHost,
+          dockedHost,
+          dockedHostRaw,
+          unavailableReason: `Requested AI host "${rawReq}" is not a supported primary voice host.`
+        };
+      }
+      if (hosts[reqNorm].ready) {
+        return {
+          host: hosts[reqNorm],
+          routingSource: 'explicit_request',
+          targetHost: reqNorm,
+          preferredHost,
+          dockedHost,
+          dockedHostRaw,
+          unavailableReason: null
+        };
+      }
+      return {
+        host: null,
+        routingSource: 'explicit_request_unavailable',
+        targetHost: reqNorm,
+        preferredHost,
+        dockedHost,
+        dockedHostRaw,
+        unavailableReason: `Requested primary AI host "${hosts[reqNorm].label || reqNorm}" is not ready or signed in. Switch primary host or start/sign in to ${hosts[reqNorm].label || reqNorm}.`
+      };
     }
 
-    // Auto priority:
-    // 1. Live running Antigravity daemon (supports direct single-pass multimodal audio!)
+    // 2. Explicitly selected primary host (Settings / HUD selector / Companion Dock sync -> host-preference.json)
+    if (preferredHost && preferredHost !== 'auto' && hosts[preferredHost]) {
+      if (hosts[preferredHost].ready) {
+        return {
+          host: hosts[preferredHost],
+          routingSource: 'selected_primary',
+          targetHost: preferredHost,
+          preferredHost,
+          dockedHost,
+          dockedHostRaw,
+          unavailableReason: null
+        };
+      }
+      return {
+        host: null,
+        routingSource: 'selected_primary_unavailable',
+        targetHost: preferredHost,
+        preferredHost,
+        dockedHost,
+        dockedHostRaw,
+        unavailableReason: `Selected primary AI host "${hosts[preferredHost].label || preferredHost}" is currently offline or not ready. Switch to another connected AI tool or start ${hosts[preferredHost].label || preferredHost}.`
+      };
+    }
+
+    // 3. Docked host fallback when preferredHost === "auto" (e.g. companion-dock.json has enabled: true, host: "codex-cli")
+    if (dockedHost && hosts[dockedHost]) {
+      if (hosts[dockedHost].ready) {
+        return {
+          host: hosts[dockedHost],
+          routingSource: 'docked_host',
+          targetHost: dockedHost,
+          preferredHost,
+          dockedHost,
+          dockedHostRaw,
+          unavailableReason: null
+        };
+      }
+      return {
+        host: null,
+        routingSource: 'docked_host_unavailable',
+        targetHost: dockedHost,
+        preferredHost,
+        dockedHost,
+        dockedHostRaw,
+        unavailableReason: `Docked AI host "${hosts[dockedHost].label || dockedHost}" (${dockedHostRaw}) is not ready or signed in. Switch primary host in Settings/Companion or start ${hosts[dockedHost].label || dockedHost}.`
+      };
+    }
+
+    // 4. Auto priority (only when BOTH preferredHost === "auto" AND no specific primary AI host is docked):
+    //    Live running Antigravity daemon -> Claude Code -> Codex -> DeepSeek -> headless Antigravity agy
     if (hosts.antigravity?.running && hosts.antigravity?.ready) {
-      return hosts.antigravity;
+      return {
+        host: hosts.antigravity,
+        routingSource: 'auto_priority',
+        targetHost: 'antigravity',
+        preferredHost,
+        dockedHost,
+        dockedHostRaw,
+        unavailableReason: null
+      };
     }
-    // 2. Any other ready zero-key local AI host (Claude Code -> Codex -> DeepSeek -> headless Antigravity agy)
     for (const id of ['claude', 'codex', 'deepseek', 'antigravity']) {
-      if (hosts[id]?.ready) return hosts[id];
+      if (hosts[id]?.ready) {
+        return {
+          host: hosts[id],
+          routingSource: 'auto_priority',
+          targetHost: id,
+          preferredHost,
+          dockedHost,
+          dockedHostRaw,
+          unavailableReason: null
+        };
+      }
     }
-    return null;
+    return {
+      host: null,
+      routingSource: 'none',
+      targetHost: null,
+      preferredHost,
+      dockedHost,
+      dockedHostRaw,
+      unavailableReason: null
+    };
+  }
+
+  resolveActiveHost({ requestedHost = null, antigravityOverride = null, forceRefresh = false } = {}) {
+    return this.resolveActiveHostDetail({ requestedHost, antigravityOverride, forceRefresh }).host;
   }
 
   getStatus({ forceRefresh = false, probeVersion = false, antigravityOverride = null } = {}) {
     const hosts = this._detectAll({ forceRefresh, probeVersion, antigravityOverride });
-    const active = this.resolveActiveHost({ antigravityOverride, forceRefresh: false });
+    const detail = this.resolveActiveHostDetail({ antigravityOverride, forceRefresh: false });
+    const active = detail.host;
     const voiceStatus = typeof voiceEngine.getVoiceEngineStatus === 'function'
       ? voiceEngine.getVoiceEngineStatus()
       : {
@@ -133,7 +269,12 @@ class HostSessionRouter {
     return {
       ok: true,
       enabled: this.enabled,
-      preferredHost: this.getPreferredHost(),
+      preferredHost: detail.preferredHost,
+      dockedHost: detail.dockedHost,
+      dockedHostRaw: detail.dockedHostRaw,
+      routingSource: detail.routingSource,
+      unavailableTargetHost: !active && detail.targetHost ? detail.targetHost : null,
+      unavailableReason: !active ? (detail.unavailableReason || null) : null,
       activeHost: active ? active.id : null,
       activeHostLabel: active ? active.label : null,
       supportsAudioInput: active ? Boolean(active.supportsAudioInput) : false,
@@ -159,7 +300,8 @@ class HostSessionRouter {
     prompt,
     hostId = null,
     conversationId = null,
-    autonomyMode = 'auto',
+    autonomyMode,
+    hubPort = null,
     model = null,
     onChunk = null,
     onDispatched = null,
@@ -167,9 +309,11 @@ class HostSessionRouter {
     signal = null,
     antigravityOverride = null
   } = {}) {
-    const target = this.resolveActiveHost({ requestedHost: hostId, antigravityOverride });
+    const safeMode = normalizeAutonomyModeFailClosed(autonomyMode, 'read_only');
+    const detail = this.resolveActiveHostDetail({ requestedHost: hostId, antigravityOverride });
+    const target = detail.host;
     if (!target) {
-      throw new Error('No connected local AI Host Agent is currently ready.');
+      throw new Error(detail.unavailableReason || 'No connected local AI Host Agent is currently ready.');
     }
     const adapter = this.adapters[target.id];
     if (!adapter || typeof adapter.dispatch !== 'function') {
@@ -181,7 +325,8 @@ class HostSessionRouter {
         prompt,
         stateDir: this.stateDir,
         conversationId,
-        autonomyMode,
+        autonomyMode: safeMode,
+        hubPort,
         model,
         onChunk,
         onDispatched,
@@ -227,5 +372,7 @@ module.exports = {
   HostSessionRouter,
   VALID_HOST_CHOICES,
   AUTO_PRIORITY,
-  VOICE_STATES
+  VOICE_STATES,
+  normalizeHostChoice,
+  canonicalHostToDockHost
 };

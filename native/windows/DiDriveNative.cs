@@ -237,6 +237,42 @@ namespace DiDriveNative
         [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT Point);
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINTER_INFO
+        {
+            public uint pointerType;
+            public uint pointerId;
+            public uint frameId;
+            public uint pointerFlags;
+            public IntPtr sourceDevice;
+            public IntPtr hwndTarget;
+            public POINT ptPixelLocation;
+            public POINT ptHimetricLocation;
+            public POINT ptPixelLocationRaw;
+            public POINT ptHimetricLocationRaw;
+            public uint dwTime;
+            public uint historyCount;
+            public int InputData;
+            public uint dwKeyStates;
+            public ulong PerformanceCount;
+            public int ButtonChangeType;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINTER_TOUCH_INFO
+        {
+            public POINTER_INFO pointerInfo;
+            public uint touchFlags;
+            public uint touchMask;
+            public RECT rcContact;
+            public RECT rcContactRaw;
+            public uint orientation;
+            public uint pressure;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool InitializeTouchInjection(uint maxCount, uint dwMode);
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool InjectTouchInput(uint count, [In] POINTER_TOUCH_INFO[] contacts);
     }
 
     // --- Pure COM P/Invoke for Native WASAPI Loopback System Audio Capture ---
@@ -3111,6 +3147,104 @@ namespace DiDriveNative
         private static CompanionDockForm _companionDock;
         private static ManualResetEvent _uiReady = new ManualResetEvent(false);
 
+        // Decoupled, uniquely identified Virtual Mouse Pointer (zero physical OS cursor hijack).
+        private const string VirtualPointerId = "di-dive-vptr-1";
+        private static int _virtualPtrX = -1;
+        private static int _virtualPtrY = -1;
+        private static bool _virtualPtrActive = false;
+        private static bool _touchInjectionReady = false;
+        private static readonly object _touchLock = new object();
+
+        private static bool EnsureTouchInjectionReady()
+        {
+            lock (_touchLock)
+            {
+                if (_touchInjectionReady) return true;
+                try
+                {
+                    // TOUCH_FEEDBACK_NONE = 3 (zero Windows touch circles; DI Dive draws its own sleek di-dive-vptr-1 overlay)
+                    _touchInjectionReady = NativeWin32.InitializeTouchInjection(1, 3);
+                }
+                catch
+                {
+                    _touchInjectionReady = false;
+                }
+                return _touchInjectionReady;
+            }
+        }
+
+        private static bool SendVirtualTouchClick(int x, int y, int clicks)
+        {
+            if (!EnsureTouchInjectionReady()) return false;
+            int total = Math.Max(1, Math.Min(3, clicks));
+            for (int i = 0; i < total; i++)
+            {
+                EnsureNotPaused();
+                NativeWin32.POINTER_TOUCH_INFO[] c = new NativeWin32.POINTER_TOUCH_INFO[1];
+                c[0].pointerInfo.pointerType = 2; // PT_TOUCH
+                c[0].pointerInfo.pointerId = 0;
+                c[0].pointerInfo.ptPixelLocation.X = x;
+                c[0].pointerInfo.ptPixelLocation.Y = y;
+                c[0].touchFlags = 0;
+                c[0].touchMask = 7; // CONTACTAREA | ORIENTATION | PRESSURE
+                c[0].rcContact = new NativeWin32.RECT { Left = x - 2, Top = y - 2, Right = x + 2, Bottom = y + 2 };
+                c[0].orientation = 90;
+                c[0].pressure = 32000;
+                c[0].pointerInfo.pointerFlags = 0x00010000 | 0x00000002 | 0x00000004; // DOWN | INRANGE | INCONTACT
+                if (!NativeWin32.InjectTouchInput(1, c)) return false;
+                Thread.Sleep(26);
+                c[0].pointerInfo.pointerFlags = 0x00040000; // UP
+                if (!NativeWin32.InjectTouchInput(1, c)) return false;
+                if (i < total - 1) Thread.Sleep(45);
+            }
+            return true;
+        }
+
+        private static bool SendVirtualTouchDrag(int fromX, int fromY, int toX, int toY, int durationMs, string badge)
+        {
+            if (!EnsureTouchInjectionReady()) return false;
+            int steps = Math.Max(10, Math.Min(30, durationMs / 16));
+            NativeWin32.POINTER_TOUCH_INFO[] c = new NativeWin32.POINTER_TOUCH_INFO[1];
+            c[0].pointerInfo.pointerType = 2;
+            c[0].pointerInfo.pointerId = 0;
+            c[0].pointerInfo.ptPixelLocation.X = fromX;
+            c[0].pointerInfo.ptPixelLocation.Y = fromY;
+            c[0].touchMask = 7;
+            c[0].rcContact = new NativeWin32.RECT { Left = fromX - 2, Top = fromY - 2, Right = fromX + 2, Bottom = fromY + 2 };
+            c[0].orientation = 90;
+            c[0].pressure = 32000;
+            c[0].pointerInfo.pointerFlags = 0x00010000 | 0x00000002 | 0x00000004;
+            if (!NativeWin32.InjectTouchInput(1, c)) return false;
+            try
+            {
+                for (int i = 1; i <= steps; i++)
+                {
+                    EnsureNotPaused();
+                    double t = (double)i / steps;
+                    int px = (int)Math.Round(fromX + (toX - fromX) * t);
+                    int py = (int)Math.Round(fromY + (toY - fromY) * t);
+                    c[0].pointerInfo.ptPixelLocation.X = px;
+                    c[0].pointerInfo.ptPixelLocation.Y = py;
+                    c[0].rcContact = new NativeWin32.RECT { Left = px - 2, Top = py - 2, Right = px + 2, Bottom = py + 2 };
+                    c[0].pointerInfo.pointerFlags = 0x00020000 | 0x00000002 | 0x00000004; // UPDATE | INRANGE | INCONTACT
+                    NativeWin32.InjectTouchInput(1, c);
+                    RenderDynamicAiCursor(px, py, badge, true, 18, 1200, false, false);
+                    Thread.Sleep(Math.Max(6, durationMs / steps));
+                }
+            }
+            finally
+            {
+                c[0].pointerInfo.ptPixelLocation.X = toX;
+                c[0].pointerInfo.ptPixelLocation.Y = toY;
+                c[0].pointerInfo.pointerFlags = 0x00040000; // UP
+                NativeWin32.InjectTouchInput(1, c);
+                _virtualPtrX = toX;
+                _virtualPtrY = toY;
+                _virtualPtrActive = true;
+            }
+            return true;
+        }
+
         private sealed class ClipboardSnapshot
         {
             public string SnapshotId;
@@ -3410,6 +3544,7 @@ namespace DiDriveNative
                 case "scroll": return HandleScroll(p);
                 case "screenshot": return HandleScreenshot(p);
                 case "annotate": return HandleAnnotate(p);
+                case "virtual_pointer_move": return HandleVirtualPointerMove(p);
                 case "clipboard": return HandleClipboard(p);
                 case "safety": return HandleSafety(p);
                 case "dock_companion": return HandleDockCompanion(p);
@@ -4182,8 +4317,19 @@ namespace DiDriveNative
             IntPtr hwnd = ResolveTargetHwnd(p);
             if (hwnd == IntPtr.Zero) throw new Exception("No foreground or matching window available.");
 
-            int maxDepth = Math.Max(1, Math.Min(16, GetInt(p, "maxDepth", 8)));
-            int maxElements = Math.Max(10, Math.Min(400, GetInt(p, "maxElements", 160)));
+            int defaultDepth = 8;
+            int defaultMaxElements = 160;
+            try {
+                uint pId;
+                NativeWin32.GetWindowThreadProcessId(hwnd, out pId);
+                string procLower = (Process.GetProcessById((int)pId).ProcessName ?? "").ToLowerInvariant();
+                if (procLower == "chrome" || procLower == "msedge" || procLower == "brave" || procLower == "opera" || procLower == "vivaldi" || procLower == "firefox") {
+                    defaultDepth = 24;
+                    defaultMaxElements = 400;
+                }
+            } catch { }
+            int maxDepth = Math.Max(1, Math.Min(28, GetInt(p, "maxDepth", defaultDepth)));
+            int maxElements = Math.Max(10, Math.Min(400, GetInt(p, "maxElements", defaultMaxElements)));
             bool includeTextNodes = GetBool(p, "includeText", true);
 
             List<Dictionary<string, object>> elements = new List<Dictionary<string, object>>();
@@ -4377,35 +4523,171 @@ namespace DiDriveNative
             return true;
         }
 
+        private static bool IsBackgroundOnlyRequest(Dictionary<string, object> p)
+        {
+            if (GetBool(p, "noPhysicalMouse", false) || GetBool(p, "backgroundOnly", false)) return true;
+            string envFlag = (Environment.GetEnvironmentVariable("DI_DIVE_BACKGROUND_INPUT_ONLY") ?? "").Trim();
+            return envFlag == "1" || envFlag.Equals("true", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsVirtualPointerRequired(Dictionary<string, object> p)
+        {
+            if (GetBool(p, "requireVirtualPointer", false)) return true;
+            string envFlag = (Environment.GetEnvironmentVariable("DI_DIVE_REQUIRE_VIRTUAL_POINTER") ?? "").Trim();
+            return envFlag == "1" || envFlag.Equals("true", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool EnsureVirtualPointerReady(bool required)
+        {
+            bool ready = _overlayForm != null && !_overlayForm.IsDisposed;
+            if (!ready && required)
+            {
+                throw new Exception("[VIRTUAL_POINTER_REQUIRED] DI Dive cannot operate without its own identified, visible virtual mouse pointer (" + VirtualPointerId + ").");
+            }
+            return ready;
+        }
+
+        private static Dictionary<string, object> SmoothVirtualMoveTo(int targetX, int targetY, int durationMs, string badge, bool clicking = false, bool required = false)
+        {
+            if (!EnsureVirtualPointerReady(required))
+            {
+                return new Dictionary<string, object>
+                {
+                    { "virtualPointerId", VirtualPointerId },
+                    { "visible", false },
+                    { "physicalMouseTouched", false },
+                    { "x", targetX },
+                    { "y", targetY }
+                };
+            }
+            int vx = NativeWin32.GetSystemMetrics(NativeWin32.SM_XVIRTUALSCREEN);
+            int vy = NativeWin32.GetSystemMetrics(NativeWin32.SM_YVIRTUALSCREEN);
+            int vw = Math.Max(1, NativeWin32.GetSystemMetrics(NativeWin32.SM_CXVIRTUALSCREEN));
+            int vh = Math.Max(1, NativeWin32.GetSystemMetrics(NativeWin32.SM_CYVIRTUALSCREEN));
+            int tx = Math.Max(vx + 8, Math.Min(vx + vw - 8, targetX));
+            int ty = Math.Max(vy + 8, Math.Min(vy + vh - 8, targetY));
+
+            int startX = _virtualPtrActive ? _virtualPtrX : (vx + vw / 2);
+            int startY = _virtualPtrActive ? _virtualPtrY : (vy + vh / 2);
+            double dx = tx - startX;
+            double dy = ty - startY;
+            double dist = Math.Sqrt(dx * dx + dy * dy);
+            string label = string.IsNullOrEmpty(badge) ? "DI Dive [vPtr]" : badge;
+            if (label.Length > 38) label = label.Substring(0, 38);
+
+            if (dist >= 6 && durationMs != 0)
+            {
+                int effectiveMs = durationMs > 0
+                    ? Math.Max(120, Math.Min(420, durationMs))
+                    : (int)Math.Max(160, Math.Min(340, Math.Round(120.0 + dist * 0.14)));
+                int steps = Math.Max(10, Math.Min(30, (int)Math.Round(effectiveMs * 0.060)));
+                double arc = Math.Min(20.0, Math.Max(3.0, dist * 0.04));
+                double cx1 = startX + dx * 0.30 - (dy / Math.Max(1.0, dist)) * arc;
+                double cy1 = startY + dy * 0.30 + (dx / Math.Max(1.0, dist)) * arc;
+                double cx2 = startX + dx * 0.70 + (dy / Math.Max(1.0, dist)) * (arc * 0.35);
+                double cy2 = startY + dy * 0.70 - (dx / Math.Max(1.0, dist)) * (arc * 0.35);
+                double frameMs = (double)effectiveMs / steps;
+                Stopwatch sw = Stopwatch.StartNew();
+
+                RenderDynamicAiCursor(startX, startY, label, false, 0, 2200, true, false);
+                for (int i = 1; i <= steps; i++)
+                {
+                    if (_killSwitchLatched || _paused) break;
+                    double rawT = Math.Min(1.0, Math.Max((double)i / steps, sw.Elapsed.TotalMilliseconds / effectiveMs));
+                    double t = rawT * rawT * rawT * (10.0 + rawT * (-15.0 + 6.0 * rawT));
+                    double u = 1.0 - t;
+                    int px = (int)Math.Round(u * u * u * startX + 3 * u * u * t * cx1 + 3 * u * t * t * cx2 + t * t * t * tx);
+                    int py = (int)Math.Round(u * u * u * startY + 3 * u * u * t * cy1 + 3 * u * t * t * cy2 + t * t * t * ty);
+                    RenderDynamicAiCursor(px, py, label, false, 0, 2200, false, false);
+                    double remain = (i * frameMs) - sw.Elapsed.TotalMilliseconds;
+                    if (remain > 2.0) Thread.Sleep((int)Math.Floor(remain));
+                }
+            }
+
+            _virtualPtrX = tx;
+            _virtualPtrY = ty;
+            _virtualPtrActive = true;
+            RenderDynamicAiCursor(tx, ty, label, clicking, clicking ? 28 : 0, 2400, false, false);
+            return new Dictionary<string, object>
+            {
+                { "virtualPointerId", VirtualPointerId },
+                { "visible", true },
+                { "physicalMouseTouched", false },
+                { "x", tx },
+                { "y", ty },
+                { "clicking", clicking }
+            };
+        }
+
+        private static Dictionary<string, object> GlideVirtualPointerToEntry(RefEntry entry, string verb, bool clicking, bool required)
+        {
+            int tx = entry.X + Math.Max(1, entry.Width) / 2;
+            int ty = entry.Y + Math.Max(1, entry.Height) / 2;
+            try
+            {
+                System.Windows.Rect rect = entry.Element.Current.BoundingRectangle;
+                if (!rect.IsEmpty && rect.Width >= 2 && rect.Height >= 2)
+                {
+                    tx = (int)Math.Round(rect.X + rect.Width / 2);
+                    ty = (int)Math.Round(rect.Y + rect.Height / 2);
+                }
+            }
+            catch { }
+            string shortName = string.IsNullOrEmpty(entry.Name) ? entry.RefId : (entry.Name.Length > 20 ? entry.Name.Substring(0, 20) : entry.Name);
+            string badge = "DI Dive [vPtr] · " + verb + " " + shortName;
+            return SmoothVirtualMoveTo(tx, ty, 200, badge, clicking, required);
+        }
+
+        private static Dictionary<string, object> HandleVirtualPointerMove(Dictionary<string, object> p)
+        {
+            EnsureNotPaused();
+            int x = GetInt(p, "x", _virtualPtrActive ? _virtualPtrX : 640);
+            int y = GetInt(p, "y", _virtualPtrActive ? _virtualPtrY : 360);
+            int durationMs = GetInt(p, "durationMs", 200);
+            string badge = GetStr(p, "badge", GetStr(p, "label", "DI Dive [vPtr]"));
+            bool clicking = GetBool(p, "clicking", false);
+            bool required = GetBool(p, "requireVirtualPointer", true);
+            return SmoothVirtualMoveTo(x, y, durationMs, badge, clicking, required);
+        }
+
         private static Dictionary<string, object> HandleInvoke(Dictionary<string, object> p)
         {
             EnsureNotPaused();
             RefEntry entry = LookupRef(p);
             if (entry == null) throw new Exception("Provide 'ref' or 'name' to desktop_invoke.");
 
-            bool pointerMoved = MovePointerForVisibleRef(entry);
+            bool backgroundOnly = IsBackgroundOnlyRequest(p);
+            bool requireVPtr = IsVirtualPointerRequired(p);
+            bool movePointer = !backgroundOnly && GetBool(p, "movePointer", false);
+            bool pointerMoved = movePointer ? MovePointerForVisibleRef(entry) : false;
+            Dictionary<string, object> vPtr = !pointerMoved ? GlideVirtualPointerToEntry(entry, "Invoke", true, requireVPtr) : null;
             object patObj;
             if (entry.Element.TryGetCurrentPattern(InvokePattern.Pattern, out patObj))
             {
                 ((InvokePattern)patObj).Invoke();
-                return new Dictionary<string, object> { { "invoked", true }, { "pointerMoved", pointerMoved }, { "pattern", "InvokePattern" }, { "ref", entry.RefId }, { "name", entry.Name } };
+                return new Dictionary<string, object> { { "invoked", true }, { "pointerMoved", pointerMoved }, { "physicalMouseTouched", pointerMoved }, { "virtualPointerId", VirtualPointerId }, { "virtualPointer", vPtr }, { "backgroundSafe", !pointerMoved }, { "pattern", "InvokePattern" }, { "ref", entry.RefId }, { "name", entry.Name } };
             }
             if (entry.Element.TryGetCurrentPattern(TogglePattern.Pattern, out patObj))
             {
                 ((TogglePattern)patObj).Toggle();
-                return new Dictionary<string, object> { { "invoked", true }, { "pointerMoved", pointerMoved }, { "pattern", "TogglePattern" }, { "ref", entry.RefId }, { "name", entry.Name } };
+                return new Dictionary<string, object> { { "invoked", true }, { "pointerMoved", pointerMoved }, { "physicalMouseTouched", pointerMoved }, { "virtualPointerId", VirtualPointerId }, { "virtualPointer", vPtr }, { "backgroundSafe", !pointerMoved }, { "pattern", "TogglePattern" }, { "ref", entry.RefId }, { "name", entry.Name } };
             }
             if (entry.Element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out patObj))
             {
                 ((SelectionItemPattern)patObj).Select();
-                return new Dictionary<string, object> { { "invoked", true }, { "pointerMoved", pointerMoved }, { "pattern", "SelectionItemPattern" }, { "ref", entry.RefId }, { "name", entry.Name } };
+                return new Dictionary<string, object> { { "invoked", true }, { "pointerMoved", pointerMoved }, { "physicalMouseTouched", pointerMoved }, { "virtualPointerId", VirtualPointerId }, { "virtualPointer", vPtr }, { "backgroundSafe", !pointerMoved }, { "pattern", "SelectionItemPattern" }, { "ref", entry.RefId }, { "name", entry.Name } };
             }
             if (entry.Element.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out patObj))
             {
                 ExpandCollapsePattern ecp = (ExpandCollapsePattern)patObj;
                 if (ecp.Current.ExpandCollapseState == ExpandCollapseState.Collapsed) ecp.Expand();
                 else ecp.Collapse();
-                return new Dictionary<string, object> { { "invoked", true }, { "pointerMoved", pointerMoved }, { "pattern", "ExpandCollapsePattern" }, { "ref", entry.RefId }, { "name", entry.Name } };
+                return new Dictionary<string, object> { { "invoked", true }, { "pointerMoved", pointerMoved }, { "physicalMouseTouched", pointerMoved }, { "virtualPointerId", VirtualPointerId }, { "virtualPointer", vPtr }, { "backgroundSafe", !pointerMoved }, { "pattern", "ExpandCollapsePattern" }, { "ref", entry.RefId }, { "name", entry.Name } };
+            }
+
+            if (backgroundOnly)
+            {
+                throw new Exception("[PHYSICAL_MOUSE_REQUIRED] Target UIA element '" + entry.Name + "' does not expose Invoke/Toggle/Selection/ExpandCollapse patterns; stopped without moving physical mouse (backgroundOnly=true).");
             }
 
             if (GetBool(p, "fallbackClick", true))
@@ -4424,13 +4706,27 @@ namespace DiDriveNative
                 {
                     { "x", entry.X + entry.Width / 2 },
                     { "y", entry.Y + entry.Height / 2 },
-                    { "smooth", GetBool(p, "smooth", true) }
+                    { "smooth", GetBool(p, "smooth", true) },
+                    { "takeoverGuard", GetBool(p, "takeoverGuard", true) },
+                    { "virtualPointerTap", !GetBool(p, "physicalMouse", false) },
+                    { "requireVirtualPointer", requireVPtr }
                 };
-                HandleClick(clickP);
-                return new Dictionary<string, object> { { "invoked", true }, { "pattern", "CoordinateClickFallback" }, { "ref", entry.RefId }, { "name", entry.Name } };
+                Dictionary<string, object> fallbackRes = HandleClick(clickP);
+                bool usedVPtr = fallbackRes != null && fallbackRes.ContainsKey("mode") && Convert.ToString(fallbackRes["mode"]) == "virtual_pointer_touch";
+                return new Dictionary<string, object>
+                {
+                    { "invoked", true },
+                    { "pattern", usedVPtr ? "VirtualPointerTouchFallback" : "CoordinateClickFallback" },
+                    { "mode", usedVPtr ? "virtual_pointer_touch" : "coordinate_click" },
+                    { "virtualPointerId", VirtualPointerId },
+                    { "physicalMouseTouched", !usedVPtr },
+                    { "pointerMoved", !usedVPtr },
+                    { "ref", entry.RefId },
+                    { "name", entry.Name }
+                };
             }
 
-            throw new Exception("Target UIA element does not expose Invoke/Toggle/Selection patterns.");
+            throw new Exception("[PHYSICAL_MOUSE_REQUIRED] Target UIA element does not expose Invoke/Toggle/Selection patterns.");
         }
 
         private static Dictionary<string, object> HandleSetValue(Dictionary<string, object> p)
@@ -4440,8 +4736,12 @@ namespace DiDriveNative
             if (entry == null) throw new Exception("Provide 'ref' or 'name' to desktop_set_value.");
             string value = GetStr(p, "value", GetStr(p, "text", ""));
 
+            bool backgroundOnly = IsBackgroundOnlyRequest(p);
+            bool requireVPtr = IsVirtualPointerRequired(p);
+            bool movePointer = !backgroundOnly && GetBool(p, "movePointer", false);
             object patObj;
-            bool pointerMoved = MovePointerForVisibleRef(entry);
+            bool pointerMoved = movePointer ? MovePointerForVisibleRef(entry) : false;
+            Dictionary<string, object> vPtr = !pointerMoved ? GlideVirtualPointerToEntry(entry, "Type", false, requireVPtr) : null;
             string mode = "ValuePattern";
             if (entry.Element.TryGetCurrentPattern(ValuePattern.Pattern, out patObj))
             {
@@ -4457,6 +4757,10 @@ namespace DiDriveNative
             }
             else
             {
+                if (backgroundOnly)
+                {
+                    throw new Exception("[PHYSICAL_MOUSE_REQUIRED] Target UIA control '" + entry.Name + "' does not expose writable ValuePattern; stopped without physical input fallback (backgroundOnly=true).");
+                }
                 mode = "FocusAndSendInputFallback";
                 try { entry.Element.SetFocus(); } catch { }
                 SendUnicodeText(value);
@@ -4464,12 +4768,20 @@ namespace DiDriveNative
 
             if (GetBool(p, "submit", false))
             {
+                if (backgroundOnly)
+                {
+                    throw new Exception("[PHYSICAL_MOUSE_REQUIRED] submit=true requires physical Enter keystroke, which is blocked in backgroundOnly mode.");
+                }
                 SendKeyChord("Enter");
             }
             return new Dictionary<string, object>
             {
                 { "updated", true },
                 { "pointerMoved", pointerMoved },
+                { "physicalMouseTouched", pointerMoved },
+                { "virtualPointerId", VirtualPointerId },
+                { "virtualPointer", vPtr },
+                { "backgroundSafe", mode == "ValuePattern" && !pointerMoved },
                 { "mode", mode },
                 { "ref", entry.RefId },
                 { "length", value.Length }
@@ -4768,7 +5080,8 @@ namespace DiDriveNative
             catch { }
         }
 
-        private static void GlideCursorToWindowIfOutside(IntPtr hwnd, string badge, int durationMs = 320)
+        // Glides DI Dive's OWN identified Virtual Pointer (di-dive-vptr-1) onto the target window WITHOUT touching the user's physical mouse.
+        private static void GlideCursorToWindowIfOutside(IntPtr hwnd, string badge, int durationMs = 240)
         {
             try
             {
@@ -4779,29 +5092,9 @@ namespace DiDriveNative
                 int h = rc.Bottom - rc.Top;
                 if (w < 80 || h < 80) return;
 
-                NativeWin32.POINT cur;
-                if (!NativeWin32.GetCursorPos(out cur)) return;
-
-                int marginX = Math.Min(60, w / 5);
-                int marginY = Math.Min(70, h / 5);
-                bool inside = cur.X >= rc.Left + marginX && cur.X <= rc.Right - marginX &&
-                              cur.Y >= rc.Top + marginY && cur.Y <= rc.Bottom - marginY;
-                if (!inside)
-                {
-                    int tx = rc.Left + w / 2;
-                    int ty = rc.Top + Math.Min(h / 2, 280);
-                    int vx = NativeWin32.GetSystemMetrics(NativeWin32.SM_XVIRTUALSCREEN);
-                    int vy = NativeWin32.GetSystemMetrics(NativeWin32.SM_YVIRTUALSCREEN);
-                    int vw = NativeWin32.GetSystemMetrics(NativeWin32.SM_CXVIRTUALSCREEN);
-                    int vh = NativeWin32.GetSystemMetrics(NativeWin32.SM_CYVIRTUALSCREEN);
-                    tx = Math.Max(vx + 20, Math.Min(vx + vw - 20, tx));
-                    ty = Math.Max(vy + 20, Math.Min(vy + vh - 20, ty));
-                    SmoothMoveTo(tx, ty, durationMs, true, badge);
-                }
-                else
-                {
-                    RenderDynamicAiCursor(cur.X, cur.Y, badge, false, 0, 2400, true, true);
-                }
+                int tx = rc.Left + w / 2;
+                int ty = rc.Top + Math.Min(h / 2, 260);
+                SmoothVirtualMoveTo(tx, ty, durationMs, badge, false, false);
             }
             catch { }
         }
@@ -4936,9 +5229,34 @@ namespace DiDriveNative
         private static Dictionary<string, object> HandleMove(Dictionary<string, object> p)
         {
             EnsureNotPaused();
+            bool virtualTap = GetBool(p, "virtualPointerTap", false) && !GetBool(p, "physicalMouse", false);
+            if (IsBackgroundOnlyRequest(p) && !virtualTap)
+            {
+                throw new Exception("[PHYSICAL_MOUSE_REQUIRED] desktop_move requires physical pointer motion and is blocked in backgroundOnly/noPhysicalMouse mode.");
+            }
             int x, y;
             string label;
             ResolveCoordinates(p, out x, out y, out label);
+            if (virtualTap)
+            {
+                int vDur = p.ContainsKey("durationMs") ? GetInt(p, "durationMs", 115) : 115;
+                string vBadge = string.IsNullOrEmpty(label) ? "DI Dive [vPtr] · Moving" : ("DI Dive [vPtr] · " + label);
+                if (vBadge.Length > 34) vBadge = vBadge.Substring(0, 34);
+                Dictionary<string, object> vPtr = SmoothVirtualMoveTo(x, y, vDur, vBadge, false, IsVirtualPointerRequired(p));
+                return new Dictionary<string, object>
+                {
+                    { "x", x },
+                    { "y", y },
+                    { "smooth", true },
+                    { "mode", "virtual_pointer" },
+                    { "virtualPointerId", VirtualPointerId },
+                    { "virtualPointer", vPtr },
+                    { "physicalMouseTouched", false },
+                    { "pointerMoved", false },
+                    { "aiCursor", true },
+                    { "verified", true }
+                };
+            }
             bool smooth = GetBool(p, "smooth", true);
             int durationMs = p.ContainsKey("durationMs") ? GetInt(p, "durationMs", 150) : -1;
             string badge = string.IsNullOrEmpty(label) ? "DI Dive · Moving" : ("DI Dive · " + label);
@@ -4971,18 +5289,91 @@ namespace DiDriveNative
         private static Dictionary<string, object> HandleClick(Dictionary<string, object> p)
         {
             EnsureNotPaused();
+            string button = GetStr(p, "button", "left").ToLowerInvariant();
+            int clicks = Math.Max(1, Math.Min(3, GetInt(p, "clicks", GetBool(p, "doubleClick", false) ? 2 : 1)));
+            bool requireVPtr = IsVirtualPointerRequired(p);
+            bool virtualTap = GetBool(p, "virtualPointerTap", false) && !GetBool(p, "physicalMouse", false);
+
+            if (IsBackgroundOnlyRequest(p) && !virtualTap)
+            {
+                if (p.ContainsKey("ref") || p.ContainsKey("name"))
+                {
+                    Dictionary<string, object> invP = new Dictionary<string, object>(p);
+                    invP["noPhysicalMouse"] = true;
+                    invP["backgroundOnly"] = true;
+                    invP["movePointer"] = false;
+                    invP["fallbackClick"] = false;
+                    Dictionary<string, object> invRes = HandleInvoke(invP);
+                    invRes["clicked"] = true;
+                    invRes["mode"] = "uia_background_invoke";
+                    return invRes;
+                }
+                throw new Exception("[PHYSICAL_MOUSE_REQUIRED] Raw coordinate click requires the physical mouse and is blocked in backgroundOnly/noPhysicalMouse mode. Use UIA desktop_invoke/desktop_set_value or Chrome CDP desktop_browser_handoff.");
+            }
+
+            if (virtualTap)
+            {
+                if (button != "left")
+                {
+                    throw new Exception("[PHYSICAL_MOUSE_REQUIRED] Right/middle mouse click (" + button + ") cannot use separate virtual touch pointer; physical mouse required.");
+                }
+                if (p.ContainsKey("ref") || p.ContainsKey("name"))
+                {
+                    try
+                    {
+                        Dictionary<string, object> invP = new Dictionary<string, object>(p);
+                        invP["noPhysicalMouse"] = true;
+                        invP["backgroundOnly"] = true;
+                        invP["movePointer"] = false;
+                        invP["fallbackClick"] = false;
+                        Dictionary<string, object> invRes = HandleInvoke(invP);
+                        invRes["clicked"] = true;
+                        invRes["mode"] = "uia_background_invoke";
+                        return invRes;
+                    }
+                    catch { /* fall through to zero-physical-cursor Windows Synthetic Touch Pointer */ }
+                }
+                int vx, vy;
+                string vLabel;
+                ResolveCoordinates(p, out vx, out vy, out vLabel);
+                string vBadge = string.IsNullOrEmpty(vLabel) ? "DI Dive [vPtr] · Click" : ("DI Dive [vPtr] · " + vLabel);
+                int vDur = p.ContainsKey("durationMs") ? GetInt(p, "durationMs", 115) : 115;
+                Dictionary<string, object> vPtr = SmoothVirtualMoveTo(vx, vy, vDur, vBadge, true, requireVPtr);
+                if (GetBool(p, "visualHint", true))
+                {
+                    ShowQuickRing(vx, vy, string.IsNullOrEmpty(vLabel) ? "vPtr Click" : vLabel);
+                }
+                if (!SendVirtualTouchClick(vx, vy, clicks))
+                {
+                    throw new Exception("[PHYSICAL_MOUSE_REQUIRED] Windows Synthetic Pointer injection unavailable on this target; physical mouse required.");
+                }
+                return new Dictionary<string, object>
+                {
+                    { "clicked", true },
+                    { "mode", "virtual_pointer_touch" },
+                    { "virtualPointerId", VirtualPointerId },
+                    { "virtualPointer", vPtr },
+                    { "physicalMouseTouched", false },
+                    { "pointerMoved", false },
+                    { "x", vx },
+                    { "y", vy },
+                    { "button", button },
+                    { "clicks", clicks },
+                    { "aiCursor", true }
+                };
+            }
+
             int x, y;
             string label;
             ResolveCoordinates(p, out x, out y, out label);
             bool smooth = GetBool(p, "smooth", true);
-            string button = GetStr(p, "button", "left").ToLowerInvariant();
-            int clicks = Math.Max(1, Math.Min(3, GetInt(p, "clicks", GetBool(p, "doubleClick", false) ? 2 : 1)));
+            bool takeoverGuard = GetBool(p, "takeoverGuard", true);
 
             string clickBadge = string.IsNullOrEmpty(label) ? "DI Dive · Click" : ("DI Dive · " + label);
             if (clickBadge.Length > 34) clickBadge = clickBadge.Substring(0, 34);
 
             IntPtr foregroundBeforeMove = NativeWin32.GetForegroundWindow();
-            if (smooth) SmoothMoveTo(x, y, p.ContainsKey("durationMs") ? GetInt(p, "durationMs", 360) : -1, true, clickBadge);
+            if (smooth) SmoothMoveTo(x, y, p.ContainsKey("durationMs") ? GetInt(p, "durationMs", 360) : -1, takeoverGuard, clickBadge);
             else MoveMouseAbsolute(x, y);
 
             if (GetBool(p, "visualHint", true))
@@ -4999,7 +5390,7 @@ namespace DiDriveNative
             for (int i = 0; i < clicks; i++)
             {
                 EnsureNotPaused();
-                VerifyPointer(x, y, 2);
+                if (takeoverGuard) VerifyPointer(x, y, 2);
                 if (i == 0 && foregroundBeforeMove != NativeWin32.GetForegroundWindow())
                     throw new Exception("Foreground changed during pointer movement. Click cancelled.");
                 SendMouseButton(down, up);
@@ -5013,12 +5404,31 @@ namespace DiDriveNative
         private static Dictionary<string, object> HandleDrag(Dictionary<string, object> p)
         {
             EnsureNotPaused();
+            bool virtualTap = GetBool(p, "virtualPointerTap", false) && !GetBool(p, "physicalMouse", false);
+            if (virtualTap)
+            {
+                int vFromX = GetInt(p, "fromX", 0);
+                int vFromY = GetInt(p, "fromY", 0);
+                int vToX = GetInt(p, "toX", 0);
+                int vToY = GetInt(p, "toY", 0);
+                int vDur = GetInt(p, "durationMs", 220);
+                SmoothVirtualMoveTo(vFromX, vFromY, 120, "DI Dive [vPtr] · Drag", true, IsVirtualPointerRequired(p));
+                if (!SendVirtualTouchDrag(vFromX, vFromY, vToX, vToY, vDur, "DI Dive [vPtr] · Dragging"))
+                {
+                    throw new Exception("[PHYSICAL_MOUSE_REQUIRED] Windows Synthetic Pointer drag unavailable; physical mouse required.");
+                }
+                return new Dictionary<string, object> { { "dragged", true }, { "mode", "virtual_pointer_touch" }, { "virtualPointerId", VirtualPointerId }, { "physicalMouseTouched", false }, { "fromX", vFromX }, { "fromY", vFromY }, { "toX", vToX }, { "toY", vToY } };
+            }
+            if (IsBackgroundOnlyRequest(p))
+            {
+                throw new Exception("[PHYSICAL_MOUSE_REQUIRED] desktop_drag requires the physical mouse and is blocked in backgroundOnly/noPhysicalMouse mode.");
+            }
             int fromX = GetInt(p, "fromX", 0);
             int fromY = GetInt(p, "fromY", 0);
             int toX = GetInt(p, "toX", 0);
             int toY = GetInt(p, "toY", 0);
 
-            SmoothMoveTo(fromX, fromY, 110, true, "DI Drive · Drag");
+            SmoothMoveTo(fromX, fromY, 110, true, "DI Dive · Drag");
             NativeWin32.INPUT[] down = new NativeWin32.INPUT[1];
             down[0].type = NativeWin32.INPUT_MOUSE;
             down[0].U.mi.dwFlags = NativeWin32.MOUSEEVENTF_LEFTDOWN;
@@ -5026,7 +5436,7 @@ namespace DiDriveNative
             Thread.Sleep(35);
             try
             {
-                SmoothMoveTo(toX, toY, GetInt(p, "durationMs", 220), true, "DI Drive · Dragging");
+                SmoothMoveTo(toX, toY, GetInt(p, "durationMs", 220), true, "DI Dive · Dragging");
             }
             finally
             {

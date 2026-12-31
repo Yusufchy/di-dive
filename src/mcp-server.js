@@ -108,9 +108,101 @@ async function isHealthyHubRunning(targetPort, opts = {}) {
   return status.health;
 }
 
+async function runDoctorReadOnly({
+  stateDir = null,
+  hubHost = null,
+  hubPort = null,
+  fetchImpl = globalThis.fetch
+} = {}) {
+  const { SERVICE_NAME, VERSION, STATE_DIR, HUB_HOST, HUB_PORT, hasHubToken } = require('./config');
+  const { TOOLS } = require('./tools');
+  const { OUT_EXE } = require('../native/windows/build');
+  const { probeChromeHubs, sanitizeChromeFederationReport } = require('./chrome-federation');
+  const { listHostConnectorStatuses } = require('../scripts/install');
+
+  const resolvedStateDir = stateDir ? path.resolve(stateDir) : STATE_DIR;
+  const resolvedHost = hubHost || HUB_HOST;
+  const resolvedPort = Number(hubPort) || HUB_PORT;
+
+  const hubCompatibility = await checkRunningHubCompatibility(resolvedPort, {
+    host: resolvedHost,
+    timeoutMs: 800,
+    fetchImpl
+  });
+  const liveHubHealth = hubCompatibility.running && hubCompatibility.health ? hubCompatibility.health : 'offline';
+
+  const chromeFederation = sanitizeChromeFederationReport(await probeChromeHubs({ timeoutMs: 600, fetchImpl }));
+  // STRICTLY READ-ONLY: NEVER calls getHubToken() and NEVER creates directories or new tokens!
+  const tokenReady = hasHubToken(resolvedStateDir);
+
+  let visionAvailable = false;
+  let voiceAvailable = false;
+  try {
+    require('./vision-fallback');
+    visionAvailable = true;
+  } catch (_e) {}
+  try {
+    require('./voice-live');
+    voiceAvailable = true;
+  } catch (_e) {}
+
+  const clientConnectors = listHostConnectorStatuses();
+
+  return {
+    service: SERVICE_NAME,
+    version: VERSION,
+    nodeVersion: process.version,
+    platform: process.platform,
+    arch: process.arch,
+    stateDir: resolvedStateDir,
+    readOnlyCheck: true,
+    tokenReady,
+    hubPort: resolvedPort,
+    hudUrl: `http://${resolvedHost}:${resolvedPort}/hud`,
+    toolCount: TOOLS.length,
+    sharedHubProxyEligible: Boolean(hubCompatibility.running && hubCompatibility.compatible && tokenReady),
+    nativeBinary: {
+      path: OUT_EXE,
+      built: fs.existsSync(OUT_EXE)
+    },
+    modules: {
+      visionFallback: visionAvailable,
+      voiceLive: voiceAvailable,
+      geminiApiKeyConfigured: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY)
+    },
+    liveHubHealth,
+    hubCompatibility: {
+      running: hubCompatibility.running,
+      compatible: hubCompatibility.compatible,
+      runningVersion: hubCompatibility.runningVersion,
+      expectedVersion: hubCompatibility.expectedVersion,
+      restartRequired: hubCompatibility.restartRequired
+    },
+    clientConnectors,
+    chromeFederation: {
+      onlineCount: chromeFederation.onlineCount,
+      recommendedHub: chromeFederation.recommendedHub
+        ? {
+            id: chromeFederation.recommendedHub.id,
+            port: chromeFederation.recommendedHub.port,
+            extensionConnected: chromeFederation.recommendedHub.extensionConnected
+          }
+        : null,
+      hubs: chromeFederation.hubs.map((h) => ({
+        id: h.id,
+        port: h.port,
+        online: h.online,
+        extensionConnected: h.extensionConnected,
+        tokenConfigured: Boolean(h.tokenConfigured)
+      }))
+    }
+  };
+}
+
 module.exports = {
   checkRunningHubCompatibility,
-  isHealthyHubRunning
+  isHealthyHubRunning,
+  runDoctorReadOnly
 };
 
 function parseArgValue(flagName, defaultValue = null) {
@@ -142,81 +234,36 @@ if (subcmd === 'build-native') {
 }
 
 if (subcmd === 'doctor') {
-  const { SERVICE_NAME, VERSION, STATE_DIR, HUB_HOST, HUB_PORT, getHubToken } = require('./config');
-  const { TOOLS } = require('./tools');
-  const { OUT_EXE } = require('../native/windows/build');
-  const { probeChromeHubs } = require('./chrome-federation');
+  const { STATE_DIR, HUB_HOST, HUB_PORT } = require('./config');
+  const stateDirArg = parseArgValue('state-dir', STATE_DIR);
+  const portArg = Number(parseArgValue('port', HUB_PORT)) || HUB_PORT;
 
-  (async () => {
-    const hubCompatibility = await checkRunningHubCompatibility(HUB_PORT, { timeoutMs: 800 });
-    const liveHubHealth = hubCompatibility.running && hubCompatibility.health ? hubCompatibility.health : 'offline';
+  runDoctorReadOnly({ stateDir: stateDirArg, hubHost: HUB_HOST, hubPort: portArg })
+    .then((report) => {
+      console.log(JSON.stringify(report, null, 2));
+      process.exitCode = 0;
+    })
+    .catch((err) => {
+      console.error(`[di-drive doctor] Error: ${err?.message || err}`);
+      process.exitCode = 1;
+    });
+  return;
+}
 
-    const chromeFederation = await probeChromeHubs({ timeoutMs: 600 });
-    const tokenReady = Boolean(getHubToken(STATE_DIR));
+if (subcmd === 'probe-mcp') {
+  const { probeAllConfiguredClients } = require('./mcp-probe');
+  const clientId = parseArgValue('client', 'all');
+  const checkBrowser = !process.argv.includes('--no-browser');
 
-    let visionAvailable = false;
-    let voiceAvailable = false;
-    try {
-      require('./vision-fallback');
-      visionAvailable = true;
-    } catch (_e) {}
-    try {
-      require('./voice-live');
-      voiceAvailable = true;
-    } catch (_e) {}
-
-    const report = {
-      service: SERVICE_NAME,
-      version: VERSION,
-      nodeVersion: process.version,
-      platform: process.platform,
-      arch: process.arch,
-      stateDir: STATE_DIR,
-      tokenReady,
-      hubPort: HUB_PORT,
-      hudUrl: `http://${HUB_HOST}:${HUB_PORT}/hud`,
-      toolCount: TOOLS.length,
-      nativeBinary: {
-        path: OUT_EXE,
-        built: fs.existsSync(OUT_EXE)
-      },
-      modules: {
-        visionFallback: visionAvailable,
-        voiceLive: voiceAvailable,
-        geminiApiKeyConfigured: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY)
-      },
-      liveHubHealth,
-      hubCompatibility: {
-        running: hubCompatibility.running,
-        compatible: hubCompatibility.compatible,
-        runningVersion: hubCompatibility.runningVersion,
-        expectedVersion: hubCompatibility.expectedVersion,
-        restartRequired: hubCompatibility.restartRequired
-      },
-      chromeFederation: {
-        onlineCount: chromeFederation.onlineCount,
-        recommendedHub: chromeFederation.recommendedHub
-          ? {
-              id: chromeFederation.recommendedHub.id,
-              port: chromeFederation.recommendedHub.port,
-              extensionConnected: chromeFederation.recommendedHub.extensionConnected
-            }
-          : null,
-        hubs: chromeFederation.hubs.map((h) => ({
-          id: h.id,
-          port: h.port,
-          online: h.online,
-          extensionConnected: h.extensionConnected
-        }))
-      }
-    };
-
-    console.log(JSON.stringify(report, null, 2));
-    process.exitCode = 0;
-  })().catch((err) => {
-    console.error(`[di-drive doctor] Error: ${err?.message || err}`);
-    process.exitCode = 1;
-  });
+  probeAllConfiguredClients({ clientId, checkBrowserHandoff: checkBrowser })
+    .then((report) => {
+      console.log(JSON.stringify(report, null, 2));
+      process.exitCode = report.failedCount > 0 ? 1 : 0;
+    })
+    .catch((err) => {
+      console.error(`[di-drive probe-mcp] Error: ${err?.message || err}`);
+      process.exitCode = 1;
+    });
   return;
 }
 
@@ -341,11 +388,13 @@ if (subcmd === 'voice') {
 }
 
 // Default: MCP 2025-11-25 stdio JSON-RPC 2.0 server
-const { VERSION, HUB_PORT } = require('./config');
+const { VERSION, HUB_HOST, HUB_PORT, STATE_DIR } = require('./config');
 const { DiDriveHub } = require('./hub');
+const { createSharedHubProxy } = require('./mcp-proxy');
 
 const toolsetProfile = parseArgValue('toolsets', process.env.DI_DRIVE_TOOLSETS || 'all');
 const enableHttp = process.argv.includes('--http') || process.env.DI_DRIVE_ENABLE_HTTP === '1';
+const standaloneStdio = process.argv.includes('--standalone') || process.env.DI_DRIVE_STANDALONE_STDIO === '1';
 const httpPort = Number(parseArgValue('port', HUB_PORT)) || HUB_PORT;
 
 const log = (...args) => process.stderr.write(`[di-drive-mcp] ${args.join(' ')}\n`);
@@ -353,6 +402,17 @@ const log = (...args) => process.stderr.write(`[di-drive-mcp] ${args.join(' ')}\
 function send(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
 }
+
+const sharedProxy = createSharedHubProxy({
+  host: HUB_HOST,
+  port: httpPort,
+  stateDir: STATE_DIR,
+  expectedVersion: VERSION,
+  clientAutonomyMode: process.env.DI_DRIVE_AUTONOMY_MODE || null
+});
+
+const inFlightProxyRequests = new Map();
+let localNativeStarted = false;
 
 const hub = new DiDriveHub({
   port: enableHttp ? httpPort : 0,
@@ -368,6 +428,12 @@ hub.dispatcher = require('./mcp-protocol').createMcpDispatcher({
   onProgressNotification: (notif) => send(notif)
 });
 
+function ensureLocalNativeStarted() {
+  if (localNativeStarted) return;
+  localNativeStarted = true;
+  hub.native.start().catch((err) => log('native daemon warm-up failed:', err.message));
+}
+
 if (enableHttp) {
   hub.start({ startHttp: true, startNative: false }).catch((err) => {
     log(`HTTP endpoint skipped (${err.message}); continuing over stdio.`);
@@ -379,6 +445,10 @@ async function cleanExit(code = 0) {
   if (closing) return;
   closing = true;
   process.exitCode = code;
+  for (const ctrl of inFlightProxyRequests.values()) {
+    try { ctrl.abort(new Error('MCP stdio server closing')); } catch (_e) {}
+  }
+  inFlightProxyRequests.clear();
   try {
     rl.close();
   } catch (_e) {}
@@ -423,6 +493,71 @@ function ensureBackgroundSidebarDaemon(port) {
     .catch(() => {});
 }
 
+let initProxyPromise = null;
+
+async function handleStdioRequest(msg) {
+  if (msg.method === 'initialize') {
+    sharedProxy.setClientInfo(msg.params?.clientInfo);
+    if (!enableHttp && !standaloneStdio) {
+      initProxyPromise = sharedProxy
+        .probeAndAttach({ timeoutMs: 3000 })
+        .then((probe) => {
+          if (probe.eligible) {
+            log(`shared-hub proxy attached -> ${probe.url} (v${probe.runningVersion}, avoiding duplicate native daemon)`);
+          } else {
+            ensureLocalNativeStarted();
+            ensureBackgroundSidebarDaemon(httpPort);
+          }
+          return probe;
+        })
+        .catch(() => {
+          ensureLocalNativeStarted();
+          ensureBackgroundSidebarDaemon(httpPort);
+          return { eligible: false };
+        });
+      // Await quickly so initialize finishes with proxy state resolved (ECONNREFUSED returns in <15ms)
+      await initProxyPromise;
+    } else {
+      ensureLocalNativeStarted();
+      if (!enableHttp) {
+        ensureBackgroundSidebarDaemon(httpPort);
+      }
+    }
+    return hub.dispatcher.handleRequest(msg);
+  }
+
+  // Forward mutating/live tool calls and resource reads through the shared :17420 hub when attached
+  const proxyableMethod = msg.method === 'tools/call' || msg.method === 'resources/read';
+  if (!enableHttp && !standaloneStdio && proxyableMethod) {
+    if (initProxyPromise) {
+      try { await initProxyPromise; } catch (_e) {}
+    }
+    if (!sharedProxy.isAttached()) {
+      const retryProbe = await sharedProxy.probeAndAttach({ timeoutMs: 1500 }).catch(() => null);
+      if (retryProbe && retryProbe.eligible) {
+        log(`shared-hub proxy attached -> ${retryProbe.url} (v${retryProbe.runningVersion}, avoiding duplicate native daemon)`);
+      }
+    }
+    if (sharedProxy.isAttached()) {
+      const ctrl = new AbortController();
+      inFlightProxyRequests.set(msg.id, ctrl);
+      try {
+        const fwd = await sharedProxy.forwardRequest(msg, { signal: ctrl.signal });
+        if (fwd.forwarded || fwd.authFailed) {
+          return fwd.response;
+        }
+        log(`shared-hub unreachable (${fwd.reason}); falling back cleanly to local stdio hub.`);
+      } finally {
+        inFlightProxyRequests.delete(msg.id);
+      }
+    }
+    // Fallback to local native engine if shared hub is offline/incompatible
+    ensureLocalNativeStarted();
+  }
+
+  return hub.dispatcher.handleRequest(msg);
+}
+
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on('line', (line) => {
   if (!line.trim()) return;
@@ -435,19 +570,19 @@ rl.on('line', (line) => {
   }
 
   if (msg.id === undefined || msg.id === null) {
+    if (msg.method === 'notifications/cancelled') {
+      const reqId = msg.params?.requestId;
+      const ctrl = inFlightProxyRequests.get(reqId);
+      if (ctrl) {
+        ctrl.abort(new Error(msg.params?.reason || 'Cancelled by MCP client'));
+        inFlightProxyRequests.delete(reqId);
+      }
+    }
     hub.dispatcher.handleNotification(msg);
     return;
   }
 
-  if (msg.method === 'initialize') {
-    hub.native.start().catch((err) => log('native daemon warm-up failed:', err.message));
-    if (!enableHttp) {
-      ensureBackgroundSidebarDaemon(httpPort);
-    }
-  }
-
-  hub.dispatcher
-    .handleRequest(msg)
+  handleStdioRequest(msg)
     .then((response) => {
       if (response) send(response);
     })

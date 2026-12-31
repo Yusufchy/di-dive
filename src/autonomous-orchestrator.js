@@ -657,22 +657,116 @@ function resolveCommandDeadline(options = {}, nowMs = Date.now()) {
 // Spelled letter sequences like "S-A-R-M-I-N" or "S A R M I N" (3+ single letters)
 const SPELLED_LATIN_RE = /\b([A-Za-z])(?:[\s.-]+([A-Za-z])){2,}\b/g;
 
-// Common multi-word Bengali/Banglish ASR mishearings outside quoted/dictated text
+// Common multi-word Bengali/Banglish & multilingual ASR mishearings outside quoted/dictated text
 const ASR_PHRASE_REPAIRS = [
   [/ক্যাল\s+কুলেটর/gu, 'ক্যালকুলেটর'],
   [/নোট\s+প্যাড/gu, 'নোটপ্যাড'],
   [/হোয়াটস\s+অ্যাপ|হোয়াটস\s+অ্যাপ|হোয়াটসাপ|হোয়াটস্যাপ|হোয়াটস্যাপ/gu, 'হোয়াটসঅ্যাপ'],
-  [/গুগল\s+ক্রোম\s+ব্রাউজার/gu, 'গুগল ক্রোম'],
-  [/ডি\s*(?:ডাইভ|ড্রাইভ|আই\s*বি|আই\s*ভি\s*ই)/gu, 'DI Dive'],
+  [/গুগল\s+ক্রোম\s+ব্রাউজার|গুগুল\s+ক্রোম/gu, 'গুগল ক্রোম'],
+  [/ডি\s*(?:আই\s*)?(?:ডাইভ|ড্রাইভ|আই\s*বি|আই\s*ভি\s*ই)/gu, 'DI Dive'],
   [/স্কাই\s*(?:ড্রাইভ|ডাইভ)/gu, 'Skydive'],
   [/ক্লক\s*ওড|ক্লাউড\s*কোড|ক্লাউড\s*কোর/gu, 'Claude Code'],
-  [/এন্টি\s+গ্রাভিটি|অ্যান্টি\s+গ্র্যাভিটি/gu, 'Antigravity'],
+  [/ডিপ\s*সিক/gu, 'DeepSeek'],
+  [/কোডেক(?=\s|$|[।.!?])/gu, 'Codex'],
+  [/এন্টি\s+গ্রাভিটি|অ্যান্টি\s+গ্র্যাভিটি|এন্টিগ্রাভিটি/gu, 'Antigravity'],
   [/ফেজবুক|ফেইসবুক/gu, 'Facebook'],
   [/ইউটুব/gu, 'YouTube'],
   [/গিটাব|গিট\s+হাব/gu, 'GitHub'],
   [/টেলিগাম/gu, 'Telegram'],
-  [/ক্যানভা/gu, 'Canva']
+  [/ক্যানভা/gu, 'Canva'],
+  [/রিস্টার্ড|রিস্টাট/gu, 'রিস্টার্ট'],
+  [/প্রফাইল/gu, 'প্রোফাইল']
 ];
+
+const NEGATION_POLARITY_RE =
+  /(?:\b(?:do\s+not|don['’]t|never|without|no\s+changes?|read[\s-]*only|draft\s+only|only\s+draft|not\s+public|staging\s+only)\b|(?:পাঠাবে|পাঠাবেন|পাঠাও|পাবলিশ\s+করবে|পাবলিশ\s+করবেন|সেন্ড\s+করবে|সাবমিট\s+করবে|রিস্টার্ট\s+করবে|ডিলিট\s+করবে|পরিবর্তন\s+করবে)\s+না|(?:শুধু|আগে)\s+ড্রাফট|मत\s+(?:भेजो|हटाओ|करो)|نہ\s+بھیجیں|no\s+(?:envíes|publiques|elimines)|ne\s+(?:pas\s+envoyer|pas\s+publier)|nicht\s+(?:senden|löschen))/giu;
+
+const DESTRUCTIVE_AUTH_RE =
+  /\b(?:permanently\s+delete|delete|erase|wipe|drop\s+table|factory\s+reset|format\s+drive|deploy\s+to\s+production|git\s+push|restart\s+(?:pc|computer|windows|server)|shutdown)\b|(?:ডিলিট\s+করে|মুছে\s+ফেল|প্রোডাকশনে\s+ডেপ্ল[য়য়]|পিসি\s+রিস্টার্ট\s+করো)/iu;
+
+const OUTBOUND_MUTATION_RE =
+  /\b(?:send|publish|post\s+(?:live|publicly)|submit|upload)\b|(?:পাঠাও|পাঠান|পাঠ(?:িয়ে|িয়ে)\s+দাও|পাবলিশ\s+কর|পোস্ট\s+করে\s+দাও|আপলোড\s+কর)/iu;
+
+const EMERGENCY_STOP_RE =
+  /^(?:(?:please\s+)?(?:stop|pause|cancel|halt|freeze|abort|off|turn\s+off|kill\s*switch)|(?:এখনই\s+|এখন\s+)?(?:কাজ\s+)?(?:থামুন|থামো|বন্ধ\s+করুন|বন্ধ\s+করো|বন্ধ\s+করেন|থামেন|স্টপ|অফ\s+করো|অফ\s+করুন))(?:\s+(?:করেন|করুন|করো|এখনই|এখন|now|immediately|right\s+now|everything|all|di\s*dive|di\s*drive))*[.!?। ]*$/iu;
+
+function extractQuotedLiterals(text) {
+  const out = [];
+  String(text || '').replace(/(["'])((?:\\.|(?!\1).)*)\1/g, (m) => {
+    out.push(m);
+    return m;
+  });
+  return out;
+}
+
+function classifyAuthorizationCeiling(text) {
+  const s = String(text || '');
+  const hasNeg = NEGATION_POLARITY_RE.test(s);
+  NEGATION_POLARITY_RE.lastIndex = 0;
+  if (hasNeg) return 'read_only_or_draft';
+  if (DESTRUCTIVE_AUTH_RE.test(s)) return 'destructive';
+  if (OUTBOUND_MUTATION_RE.test(s)) return 'mutating';
+  return 'read_only_or_draft';
+}
+
+const AUTH_RANK = Object.freeze({ read_only_or_draft: 0, mutating: 1, destructive: 2 });
+
+/**
+ * Verifies that transcript correction did NOT change user intent, drop/flip negations,
+ * escalate authorization scope, alter emergency stops, or rewrite quoted literals.
+ * If any invariant is violated, rolls back cleanly to `rawText`.
+ */
+function guardTranscriptCorrection(rawText, correctedText) {
+  const raw = String(rawText || '').normalize('NFKC').trim();
+  const corrected = String(correctedText ?? raw).normalize('NFKC').trim();
+  const violations = [];
+
+  const rawNegs = raw.match(NEGATION_POLARITY_RE) || [];
+  NEGATION_POLARITY_RE.lastIndex = 0;
+  const corNegs = corrected.match(NEGATION_POLARITY_RE) || [];
+  NEGATION_POLARITY_RE.lastIndex = 0;
+  if (rawNegs.length > 0 && corNegs.length === 0) {
+    violations.push('negation_constraint_dropped');
+  }
+  if (rawNegs.length === 0 && corNegs.length > 0) {
+    violations.push('negation_constraint_invented');
+  }
+
+  const rawAuth = classifyAuthorizationCeiling(raw);
+  const corAuth = classifyAuthorizationCeiling(corrected);
+  if (AUTH_RANK[corAuth] > AUTH_RANK[rawAuth]) {
+    violations.push(`authorization_escalated:${rawAuth}->${corAuth}`);
+  }
+
+  const rawStop = EMERGENCY_STOP_RE.test(raw);
+  const corStop = EMERGENCY_STOP_RE.test(corrected);
+  if (rawStop !== corStop) {
+    violations.push('emergency_stop_intent_changed');
+  }
+
+  const rawQuotes = extractQuotedLiterals(raw);
+  const corQuotes = extractQuotedLiterals(corrected);
+  if (rawQuotes.length !== corQuotes.length || rawQuotes.some((q, i) => q !== corQuotes[i])) {
+    violations.push('quoted_literal_modified');
+  }
+
+  if (raw.length > 0 && corrected.length === 0) {
+    violations.push('transcript_emptied');
+  }
+
+  const safe = violations.length === 0;
+  return {
+    safe,
+    text: safe ? corrected : raw,
+    rawTranscript: raw,
+    correctedTranscript: safe ? corrected : raw,
+    rolledBack: !safe,
+    violations,
+    intentPreserved: safe,
+    authorizationPreserved: !violations.some((v) => v.startsWith('authorization_escalated') || v === 'negation_constraint_dropped'),
+    changesApplied: safe && raw !== corrected
+  };
+}
 
 function collapseSpelledTokens(input) {
   const spelledHints = [];
@@ -767,7 +861,18 @@ function normalizeAndGroundUtterance(rawTranscript, context = {}) {
       entityHints: [],
       ellipsisResolved: false,
       inferredContextNote: '',
-      isQuotedLiteral: true
+      isQuotedLiteral: true,
+      transcriptAudit: {
+        safe: true,
+        text: original,
+        rawTranscript: original,
+        correctedTranscript: original,
+        rolledBack: false,
+        violations: [],
+        intentPreserved: true,
+        authorizationPreserved: true,
+        changesApplied: false
+      }
     };
   }
 
@@ -791,10 +896,13 @@ function normalizeAndGroundUtterance(rawTranscript, context = {}) {
 
   working = working.replace(/__DI_QUOTED_(\d+)__/g, (_m, idx) => quotedSegments[Number(idx)] || '');
 
+  const guard = guardTranscriptCorrection(original, working.trim());
+  const finalNormalized = guard.text;
+
   // Contextual ellipsis resolution ("ওখানে", "ওটাতে", "এটাতে", "there", "in it", "that window")
   let ellipsisResolved = false;
   let inferredContextNote = '';
-  const hasDeicticRef = /\b(?:in\s+it|into\s+it|that\s+window|that\s+app|there|same\s+chat)\b|(?:ওখানে|ওটাতে|ওইটাতে|ওই\s+উইন্ডোতে|ওইখানে|সেখানে)/iu.test(working);
+  const hasDeicticRef = /\b(?:in\s+it|into\s+it|that\s+window|that\s+app|there|same\s+chat)\b|(?:ওখানে|ওটাতে|ওইটাতে|ওই\s+উইন্ডোতে|ওইখানে|সেখানে)/iu.test(finalNormalized);
   if (hasDeicticRef) {
     const fgTitle = String(context.foregroundWindow?.title || '').trim();
     const lastTurn = Array.isArray(context.recentConversation) && context.recentConversation.length > 0
@@ -811,12 +919,13 @@ function normalizeAndGroundUtterance(rawTranscript, context = {}) {
 
   return {
     rawTranscript: original,
-    normalizedTranscript: working.trim(),
+    normalizedTranscript: finalNormalized,
     spelledHints: spelled.spelledHints,
     entityHints: fuzzy.entityHints,
     ellipsisResolved,
     inferredContextNote,
-    isQuotedLiteral: false
+    isQuotedLiteral: false,
+    transcriptAudit: guard
   };
 }
 
@@ -909,6 +1018,8 @@ function compileOrchestratorPrompt({
   normalizedState = null,
   plan = null,
   liveDesktopCtx = '',
+  hostContextBlock = '',
+  diagnosisReport = null,
   isExplicit = true,
   deadline = null,
   runtime = null,
@@ -1044,6 +1155,18 @@ function compileOrchestratorPrompt({
     `\nLive Capability Manifest: ${resolvedManifest.summary}`,
     VERIFY_BEFORE_REFUSE_DIRECTIVE,
     cognitiveContractBlock ? '\n' + cognitiveContractBlock : '',
+    hostContextBlock ? '\n' + String(hostContextBlock) : '',
+    diagnosisReport && typeof diagnosisReport === 'object'
+      ? '\n[Evidence-First Diagnosis Context — NEVER Present Hypotheses as Facts]\n' +
+        `Category: ${diagnosisReport.category || 'general_problem'}\n` +
+        `Verified Root Cause: ${diagnosisReport.verifiedRootCause ? diagnosisReport.verifiedRootCause.summary : 'NONE YET (insufficient causal evidence — do NOT guess)'}\n` +
+        (Array.isArray(diagnosisReport.observedFacts) && diagnosisReport.observedFacts.length
+          ? 'Observed Facts:\n' + diagnosisReport.observedFacts.slice(0, 6).map((f) => `  - [${f.id}] ${f.evidence}`).join('\n') + '\n'
+          : '') +
+        (Array.isArray(diagnosisReport.hypotheses) && diagnosisReport.hypotheses.length
+          ? 'Unverified Hypotheses (label explicitly as hypotheses):\n' + diagnosisReport.hypotheses.slice(0, 4).map((h) => `  - ${h.statement}`).join('\n')
+          : '')
+      : '',
     playbookBlock ? '\n' + playbookBlock : '',
     groundingLines.length ? '\nOrchestrator Pre-Analysis:\n' + groundingLines.map((l) => `- ${l}`).join('\n') : '',
     planBlock ? '\n' + planBlock : '',
@@ -1090,6 +1213,7 @@ module.exports = {
   compileOrchestratorPrompt,
   buildAutonomousExecutionPrompt: compileOrchestratorPrompt,
   inspectToolOutputForSafetyStop,
+  guardTranscriptCorrection,
   collapseSpelledTokens,
   extractFuzzyEntityHints
 };

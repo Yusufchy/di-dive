@@ -2,6 +2,8 @@ import base64, io, itertools, json, math, os, queue, re, sys, threading, time, w
 from collections import deque
 
 REPEAT_LOOP_RE = re.compile(r"(.{1,4})\1{4,}", re.UNICODE)
+BENGALI_SCRIPT_RE = re.compile(r"[\u0980-\u09FF]")
+NON_BN_INDIC_SCRIPT_RE = re.compile(r"[\u0900-\u097F\u0A00-\u0D7F]")
 
 
 def emit(**data):
@@ -651,12 +653,19 @@ def load_model():
 
 
 def _check_transcript_quality(parts, info, language_hint):
-    """Rejects only genuine Whisper repetition loops or pure non-speech noise; preserves short Bengali-English code-switched commands."""
+    """Rejects Whisper repetition loops, non-speech noise, wrong-script Indic hallucinations on Bengali, and low-confidence foreign drift."""
     text = " ".join(s.text.strip() for s in parts).strip()
     if not text:
         return {"lowQuality": False, "reason": ""}
     if REPEAT_LOOP_RE.search(text):
         return {"lowQuality": True, "reason": "repetition_loop_detected"}
+    detected_lang = str(getattr(info, "language", "") or "").lower()
+    lang_prob = float(getattr(info, "language_probability", 1.0) or 0.0)
+    hint_norm = str(language_hint or "auto").strip().lower()
+    if (detected_lang == "bn" or hint_norm.startswith("bn")) and NON_BN_INDIC_SCRIPT_RE.search(text) and not BENGALI_SCRIPT_RE.search(text):
+        return {"lowQuality": True, "reason": f"script_mismatch_for_bn:{detected_lang or hint_norm}"}
+    if hint_norm == "auto" and detected_lang and detected_lang not in ("en", "bn") and lang_prob < 0.65:
+        return {"lowQuality": True, "reason": f"low_lang_confidence:{detected_lang}:{lang_prob:.2f}"}
     max_cr = max((float(s.compression_ratio) for s in parts), default=0.0)
     min_lp = min((float(s.avg_logprob) for s in parts), default=0.0)
     max_ns = max((float(s.no_speech_prob) for s in parts), default=0.0)
@@ -675,25 +684,23 @@ def transcribe(model, line):
     pcm = decode_voice(raw)
     hint = str(data.get("languageHint") or "auto").strip().lower()
     lang_arg = "bn" if hint.startswith("bn") else ("en" if hint.startswith("en") else None)
-    short = len(pcm) <= 16000 * 5
+    # Never feed Bengali or mixed-script initial_prompt into whisper-small: it induces 20s+ token repetition loops.
     prompt = (
-        "DI Dive, ক্যালকুলেটর, নোটপ্যাড, ক্রোম, জিমেইল, হোয়াটসঅ্যাপ, ওপেন করো, টেস্ট।"
-        if lang_arg == "bn"
-        else (
-            "DI Dive, Antigravity, Claude, Codex, DeepSeek, Gmail, WhatsApp, Chrome, Calculator, Notepad"
-            if lang_arg == "en"
-            else "DI Dive, Antigravity, Claude, Codex, DeepSeek, WhatsApp, Chrome, Calculator, Notepad, ক্যালকুলেটর, নোটপ্যাড, হোয়াটসঅ্যাপ, ওপেন করো।"
-        )
+        "DI Dive, Antigravity, Claude, Codex, DeepSeek, Gmail, WhatsApp, Chrome, Calculator, Notepad"
+        if lang_arg == "en"
+        else None
     )
-    # Keep multilingual=True even on short (<=5s) clips when auto-detecting so Bengali+English code-switched commands never misclassify!
+    # Keep multilingual=False + repetition_penalty + no_repeat_ngram_size to eliminate small-model Bengali loops and French drift.
     segs, info = model.transcribe(
         pcm,
         language=lang_arg,
-        multilingual=(lang_arg is None),
-        beam_size=1 if short else 2,
+        multilingual=False,
+        beam_size=1,
         temperature=0.0,
         vad_filter=True,
         condition_on_previous_text=False,
+        repetition_penalty=1.15,
+        no_repeat_ngram_size=3,
         initial_prompt=prompt,
     )
     parts = list(segs)

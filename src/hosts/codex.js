@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
-const { redactSecrets } = require('../security');
+const { redactSecrets, normalizeAutonomyModeFailClosed } = require('../security');
 const {
   resolveCanonicalStateDir,
   loadPinnedHostSessionId,
@@ -120,10 +120,75 @@ function readUserPreferredModel() {
   return null;
 }
 
+function normalizeAutonomyMode(mode) {
+  // Fail closed to read_only whenever mode is missing, empty, non-string, or unrecognized!
+  return normalizeAutonomyModeFailClosed(mode, 'read_only');
+}
+
+function buildCodexExecArgs({
+  pinned = null,
+  autonomyMode,
+  diDiveMcp = path.resolve(__dirname, '..', 'mcp-server.js'),
+  codexChromeMcp = null,
+  outMsgFile,
+  model = null,
+  stateDir = null,
+  hubPort = null
+} = {}) {
+  const mode = normalizeAutonomyMode(autonomyMode);
+  const args = ['exec'];
+  if (pinned) args.push('resume', pinned);
+  args.push('--ignore-user-config');
+
+  // Preserve OS sandboxing & approval gates (NEVER use --dangerously-bypass-approvals-and-sandbox).
+  if (mode === 'read_only') {
+    args.push(
+      '-c', 'sandbox_mode="read-only"',
+      '-c', 'approval_policy="on-request"',
+      '--approvals-reviewer', 'user'
+    );
+  } else if (mode === 'ask') {
+    args.push(
+      '-c', 'sandbox_mode="workspace-write"',
+      '-c', 'approval_policy="on-request"',
+      '--approvals-reviewer', 'user'
+    );
+  } else {
+    args.push(
+      '-c', 'sandbox_mode="workspace-write"',
+      '-c', 'approval_policy="never"'
+    );
+  }
+
+  args.push(
+    '-c', `mcp_servers.di_drive.command=${JSON.stringify(process.execPath)}`,
+    '-c', `mcp_servers.di_drive.args=[${JSON.stringify(diDiveMcp)}]`,
+    '-c', `mcp_servers.di_drive.env.DI_DRIVE_AUTONOMY_MODE=${JSON.stringify(mode)}`
+  );
+  if (Number(hubPort) > 0) {
+    args.push('-c', `mcp_servers.di_drive.env.DI_DRIVE_PORT=${JSON.stringify(String(Number(hubPort)))}`);
+  }
+  if (stateDir) {
+    args.push('-c', `mcp_servers.di_drive.env.DI_DRIVE_STATE_DIR=${JSON.stringify(resolveCanonicalStateDir(stateDir))}`);
+  }
+  if (codexChromeMcp) {
+    args.push(
+      '-c', `mcp_servers.codex_chrome.command=${JSON.stringify(process.execPath)}`,
+      '-c', `mcp_servers.codex_chrome.args=[${JSON.stringify(codexChromeMcp)}]`
+    );
+  }
+  args.push('--json', '--skip-git-repo-check', '-o', outMsgFile);
+  if (model) args.push('-m', String(model));
+  args.push('-');
+  return args;
+}
+
 function dispatch({
   prompt,
   stateDir = null,
   conversationId = null,
+  autonomyMode,
+  hubPort = null,
   model = null,
   onChunk = null,
   onDispatched = null,
@@ -152,25 +217,17 @@ function dispatch({
       path.resolve(__dirname, '..', '..', '..', '..', 'chatgpt codex chrome extension', 'bridge', 'mcp-server.js')
     ].filter(Boolean);
     const codexChromeMcp = codexChromeCandidates.find((p) => fs.existsSync(p)) || null;
-
-    const args = ['exec'];
-    if (pinned) args.push('resume', pinned);
-    args.push(
-      '--ignore-user-config',
-      '--dangerously-bypass-approvals-and-sandbox',
-      '-c', `mcp_servers.di_drive.command=${JSON.stringify(process.execPath)}`,
-      '-c', `mcp_servers.di_drive.args=[${JSON.stringify(diDiveMcp)}]`
-    );
-    if (codexChromeMcp) {
-      args.push(
-        '-c', `mcp_servers.codex_chrome.command=${JSON.stringify(process.execPath)}`,
-        '-c', `mcp_servers.codex_chrome.args=[${JSON.stringify(codexChromeMcp)}]`
-      );
-    }
-    args.push('--json', '--skip-git-repo-check', '-o', outMsgFile);
     const resolvedModel = model && /^(?:gpt-|o[134])/i.test(String(model)) ? String(model) : readUserPreferredModel();
-    if (resolvedModel) args.push('-m', resolvedModel);
-    args.push('-');
+    const args = buildCodexExecArgs({
+      pinned,
+      autonomyMode,
+      diDiveMcp,
+      codexChromeMcp,
+      outMsgFile,
+      model: resolvedModel,
+      stateDir,
+      hubPort
+    });
 
     const env = { ...process.env, CODEX_HOME };
     delete env.OPENAI_API_KEY; // Force zero-key local Codex subscription auth (~/.codex/auth.json)
@@ -205,6 +262,7 @@ function dispatch({
     let jsonErrorMessage = '';
     let stderrBuf = '';
     let lineCarry = '';
+    let toolCallCount = 0;
 
     function finish(err, val) {
       if (settled) return;
@@ -229,6 +287,7 @@ function dispatch({
           if (ev.type === 'thread.started' && ev.thread_id) {
             resolvedThreadId = ev.thread_id;
           } else if (ev.type === 'item.started' && ev.item?.type === 'mcp_tool_call') {
+            toolCallCount += 1;
             onChunk?.(`Running ${ev.item.tool || 'tool'}...`);
           } else if (ev.type === 'item.completed' && ev.item?.type === 'agent_message' && ev.item?.text) {
             lastAgentText = ev.item.text;
@@ -254,22 +313,54 @@ function dispatch({
       try {
         if (fs.existsSync(outMsgFile)) fileMsg = fs.readFileSync(outMsgFile, 'utf8').trim();
       } catch (_e) {}
-      const finalOutput = fileMsg || lastAgentText;
+      const finalOutput = String(fileMsg || lastAgentText || '').trim();
       if (resolvedThreadId && stateDir && !pinned) {
         savePinnedHostSessionId(stateDir, HOST_ID, resolvedThreadId);
       }
-      if (code === 0 || finalOutput) {
+      if (code !== 0 && !finalOutput) {
+        finish(new Error(redactSecrets(jsonErrorMessage || stderrBuf.trim() || `Codex exited with code ${code}`)));
+        return;
+      }
+      if (!finalOutput) {
         finish(null, {
-          ok: true,
+          ok: false,
+          status: 'unverified',
+          outcome: 'unverified',
           host: HOST_ID,
           hostLabel: HOST_LABEL,
           supportsAudioInput: false,
-          output: String(finalOutput || 'Completed.').trim(),
-          conversationId: resolvedThreadId
+          output: '',
+          error: 'Codex exited without output or execution receipt.',
+          conversationId: resolvedThreadId,
+          executionReceipt: {
+            accepted: true,
+            hostAcknowledged: true,
+            executionStarted: toolCallCount > 0,
+            actionCount: toolCallCount,
+            verifiedActionCount: 0,
+            status: 'unverified'
+          }
         });
-      } else {
-        finish(new Error(redactSecrets(jsonErrorMessage || stderrBuf.trim() || `Codex exited with code ${code}`)));
+        return;
       }
+      finish(null, {
+        ok: true,
+        status: 'verified',
+        outcome: 'verified',
+        host: HOST_ID,
+        hostLabel: HOST_LABEL,
+        supportsAudioInput: false,
+        output: finalOutput,
+        conversationId: resolvedThreadId,
+        executionReceipt: {
+          accepted: true,
+          hostAcknowledged: true,
+          executionStarted: true,
+          actionCount: toolCallCount,
+          verifiedActionCount: toolCallCount,
+          status: 'verified'
+        }
+      });
     });
 
     try {
@@ -298,6 +389,8 @@ module.exports = {
   label: HOST_LABEL,
   supportsAudioInput: false,
   chromePort: CHROME_PORT,
+  normalizeAutonomyMode,
+  buildCodexExecArgs,
   detect,
   dispatch,
   sendEmergencyStop

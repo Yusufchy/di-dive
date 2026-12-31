@@ -34,6 +34,7 @@ const security = require('./security');
 const {
   AUTONOMY_MODES,
   VALID_AUTONOMY_MODES,
+  normalizeAutonomyModeFailClosed,
   checkWindowSafety,
   checkActionRisk,
   isWriteTool,
@@ -51,7 +52,8 @@ const {
   isBrowserWindow,
   normalizeChromeToolArgs,
   callChromeTool,
-  fetchChromeTelemetry
+  fetchChromeTelemetry,
+  sanitizeChromeFederationReport
 } = require('./chrome-federation');
 const { createMcpDispatcher } = require('./mcp-protocol');
 const voiceEngine = require('./voice-engine');
@@ -62,8 +64,21 @@ const { answerQuestion, runNaturalCommand, runGuidedDemo, runVoiceAudioCommand, 
 const { normalizeAndGroundUtterance, deconstructExecutionPlan, inspectToolOutputForSafetyStop } = require('./autonomous-orchestrator');
 const { CognitiveMemoryEngine } = require('./memory-engine');
 const { compileExecutionContract } = require('./prompt-compiler');
+const {
+  classifyProblemReport,
+  analyzeDiagnosticEvidence,
+  collectLocalSystemEvidenceReadOnly,
+  planAuthorizedWorkflow,
+  evaluateWorkflowAuthorization,
+  HostContextStore
+} = require('./diagnosis-workflow');
+const {
+  resolveProjectAndToolNavigation,
+  auditCompletedTask,
+  ContinuityCheckpointStore
+} = require('./workflow-continuity');
 const { TaskQueuePlanner } = require('./task-planner');
-const { runSwarmOrchestration, MAX_SWARM_CONCURRENCY } = require('./swarm-engine');
+const { runSwarmOrchestration, MAX_SWARM_CONCURRENCY, DesktopMutex } = require('./swarm-engine');
 const {
   resolveUserFolder,
   listFolder,
@@ -78,7 +93,11 @@ const {
   savePinnedConversationId,
   sendEmergencyStopToAntigravity
 } = require('./antigravity-host');
-const { HostSessionRouter } = require('./host-router');
+const {
+  HostSessionRouter,
+  normalizeHostChoice,
+  canonicalHostToDockHost
+} = require('./host-router');
 const { listHostConnectorStatuses, connectHostTarget } = require('../scripts/install');
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
@@ -187,8 +206,12 @@ class DiDriveHub {
     this.port = this._requestedPort;
     this.stateDir = path.resolve(stateDir);
     this.token = token || getHubToken(this.stateDir);
-    this.autonomyMode = VALID_AUTONOMY_MODES.includes(String(autonomyMode).toLowerCase())
-      ? String(autonomyMode).toLowerCase()
+    const hasExplicitMode =
+      autonomyMode !== undefined &&
+      autonomyMode !== null &&
+      String(autonomyMode).trim() !== '';
+    this.autonomyMode = hasExplicitMode
+      ? normalizeAutonomyModeFailClosed(autonomyMode, AUTONOMY_MODES.READ_ONLY)
       : AUTONOMY_MODES.AUTO;
     this.toolsetProfile = toolsetProfile;
     this.antigravityHostEnabled =
@@ -240,6 +263,15 @@ class DiDriveHub {
     this._provenanceSeq = 0;
     this._activeTaskId = null;
     this._lastTaintState = null;
+    this._hostContextStore = new HostContextStore();
+    this.continuityStore = new ContinuityCheckpointStore(this.stateDir);
+    this.observableNavigation = String(process.env.DI_DIVE_OBSERVABLE_NAV || '1') !== '0';
+    this.backgroundInputOnly = /^(?:1|true|background_only|virtual_pointer)$/i.test(String(process.env.DI_DIVE_BACKGROUND_INPUT_ONLY || '').trim());
+    this.requireVirtualPointer = /^(?:1|true)$/i.test(String(process.env.DI_DIVE_REQUIRE_VIRTUAL_POINTER || '').trim());
+    this.virtualPointerTapDefault = String(process.env.DI_DIVE_VIRTUAL_POINTER_TAP || '1') !== '0';
+    this.virtualPointerId = 'di-dive-vptr-1';
+    this._approvalGrants = new Map();
+    this._desktopActionMutex = new DesktopMutex();
     this.startedAt = Date.now();
 
     this.telemetry =
@@ -284,8 +316,8 @@ class DiDriveHub {
       if (typeof raw.paused === 'boolean') this.paused = raw.paused;
       if (typeof raw.killSwitchLatched === 'boolean') this.killSwitchLatched = raw.killSwitchLatched;
       if (typeof raw.pauseReason === 'string') this.pauseReason = raw.pauseReason;
-      if (!preserveInitialMode && typeof raw.autonomyMode === 'string' && VALID_AUTONOMY_MODES.includes(raw.autonomyMode)) {
-        this.autonomyMode = raw.autonomyMode;
+      if (!preserveInitialMode && typeof raw.autonomyMode === 'string' && raw.autonomyMode.trim() !== '') {
+        this.autonomyMode = normalizeAutonomyModeFailClosed(raw.autonomyMode, AUTONOMY_MODES.READ_ONLY);
       }
       return true;
     } catch (_e) {
@@ -563,6 +595,29 @@ class DiDriveHub {
     this.native.call('annotate', { banner, durationMs }, 1500).catch(() => {});
   }
 
+  _syncPrimaryHostFromDock(rawHost, { allowAuto = false } = {}) {
+    if (!this.hostRouter || !rawHost) return null;
+    const norm = normalizeHostChoice(rawHost);
+    if (!norm) return null;
+    if (norm === 'auto' && !allowAuto) return null;
+    try {
+      const status = this.hostRouter.setPreferredHost(norm);
+      if (status.activeHost && !status.supportsAudioInput) {
+        try { voiceEngine.warmupLocalWorker(); } catch (_e) {}
+      }
+      return status;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  _syncDockHostFromPrimary(canonicalHost) {
+    const dockHost = canonicalHostToDockHost(canonicalHost);
+    if (!dockHost) return;
+    this._companionDockState.host = dockHost;
+    this._persistCompanionDockPref();
+  }
+
   async _runCompanionDockVoiceToggle(hostHint = null) {
     // 1. Click while recording -> immediately finish & send speech!
     if (this._nativeVoiceCapture) {
@@ -590,8 +645,23 @@ class DiDriveHub {
       this._recordPipelineEvent(correlationId, event, { durationMs: Date.now() - tStart, ...data });
     trace('MIC_ACTIVATION_REQUESTED', { component: 'companion_dock', result: 'ok', provider: 'auto' });
 
-    const activeLocalHost = this.hostRouter.resolveActiveHost({ requestedHost: hostHint || null });
+    // Respect user's explicit primary selection first; fall back to docked/attached host only when preferredHost === 'auto'.
+    const preferred = this.hostRouter.getPreferredHost();
+    const normalizedHint = normalizeHostChoice(hostHint);
+    const effectiveRequestedHost =
+      preferred && preferred !== 'auto'
+        ? null
+        : (this._companionDockState?.enabled && normalizeHostChoice(this._companionDockState?.host) && normalizeHostChoice(this._companionDockState?.host) !== 'auto'
+            ? null
+            : (normalizedHint && normalizedHint !== 'auto' ? normalizedHint : null));
+
+    const hostDetail = this.hostRouter.resolveActiveHostDetail({ requestedHost: effectiveRequestedHost });
+    const activeLocalHost = hostDetail.host;
     const hasLocalHost = Boolean(activeLocalHost && activeLocalHost.ready);
+    if (!hasLocalHost && hostDetail.targetHost && /unavailable|unsupported/i.test(String(hostDetail.routingSource || ''))) {
+      this._flashDockBanner(`DI Dive: ${hostDetail.unavailableReason || `${hostDetail.targetHost} is not ready`}`, 3600);
+      return;
+    }
     if (!hasLocalHost && !voiceEngine.localModelReady()) {
       this._flashDockBanner('DI Dive: No connected local AI Host (Antigravity / Claude / Codex / DeepSeek) is open', 3200);
       return;
@@ -618,8 +688,35 @@ class DiDriveHub {
             const startElapsed = Date.now() - tStart;
             trace('MIC_DEVICE_SELECTED', { component: 'audio', provider: e.device, result: 'ok', durationMs: startElapsed });
             trace('AUDIO_CAPTURE_STARTED', { component: 'audio', provider: e.api, result: 'ok', durationMs: startElapsed });
+            this._lastAudioDiagnostics = {
+              device: e.device,
+              selectedDevice: e.selectedDevice || e.device,
+              actualDevice: e.actualDevice || e.device,
+              deviceId: e.deviceId,
+              api: e.api,
+              sampleRate: e.sampleRate,
+              captureStartLatencyMs: startElapsed,
+              fallbackUsed: Boolean(e.fallbackUsed),
+              source: 'companion_dock',
+              updatedAt: new Date().toISOString()
+            };
           } else if (e.type === 'speech') {
             trace('SPEECH_DETECTED', { component: 'vad', result: 'ok' });
+          } else if (e.type === 'level') {
+            this._lastAudioDiagnostics = {
+              ...(this._lastAudioDiagnostics || {}),
+              rms: e.rms,
+              db: e.db,
+              peak: e.peak,
+              noiseFloor: e.noiseFloor,
+              clippingPct: e.clippingPct,
+              speechProb: e.speechProb,
+              frames: e.frames,
+              dropped: e.dropped,
+              gain: e.gain,
+              source: 'companion_dock',
+              updatedAt: new Date().toISOString()
+            };
           }
         }
       });
@@ -630,7 +727,16 @@ class DiDriveHub {
       runCtrl.signal.throwIfAborted();
 
       if (clip.type === 'no_speech' || clip.type === 'incomplete_audio') {
-        trace('TASK_CANCELLED', { component: 'vad', result: clip.type, provider: clip.device });
+        voiceEngine.setCaptureState?.(
+          clip.type === 'incomplete_audio' ? voiceEngine.VOICE_STATES.FAILED : voiceEngine.VOICE_STATES.COMPLETED,
+          { firstFrameReceived: false, error: clip.type === 'incomplete_audio' ? (clip.message || 'Incomplete audio') : null }
+        );
+        trace(clip.type === 'incomplete_audio' ? 'TASK_FAILED' : 'TASK_CANCELLED', {
+          component: 'vad',
+          result: clip.type,
+          provider: clip.device,
+          error: clip.message || undefined
+        });
         this._setDockVoiceUi('idle', '');
         this._flashDockBanner('DI Dive: No speech heard — try speaking closer to the microphone', 2400);
         return;
@@ -643,6 +749,7 @@ class DiDriveHub {
 
       let result;
       if (hasLocalHost) {
+        voiceEngine.setCaptureState?.(voiceEngine.VOICE_STATES.EXECUTING, { firstFrameReceived: true });
         result = await runVoiceAudioCommand(this, {
           audioBase64: clip.audioBase64,
           mimeType: 'audio/wav',
@@ -654,6 +761,7 @@ class DiDriveHub {
           captureCompletedAt: tCaptureCompleted
         });
       } else {
+        voiceEngine.setCaptureState?.(voiceEngine.VOICE_STATES.TRANSCRIBING, { firstFrameReceived: true });
         const local = await voiceEngine.voiceProcess('transcribe', {
           audioBase64: clip.audioBase64,
           signal: runCtrl.signal,
@@ -661,7 +769,17 @@ class DiDriveHub {
         }).promise;
         const transcript = String(local?.transcript || '').trim();
         if (!transcript) {
-          this._flashDockBanner('DI Dive: Could not recognize speech clearly', 2400);
+          voiceEngine.setCaptureState?.(voiceEngine.VOICE_STATES.FAILED, {
+            firstFrameReceived: true,
+            error: local?.reason || 'unrecognized_speech'
+          });
+          trace('TASK_FAILED', {
+            component: 'local_whisper',
+            provider: 'local_whisper',
+            result: local?.reason || 'empty_transcript',
+            error: local?.lowQuality ? `Local Whisper rejected speech (${local.reason || 'low_quality'})` : 'No intelligible speech'
+          });
+          this._flashDockBanner('DI Dive: Could not recognize speech clearly', 2800);
           return;
         }
         result = await runNaturalCommand(this, {
@@ -673,16 +791,32 @@ class DiDriveHub {
         });
       }
 
+      voiceEngine.setCaptureState?.(
+        result?.ok ? voiceEngine.VOICE_STATES.COMPLETED : voiceEngine.VOICE_STATES.FAILED,
+        { firstFrameReceived: true, error: result?.ok ? null : (result?.error || result?.reason || result?.summary || null) }
+      );
       const doneMsg = String(result?.summary || (result?.ok ? 'Done.' : 'Voice command finished.')).slice(0, 140);
-      this._flashDockBanner(`DI Dive: ${doneMsg}`, 3200);
+      this._flashDockBanner(`DI Dive: ${doneMsg}`, 3600);
     } catch (err) {
+      const errMsg = String(err?.message || 'Voice command stopped');
+      voiceEngine.setCaptureState?.(voiceEngine.VOICE_STATES.FAILED, { error: errMsg });
+      trace(runCtrl.signal.aborted ? 'TASK_CANCELLED' : 'TASK_FAILED', {
+        component: 'companion_dock',
+        provider: hasLocalHost ? activeLocalHost.id : 'local_whisper',
+        result: runCtrl.signal.aborted ? 'aborted' : 'error',
+        error: errMsg
+      });
       if (!runCtrl.signal.aborted) {
-        this._flashDockBanner(`DI Dive: ${String(err?.message || 'Voice command stopped').slice(0, 120)}`, 2800);
+        this._flashDockBanner(`DI Dive: ${errMsg.slice(0, 120)}`, 3200);
       }
     } finally {
       this._nativeVoiceCapture = null;
       if (this._activeRunAbort === runCtrl) {
         this._activeRunAbort = null;
+      }
+      const st = voiceEngine.getVoiceEngineStatus?.()?.captureState;
+      if (st === voiceEngine.VOICE_STATES.SPEECH_DETECTED || st === voiceEngine.VOICE_STATES.LISTENING || st === voiceEngine.VOICE_STATES.CAPTURE_STARTING) {
+        voiceEngine.setCaptureState?.(voiceEngine.VOICE_STATES.COMPLETED, { firstFrameReceived: false });
       }
       this._setDockVoiceUi('idle', '');
     }
@@ -1110,6 +1244,15 @@ class DiDriveHub {
       pauseReason: this.pauseReason,
       killSwitchLatched: this.killSwitchLatched,
       autonomyMode: this.autonomyMode,
+      inputMode: this.backgroundInputOnly ? (this.requireVirtualPointer ? 'virtual_pointer' : 'background_only') : 'physical_allowed',
+      backgroundInputOnly: Boolean(this.backgroundInputOnly),
+      requireVirtualPointer: Boolean(this.requireVirtualPointer),
+      virtualPointer: {
+        id: this.virtualPointerId,
+        required: Boolean(this.requireVirtualPointer),
+        ready: Boolean(this.native && this.native.isReady),
+        separateFromPhysicalMouse: true
+      },
       killSwitchHotkey: nativeState?.killSwitchHotkey || 'Ctrl+Alt+Shift+P',
       doubleEscapeKillSwitch: true,
       blockedWindowCount: this.blockedWindows.length,
@@ -1253,7 +1396,51 @@ class DiDriveHub {
     if (this.killSwitchLatched || this.paused) return;
     const banner = this._describeLiveToolAction(name, params);
     if (!banner) return;
-    this.native.call('annotate', { banner, durationMs: 2800 }, 600).catch(() => {});
+    const payload = { banner, durationMs: 2800 };
+    if (
+      this.observableNavigation &&
+      (name === 'desktop_click' || name === 'desktop_move' || name === 'desktop_drag') &&
+      Number.isFinite(Number(params.x)) &&
+      Number.isFinite(Number(params.y))
+    ) {
+      payload.kind = 'ring';
+      payload.x = Math.round(Number(params.x));
+      payload.y = Math.round(Number(params.y));
+      payload.label = String(params.name || params.ref || name.replace(/^desktop_/, '')).slice(0, 48);
+    }
+    this.native.call('annotate', payload, 600).catch(() => {});
+  }
+
+  _findVerifiedApprovalGrant(toolName, params = {}, opts = {}) {
+    if (!this._approvalGrants || this._approvalGrants.size === 0) return null;
+    const nowMs = Date.now();
+    for (const [gid, g] of this._approvalGrants.entries()) {
+      if (!g || g.consumed || nowMs > g.expiresAtMs) {
+        this._approvalGrants.delete(gid);
+      }
+    }
+    const requestedId = String(opts?.approvalGrantId || params?.approvalGrantId || '').trim();
+    if (requestedId) {
+      const exact = this._approvalGrants.get(requestedId);
+      if (!exact || exact.consumed || nowMs > exact.expiresAtMs) return null;
+      if (exact.targetTool && exact.targetTool !== toolName) return null;
+      return exact;
+    }
+    for (const g of this._approvalGrants.values()) {
+      if (g.consumed || nowMs > g.expiresAtMs) continue;
+      if (g.targetTool && g.targetTool !== toolName) continue;
+      return g;
+    }
+    return null;
+  }
+
+  _consumeApprovalGrant(grant) {
+    if (!grant || !grant.id || !this._approvalGrants) return false;
+    const stored = this._approvalGrants.get(grant.id);
+    if (!stored || stored.consumed) return false;
+    stored.consumed = true;
+    this._approvalGrants.delete(grant.id);
+    return true;
   }
 
   async executeTool(name, rawParams = {}, timeoutMs = 30000, opts = {}) {
@@ -1261,7 +1448,7 @@ class DiDriveHub {
       return this.telemetry.getLearningsSnapshot();
     }
     if (name === '_hub_chrome_federation') {
-      return probeChromeHubs({ timeoutMs: 600 });
+      return sanitizeChromeFederationReport(await probeChromeHubs({ timeoutMs: 600 }));
     }
     if (name === '_hub_audit') {
       return this.getAuditSnapshot();
@@ -1275,46 +1462,90 @@ class DiDriveHub {
     };
 
     try {
-      this._loadSafetyStateFromDisk();
-      const write = isWriteTool(name, params);
+      const checkSafetyGates = () => {
+        this._loadSafetyStateFromDisk();
+        const write = isWriteTool(name, params);
 
-      // Gate 0: Hard Kill Switch OFF — blocks ALL desktop tools (reads & writes) across every process until explicitly turned ON
-      const isClearOverlayOnly = name === 'desktop_annotate' && params && params.clear === true;
-      if (this.killSwitchLatched && name !== 'desktop_safety' && name !== 'desktop_status' && !isClearOverlayOnly) {
-        throw new Error(
-          `[HARD KILL SWITCH OFF] DI Drive is turned OFF (${this.pauseReason || 'user_kill_switch'}). STOP immediately — do NOT retry or call any other tools until the user explicitly turns DI Drive back ON.`
+        // Gate 0: Hard Kill Switch OFF — blocks ALL desktop tools (reads & writes) across every process until explicitly turned ON
+        const isClearOverlayOnly = name === 'desktop_annotate' && params && params.clear === true;
+        if (this.killSwitchLatched && name !== 'desktop_safety' && name !== 'desktop_status' && !isClearOverlayOnly) {
+          throw new Error(
+            `[HARD KILL SWITCH OFF] DI Drive is turned OFF (${this.pauseReason || 'user_kill_switch'}). STOP immediately — do NOT retry or call any other tools until the user explicitly turns DI Drive back ON.`
+          );
+        }
+
+        // Gate 1: Pause latch blocks all write operations
+        if (this.paused && write && name !== 'desktop_safety') {
+          throw new Error(
+            `DI Drive is currently PAUSED (${this.pauseReason || 'manual_pause'}). Resume via desktop_safety(action="resume") or the Command HUD.`
+          );
+        }
+
+        // Gate 2: Autonomy Mode & Action Risk policy (direct ASK mode requires genuine physical approval grant; model-supplied confirmHighRisk:true cannot bypass ASK)
+        const useVerifiedAskGate = this.autonomyMode === 'ask';
+        const matchingGrant = useVerifiedAskGate ? this._findVerifiedApprovalGrant(name, params, opts) : null;
+        const risk = checkActionRisk(
+          name,
+          params,
+          this.autonomyMode,
+          useVerifiedAskGate
+            ? { requireVerifiedApproval: true, verifiedUserApproval: Boolean(matchingGrant) }
+            : {}
         );
-      }
+        if (!risk.allowed) {
+          throw new Error(`[Safety Block] ${risk.reason}`);
+        }
 
-      // Gate 1: Pause latch blocks all write operations
-      if (this.paused && write && name !== 'desktop_safety') {
-        throw new Error(
-          `DI Drive is currently PAUSED (${this.pauseReason || 'manual_pause'}). Resume via desktop_safety(action="resume") or the Command HUD.`
-        );
-      }
+        // Gate 2b: Lightweight CaMeL taint policy (when exported by ./security)
+        if (typeof security.evaluateCamelPolicy === 'function') {
+          const camelRes = security.evaluateCamelPolicy(name, params, this._getActiveTaintState());
+          if (camelRes && (camelRes.allowed === false || camelRes.blocked === true)) {
+            throw new Error(`[CaMeL Security Block] ${camelRes.reason || `Action "${name}" blocked by CaMeL taint policy.`}`);
+          }
+        }
+        return { write, matchingGrant, risk };
+      };
 
-      // Gate 2: Autonomy Mode & Action Risk policy
-      const risk = checkActionRisk(name, params, this.autonomyMode);
-      if (!risk.allowed) {
-        throw new Error(`[Safety Block] ${risk.reason}`);
-      }
+      let gateCheck = checkSafetyGates();
+      const write = gateCheck.write;
+      const needsDesktopLock =
+        !opts._holdsDesktopMutex &&
+        name !== 'desktop_safety' &&
+        name !== 'desktop_status' &&
+        name !== 'desktop_browser_handoff' &&
+        (write || name === 'desktop_focus_window' || name === 'desktop_batch_actions');
 
-      // Gate 2b: Lightweight CaMeL taint policy (when exported by ./security)
-      if (typeof security.evaluateCamelPolicy === 'function') {
-        const camelRes = security.evaluateCamelPolicy(name, params, this._getActiveTaintState());
-        if (camelRes && (camelRes.allowed === false || camelRes.blocked === true)) {
-          throw new Error(`[CaMeL Security Block] ${camelRes.reason || `Action "${name}" blocked by CaMeL taint policy.`}`);
+      let releaseMutex = null;
+      let result;
+      try {
+        if (needsDesktopLock && this._desktopActionMutex) {
+          releaseMutex = await this._desktopActionMutex.acquire(opts.signal || null);
+          // Re-verify Pause/Kill-Switch/Risk/Taint AFTER waiting in FIFO queue so Stop/Pause always wins immediately.
+          gateCheck = checkSafetyGates();
+        }
+
+        // Gate 3: Sensitive Window Auto-Pause before reading sensitive content, capturing vision/screen, or mutating desktop state
+        if (TOOLS_REQUIRING_WINDOW_CHECK.has(name)) {
+          await this._enforceSensitiveWindowGuard(name, params, windowCtx);
+        }
+
+        opts.signal?.throwIfAborted();
+        // Consume single-use verified physical approval grant atomically once right before dispatch
+        if (this.autonomyMode === 'ask' && gateCheck.matchingGrant && isWriteTool(name, params)) {
+          this._consumeApprovalGrant(gateCheck.matchingGrant);
+        }
+        this._emitAutoLiveBanner(name, params);
+        const dispatchOpts = {
+          ...opts,
+          ...(releaseMutex ? { _holdsDesktopMutex: true } : {}),
+          ...(gateCheck.matchingGrant ? { _batchVerifiedApproval: true } : {})
+        };
+        result = await this._dispatchTool(name, params, timeoutMs, dispatchOpts);
+      } finally {
+        if (releaseMutex) {
+          releaseMutex();
         }
       }
-
-      // Gate 3: Sensitive Window Auto-Pause before reading sensitive content, capturing vision/screen, or mutating desktop state
-      if (TOOLS_REQUIRING_WINDOW_CHECK.has(name)) {
-        await this._enforceSensitiveWindowGuard(name, params, windowCtx);
-      }
-
-      opts.signal?.throwIfAborted();
-      this._emitAutoLiveBanner(name, params);
-      const result = await this._dispatchTool(name, params, timeoutMs, opts);
 
       const resWin = (result && (result.window || result.activeWindow)) || null;
       const targetWindow = (resWin && resWin.title) || windowCtx.targetWindow || '';
@@ -1412,13 +1643,14 @@ class DiDriveHub {
         const chromeFederation =
           params.probeChrome === false
             ? null
-            : await probeChromeHubs({ timeoutMs: 450 });
+            : sanitizeChromeFederationReport(await probeChromeHubs({ timeoutMs: 450 }));
         const snap = this.telemetry.getLearningsSnapshot();
 
         const effectiveHudPort = this.port > 0 ? this.port : HUB_PORT;
         const effectiveHudUrl = `http://${this.host}:${effectiveHudPort}/hud`;
         const connectors = listHostConnectorStatuses({ pairedHost: this._companionDockState?.host || 'auto' });
         const companionDock = await this._syncCompanionDock('status');
+        const hostStatus = this.hostRouter ? this.hostRouter.getStatus() : null;
 
         return {
           ok: Boolean(ping),
@@ -1444,6 +1676,12 @@ class DiDriveHub {
           cachedRefCount: ping?.cachedRefCount ?? 0,
           toolCount: TOOLS.length,
           companionDock,
+          hostStatus,
+          activeHost: hostStatus?.activeHost || null,
+          activeHostLabel: hostStatus?.activeHostLabel || null,
+          preferredHost: hostStatus?.preferredHost || 'auto',
+          dockedHost: hostStatus?.dockedHost || null,
+          routingSource: hostStatus?.routingSource || 'none',
           connectors,
           telemetry: {
             totalCalls: snap.totalCalls,
@@ -1494,7 +1732,14 @@ class DiDriveHub {
       }
 
       case 'desktop_ui_tree': {
-        const res = await this.native.call('ui_tree', params, timeoutMs);
+        const uiParams = { ...params };
+        if (
+          uiParams.maxDepth === undefined &&
+          /(?:chrome|msedge|brave|firefox|gmail|browser)/i.test(`${uiParams.processName || ''} ${uiParams.titleContains || ''}`)
+        ) {
+          uiParams.maxDepth = 24;
+        }
+        const res = await this.native.call('ui_tree', uiParams, timeoutMs);
         const winSafety = checkWindowSafety(res?.window);
         if (winSafety.blocked) {
           this.paused = true;
@@ -1554,20 +1799,212 @@ class DiDriveHub {
       case 'desktop_find_elements':
         return this.native.call('find_elements', params, timeoutMs);
 
-      case 'desktop_invoke':
-        return this.native.call('invoke', params, timeoutMs);
+      case 'desktop_invoke': {
+        const bgOnly = Boolean(this.backgroundInputOnly || params.noPhysicalMouse || params.backgroundOnly);
+        const reqVPtr = Boolean(this.requireVirtualPointer || params.requireVirtualPointer);
+        if (reqVPtr && (!this.native || !this.native.isReady)) {
+          throw Object.assign(
+            new Error(`[VIRTUAL_POINTER_REQUIRED] DI Dive cannot execute without its own identified, visible virtual mouse pointer (${this.virtualPointerId}).`),
+            { errorCode: 'VIRTUAL_POINTER_REQUIRED' }
+          );
+        }
+        const invParams = {
+          movePointer: false,
+          ...params,
+          ...(reqVPtr ? { requireVirtualPointer: true } : {}),
+          ...(bgOnly ? { noPhysicalMouse: true, backgroundOnly: true, fallbackClick: false, movePointer: false } : {})
+        };
+        try {
+          return await this.native.call('invoke', invParams, timeoutMs);
+        } catch (err) {
+          const msg = String(err?.message || '');
+          if (/VIRTUAL_POINTER_REQUIRED/i.test(msg)) {
+            throw Object.assign(new Error(msg), { errorCode: 'VIRTUAL_POINTER_REQUIRED' });
+          }
+          if (/PHYSICAL_MOUSE_REQUIRED/i.test(msg)) {
+            throw Object.assign(new Error(msg), { errorCode: 'PHYSICAL_MOUSE_REQUIRED' });
+          }
+          throw err;
+        }
+      }
 
-      case 'desktop_set_value':
-        return this.native.call('set_value', params, timeoutMs);
+      case 'desktop_set_value': {
+        const bgOnly = Boolean(this.backgroundInputOnly || params.noPhysicalMouse || params.backgroundOnly);
+        const reqVPtr = Boolean(this.requireVirtualPointer || params.requireVirtualPointer);
+        if (reqVPtr && (!this.native || !this.native.isReady)) {
+          throw Object.assign(
+            new Error(`[VIRTUAL_POINTER_REQUIRED] DI Dive cannot execute without its own identified, visible virtual mouse pointer (${this.virtualPointerId}).`),
+            { errorCode: 'VIRTUAL_POINTER_REQUIRED' }
+          );
+        }
+        const setParams = {
+          movePointer: false,
+          ...params,
+          ...(reqVPtr ? { requireVirtualPointer: true } : {}),
+          ...(bgOnly ? { noPhysicalMouse: true, backgroundOnly: true, movePointer: false } : {})
+        };
+        try {
+          return await this.native.call('set_value', setParams, timeoutMs);
+        } catch (err) {
+          const msg = String(err?.message || '');
+          if (/VIRTUAL_POINTER_REQUIRED/i.test(msg)) {
+            throw Object.assign(new Error(msg), { errorCode: 'VIRTUAL_POINTER_REQUIRED' });
+          }
+          if (/PHYSICAL_MOUSE_REQUIRED/i.test(msg)) {
+            throw Object.assign(new Error(msg), { errorCode: 'PHYSICAL_MOUSE_REQUIRED' });
+          }
+          throw err;
+        }
+      }
 
-      case 'desktop_click':
-        return this.native.call('click', params, timeoutMs);
+      case 'desktop_click': {
+        const strictBgOnly = Boolean(
+          params.noPhysicalMouse ||
+          params.backgroundOnly ||
+          (this.backgroundInputOnly && !this.requireVirtualPointer)
+        );
+        const isVirtualPointerMode = Boolean(this.requireVirtualPointer && this.backgroundInputOnly && !params.noPhysicalMouse && !params.backgroundOnly);
+        const reqVPtr = Boolean(this.requireVirtualPointer || params.requireVirtualPointer);
+        if (reqVPtr && (!this.native || !this.native.isReady)) {
+          throw Object.assign(
+            new Error(`[VIRTUAL_POINTER_REQUIRED] DI Dive cannot execute without its own identified, visible virtual mouse pointer (${this.virtualPointerId}).`),
+            { errorCode: 'VIRTUAL_POINTER_REQUIRED' }
+          );
+        }
+        if (strictBgOnly) {
+          if (params.ref || params.name) {
+            try {
+              const inv = await this.native.call(
+                'invoke',
+                {
+                  ...params,
+                  movePointer: false,
+                  fallbackClick: false,
+                  noPhysicalMouse: true,
+                  backgroundOnly: true,
+                  ...(reqVPtr ? { requireVirtualPointer: true } : {})
+                },
+                timeoutMs
+              );
+              return { ...inv, clicked: true, mode: 'uia_background_invoke', pointerMoved: false, physicalMouseTouched: false, virtualPointerId: this.virtualPointerId };
+            } catch (err) {
+              const msg = String(err?.message || '');
+              if (/VIRTUAL_POINTER_REQUIRED/i.test(msg)) {
+                throw Object.assign(new Error(msg), { errorCode: 'VIRTUAL_POINTER_REQUIRED' });
+              }
+              throw Object.assign(
+                new Error(
+                  /PHYSICAL_MOUSE_REQUIRED/i.test(msg)
+                    ? msg
+                    : `[PHYSICAL_MOUSE_REQUIRED] Background UIA invoke failed for "${params.name || params.ref}": ${msg}`
+                ),
+                { errorCode: 'PHYSICAL_MOUSE_REQUIRED' }
+              );
+            }
+          }
+          throw Object.assign(
+            new Error('[PHYSICAL_MOUSE_REQUIRED] Raw physical coordinate click is blocked in background_only/noPhysicalMouse mode. Use UIA desktop_invoke/desktop_set_value or Chrome CDP desktop_browser_handoff.'),
+            { errorCode: 'PHYSICAL_MOUSE_REQUIRED' }
+          );
+        }
+        const button = String(params.button || 'left').toLowerCase();
+        if (isVirtualPointerMode && button !== 'left') {
+          throw Object.assign(
+            new Error(`[PHYSICAL_MOUSE_REQUIRED] ${button} click cannot use separate virtual touch pointer; physical mouse required.`),
+            { errorCode: 'PHYSICAL_MOUSE_REQUIRED' }
+          );
+        }
+        const useVirtualTap = Boolean(
+          (isVirtualPointerMode || this.virtualPointerTapDefault) &&
+          button === 'left' &&
+          params.physicalMouse !== true
+        );
+        const clickParams = this.observableNavigation
+          ? { smooth: true, takeoverGuard: true, ...(useVirtualTap ? { virtualPointerTap: true } : {}), ...(reqVPtr ? { requireVirtualPointer: true } : {}), ...params }
+          : { ...(useVirtualTap ? { virtualPointerTap: true } : {}), ...(reqVPtr ? { requireVirtualPointer: true } : {}), ...params };
+        try {
+          return await this.native.call('click', clickParams, timeoutMs);
+        } catch (err) {
+          const msg = String(err?.message || '');
+          if (/VIRTUAL_POINTER_REQUIRED/i.test(msg)) {
+            throw Object.assign(new Error(msg), { errorCode: 'VIRTUAL_POINTER_REQUIRED' });
+          }
+          if (/PHYSICAL_MOUSE_REQUIRED/i.test(msg)) {
+            throw Object.assign(new Error(msg), { errorCode: 'PHYSICAL_MOUSE_REQUIRED' });
+          }
+          throw err;
+        }
+      }
 
-      case 'desktop_move':
-        return this.native.call('move', params, timeoutMs);
+      case 'desktop_move': {
+        const reqVPtr = Boolean(this.requireVirtualPointer || params.requireVirtualPointer);
+        const strictBgOnly = Boolean(
+          params.noPhysicalMouse ||
+          params.backgroundOnly ||
+          (this.backgroundInputOnly && !this.requireVirtualPointer)
+        );
+        if (params.virtualOnly === true || (!strictBgOnly && this.backgroundInputOnly && this.requireVirtualPointer && params.physicalMouse !== true)) {
+          if (!this.native || !this.native.isReady) {
+            throw Object.assign(
+              new Error(`[VIRTUAL_POINTER_REQUIRED] DI Dive cannot move its virtual pointer (${this.virtualPointerId}) because the native overlay is unavailable.`),
+              { errorCode: 'VIRTUAL_POINTER_REQUIRED' }
+            );
+          }
+          return this.native.call('virtual_pointer_move', {
+            x: params.x,
+            y: params.y,
+            durationMs: params.durationMs ?? 115,
+            badge: params.name ? `DI Dive [vPtr] · ${params.name}` : 'DI Dive [vPtr]',
+            requireVirtualPointer: true
+          }, timeoutMs);
+        }
+        if (strictBgOnly) {
+          throw Object.assign(
+            new Error('[PHYSICAL_MOUSE_REQUIRED] desktop_move requires physical pointer motion and is blocked in background_only/noPhysicalMouse mode. Pass virtualOnly=true to glide DI Dive virtual pointer without touching the physical mouse.'),
+            { errorCode: 'PHYSICAL_MOUSE_REQUIRED' }
+          );
+        }
+        if (reqVPtr && (!this.native || !this.native.isReady)) {
+          throw Object.assign(
+            new Error(`[VIRTUAL_POINTER_REQUIRED] DI Dive cannot execute without its own identified, visible virtual mouse pointer (${this.virtualPointerId}).`),
+            { errorCode: 'VIRTUAL_POINTER_REQUIRED' }
+          );
+        }
+        const useVirtualMove = Boolean(this.virtualPointerTapDefault && params.physicalMouse !== true);
+        const moveParams = this.observableNavigation
+          ? { smooth: true, takeoverGuard: true, ...(useVirtualMove ? { virtualPointerTap: true } : {}), ...(reqVPtr ? { requireVirtualPointer: true } : {}), ...params }
+          : { ...(useVirtualMove ? { virtualPointerTap: true } : {}), ...(reqVPtr ? { requireVirtualPointer: true } : {}), ...params };
+        return this.native.call('move', moveParams, timeoutMs);
+      }
 
-      case 'desktop_drag':
-        return this._handleDrag(params, timeoutMs);
+      case 'desktop_drag': {
+        const strictBgOnly = Boolean(
+          params.noPhysicalMouse ||
+          params.backgroundOnly ||
+          (this.backgroundInputOnly && !this.requireVirtualPointer)
+        );
+        const reqVPtr = Boolean(this.requireVirtualPointer || params.requireVirtualPointer);
+        if (strictBgOnly) {
+          throw Object.assign(
+            new Error('[PHYSICAL_MOUSE_REQUIRED] desktop_drag requires physical mouse motion and is blocked in background_only/noPhysicalMouse mode.'),
+            { errorCode: 'PHYSICAL_MOUSE_REQUIRED' }
+          );
+        }
+        if (reqVPtr && (!this.native || !this.native.isReady)) {
+          throw Object.assign(
+            new Error(`[VIRTUAL_POINTER_REQUIRED] DI Dive cannot execute desktop_drag without its own identified, visible virtual mouse pointer (${this.virtualPointerId}).`),
+            { errorCode: 'VIRTUAL_POINTER_REQUIRED' }
+          );
+        }
+        const useVirtualDrag = Boolean(
+          ((this.backgroundInputOnly && this.requireVirtualPointer) || this.virtualPointerTapDefault) &&
+          params.physicalMouse !== true
+        );
+        return this._handleDrag(
+          { ...params, ...(useVirtualDrag ? { virtualPointerTap: true } : {}), ...(reqVPtr ? { requireVirtualPointer: true } : {}) },
+          timeoutMs
+        );
+      }
 
       case 'desktop_type':
         return this.native.call('type_text', params, timeoutMs);
@@ -1576,6 +2013,12 @@ class DiDriveHub {
         return this.native.call('hotkey', params, timeoutMs);
 
       case 'desktop_scroll':
+        if (this.backgroundInputOnly || params.noPhysicalMouse || params.backgroundOnly) {
+          throw Object.assign(
+            new Error('[PHYSICAL_MOUSE_REQUIRED] desktop_scroll requires physical mouse wheel input and is blocked in background_only/noPhysicalMouse mode.'),
+            { errorCode: 'PHYSICAL_MOUSE_REQUIRED' }
+          );
+        }
         return this.native.call('scroll', params, timeoutMs);
 
       case 'desktop_screenshot': {
@@ -2109,9 +2552,15 @@ class DiDriveHub {
 
       const hasCoords = Number.isFinite(Number(params.x)) && Number.isFinite(Number(params.y));
       if (params.ref || hasCoords) {
+        const useVirtualTap = Boolean(
+          ((this.backgroundInputOnly && this.requireVirtualPointer) || this.virtualPointerTapDefault) &&
+          params.physicalMouse !== true &&
+          !params.noPhysicalMouse &&
+          !params.backgroundOnly
+        );
         const clickReq = params.ref
-          ? { ref: params.ref, smooth: true }
-          : { x: Number(params.x), y: Number(params.y), smooth: true };
+          ? { ref: params.ref, smooth: true, ...(useVirtualTap ? { virtualPointerTap: true } : {}), ...(this.requireVirtualPointer ? { requireVirtualPointer: true } : {}) }
+          : { x: Number(params.x), y: Number(params.y), smooth: true, ...(useVirtualTap ? { virtualPointerTap: true } : {}), ...(this.requireVirtualPointer ? { requireVirtualPointer: true } : {}) };
         await this.native.call('click', clickReq, Math.min(5000, timeoutMs));
         await new Promise((r) => setTimeout(r, 40));
       }
@@ -2270,9 +2719,21 @@ class DiDriveHub {
     if (this.paused) {
       throw new Error(`DI Drive is currently PAUSED (${this.pauseReason || 'manual_pause'}). desktop_capture_system_audio blocked.`);
     }
-    const risk = checkActionRisk('desktop_capture_system_audio', params, this.autonomyMode);
+    const useVerifiedAskGate = this.autonomyMode === 'ask';
+    const matchingGrant = useVerifiedAskGate ? this._findVerifiedApprovalGrant('desktop_capture_system_audio', params, opts) : null;
+    const risk = checkActionRisk(
+      'desktop_capture_system_audio',
+      params,
+      this.autonomyMode,
+      useVerifiedAskGate
+        ? { requireVerifiedApproval: true, verifiedUserApproval: Boolean(matchingGrant || opts?._batchVerifiedApproval) }
+        : {}
+    );
     if (!risk.allowed) {
       throw new Error(`[Safety Block] ${risk.reason}`);
+    }
+    if (useVerifiedAskGate && matchingGrant && !opts?._batchVerifiedApproval) {
+      this._consumeApprovalGrant(matchingGrant);
     }
 
     const rawDuration = params.durationSec === undefined || params.durationSec === null ? 10 : Number(params.durationSec);
@@ -2477,12 +2938,39 @@ class DiDriveHub {
       String(res?.reason || (approved ? 'approved' : dryRun ? 'dry_run' : 'denied'))
     ).slice(0, 200);
 
+    // Mint a short-lived single-use server approval grant ONLY on genuine physical user approval (never on dryRun or synthetic input)
+    let approvalGrantId = null;
+    let approvalExpiresAt = null;
+    if (approved && physicalInputVerified && !dryRun) {
+      const nowMs = Date.now();
+      for (const [gid, g] of this._approvalGrants.entries()) {
+        if (g.consumed || nowMs > g.expiresAtMs) this._approvalGrants.delete(gid);
+      }
+      approvalGrantId = `appr_${crypto.randomBytes(16).toString('hex')}`;
+      const expiresAtMs = nowMs + 60000;
+      approvalExpiresAt = new Date(expiresAtMs).toISOString();
+      const targetTool = params.targetTool ? String(params.targetTool).trim() : null;
+      this._approvalGrants.set(approvalGrantId, {
+        id: approvalGrantId,
+        riskTier,
+        targetTool,
+        issuedAtMs: nowMs,
+        expiresAtMs,
+        consumed: false
+      });
+      if (this._approvalGrants.size > 32) {
+        const oldestKey = this._approvalGrants.keys().next().value;
+        if (oldestKey) this._approvalGrants.delete(oldestKey);
+      }
+    }
+
     return {
       ok: res?.ok !== false,
       approved,
       physicalInputVerified,
       syntheticRejectedCount,
-      reason
+      reason,
+      ...(approvalGrantId ? { approvalGrantId, approvalExpiresAt } : {})
     };
   }
 
@@ -2716,7 +3204,15 @@ class DiDriveHub {
             }
           }
           normalizedStepParams = normalizeParams(mappedTool, stepParams);
-          stepRisk = checkActionRisk(mappedTool, normalizedStepParams, this.autonomyMode);
+          const useVerifiedAskGate = this.autonomyMode === 'ask';
+          stepRisk = checkActionRisk(
+            mappedTool,
+            normalizedStepParams,
+            this.autonomyMode,
+            useVerifiedAskGate
+              ? { requireVerifiedApproval: true, verifiedUserApproval: Boolean(opts?._batchVerifiedApproval) }
+              : {}
+          );
           if (!stepRisk.allowed) {
             throw new Error(`[Safety Block] ${stepRisk.reason}`);
           }
@@ -2885,6 +3381,14 @@ class DiDriveHub {
       this._persistSafetyState();
       nativeState = await this._syncNativeSafety('status', '');
       await this._syncCompanionDock('update', { mode: this.autonomyMode });
+    } else if (action === 'set_input_mode') {
+      const requestedInput = String(params.inputMode || '').trim().toLowerCase();
+      if (requestedInput !== 'virtual_pointer' && requestedInput !== 'background_only' && requestedInput !== 'physical_allowed') {
+        throw new Error("Parameter 'inputMode' ('virtual_pointer' | 'background_only' | 'physical_allowed') is required for action='set_input_mode'.");
+      }
+      this.backgroundInputOnly = requestedInput === 'background_only' || requestedInput === 'virtual_pointer';
+      this.requireVirtualPointer = requestedInput === 'virtual_pointer' || params.requireVirtualPointer === true;
+      nativeState = await this._syncNativeSafety('status', '');
     } else if (action === 'dock_show' || action === 'dock_hide' || action === 'dock_collapse' || action === 'dock_expand' || action === 'dock_reset') {
       const dockActionMap = {
         dock_show: 'show',
@@ -2898,26 +3402,45 @@ class DiDriveHub {
         side: params.side,
         resetPosition: action === 'dock_reset'
       });
+      // When docking beside a specific supported AI host, sync primary voice target immediately!
+      const syncedHostStatus =
+        action === 'dock_show' && params.host
+          ? this._syncPrimaryHostFromDock(params.host, { allowAuto: false })
+          : null;
+      const hostStatus = syncedHostStatus || (this.hostRouter ? this.hostRouter.getStatus({ forceRefresh: true }) : null);
       nativeState = await this._syncNativeSafety('status', '');
-      return { ...this._buildSafetySnapshot(nativeState), companionDock: dockState };
+      return { ...this._buildSafetySnapshot(nativeState), companionDock: dockState, hostStatus };
     } else if (action === 'connect_host') {
       const targetHost = String(params.host || 'all').trim().toLowerCase();
       const report = connectHostTarget(targetHost);
       const dockState = targetHost !== 'all'
         ? await this._syncCompanionDock('show', { host: targetHost })
         : await this._syncCompanionDock('status');
+      const hostStatus =
+        (targetHost !== 'all' ? this._syncPrimaryHostFromDock(targetHost, { allowAuto: false }) : null) ||
+        (this.hostRouter ? this.hostRouter.getStatus({ forceRefresh: true }) : null);
       nativeState = await this._syncNativeSafety('status', '');
       return {
         ...this._buildSafetySnapshot(nativeState),
         connectReport: report,
+        hostStatus,
         companionDock: dockState,
         connectors: listHostConnectorStatuses({ pairedHost: this._companionDockState?.host || 'auto' })
       };
     } else if (action === 'select_host') {
       const hostStatus = this.hostRouter.setPreferredHost(params.host || 'auto');
-      const dockState = await this._syncCompanionDock('update', { host: hostStatus.preferredHost });
+      if (hostStatus.activeHost && !hostStatus.supportsAudioInput) {
+        try { voiceEngine.warmupLocalWorker(); } catch (_e) {}
+      }
+      this._syncDockHostFromPrimary(hostStatus.preferredHost);
+      const dockState = await this._syncCompanionDock('update', { host: this._companionDockState.host });
       nativeState = await this._syncNativeSafety('status', '');
-      return { ...this._buildSafetySnapshot(nativeState), hostStatus, companionDock: dockState };
+      return {
+        ...this._buildSafetySnapshot(nativeState),
+        hostStatus,
+        companionDock: dockState,
+        connectors: listHostConnectorStatuses({ pairedHost: this._companionDockState?.host || 'auto' })
+      };
     } else if (action === 'cursor_demo') {
       const demo = await this._runSmoothCursorDemo();
       nativeState = await this._syncNativeSafety('status', '');
@@ -3090,6 +3613,11 @@ class DiDriveHub {
         activeHost: hostStatus.activeHost,
         activeHostLabel: hostStatus.activeHostLabel,
         preferredHost: hostStatus.preferredHost,
+        dockedHost: hostStatus.dockedHost || null,
+        dockedHostRaw: hostStatus.dockedHostRaw || null,
+        routingSource: hostStatus.routingSource || 'none',
+        unavailableTargetHost: hostStatus.unavailableTargetHost || null,
+        unavailableReason: hostStatus.unavailableReason || null,
         supportsAudioInput: hostStatus.supportsAudioInput,
         zeroApiKeyReady: hostStatus.zeroApiKeyReady,
         hosts: hostStatus.hosts,
@@ -3402,9 +3930,13 @@ class DiDriveHub {
           return;
         }
         const activeWindow = await this._getActiveWindowCached();
+        const activeHostId = this.hostRouter?.resolveActiveHost()?.id || this.hostRouter?.getPreferredHost() || 'default';
+        const recentTurns = this._hostContextStore
+          ? this._hostContextStore.getRecentTurnsForHost(activeHostId, 4)
+          : (Array.isArray(this._conversationMemory) ? this._conversationMemory.slice(-4) : []);
         const context = {
           foregroundWindow: activeWindow,
-          recentConversation: Array.isArray(this._conversationMemory) ? this._conversationMemory.slice(-4) : []
+          recentConversation: recentTurns
         };
         const normalized = normalizeAndGroundUtterance(rawPrompt, context);
         const plan = deconstructExecutionPlan(normalized, context);
@@ -3415,7 +3947,106 @@ class DiDriveHub {
           projectHint: body.projectHint || '',
           recentConversation: context.recentConversation
         });
-        sendJson(res, 200, { ok: true, normalized, plan, executionContract }, corsHeaders);
+        sendJson(res, 200, {
+          ok: true,
+          normalized,
+          transcriptAudit: normalized.transcriptAudit || null,
+          plan,
+          executionContract,
+          hostContext: this._hostContextStore ? this._hostContextStore.getHostState(activeHostId) : null
+        }, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/diagnose') {
+        const body = await readJsonBody(req);
+        const promptText = String(body.prompt || body.symptom || '').trim();
+        const classified = promptText ? classifyProblemReport(promptText) : { isProblemReport: true, category: 'general_problem', evidenceChecklist: [] };
+        const category = String(body.category || (classified.category !== 'none' ? classified.category : 'general_problem')).trim();
+        const evidence =
+          body.evidence && typeof body.evidence === 'object'
+            ? body.evidence
+            : collectLocalSystemEvidenceReadOnly({
+                category,
+                hostRouter: this.hostRouter,
+                hub: this,
+                voiceEngine
+              });
+        const diagnosis = analyzeDiagnosticEvidence(category, evidence);
+        const workflowPlan = planAuthorizedWorkflow({
+          goal: promptText || `Diagnose ${category}`,
+          diagnosis,
+          proposedFixSteps: Array.isArray(body.proposedFixSteps) ? body.proposedFixSteps : []
+        });
+        const authorization = evaluateWorkflowAuthorization(workflowPlan, {
+          autonomyMode: this.autonomyMode,
+          explicitApproval: body.explicitApproval === true,
+          paused: this.paused,
+          killSwitchLatched: this.killSwitchLatched
+        });
+        const activeHostId = this.hostRouter?.resolveActiveHost()?.id || this.hostRouter?.getPreferredHost() || 'default';
+        if (this._hostContextStore) {
+          this._hostContextStore.recordDiagnosis(activeHostId, diagnosis);
+        }
+        sendJson(res, 200, {
+          ok: true,
+          readOnly: true,
+          category,
+          activeHost: activeHostId,
+          diagnosis,
+          workflowPlan,
+          authorization
+        }, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/workflow/navigate') {
+        const body = await readJsonBody(req);
+        const instruction = String(body.instruction || body.prompt || '').trim();
+        const navigation = resolveProjectAndToolNavigation(instruction, {
+          autonomyMode: this.autonomyMode,
+          preferredHost: this.hostRouter?.getPreferredHost?.() || 'auto',
+          dockedHost: this._companionDockState?.enabled ? this._companionDockState.host : null,
+          activeProjectPath: body.activeProjectPath || null,
+          projectRoots: Array.isArray(body.projectRoots) ? body.projectRoots : null,
+          observableNavigation: this.observableNavigation
+        });
+        sendJson(res, 200, { ok: true, readOnly: true, navigation }, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/workflow/self-review') {
+        const body = await readJsonBody(req);
+        const selfReview = auditCompletedTask({
+          instruction: String(body.instruction || ''),
+          constraints: Array.isArray(body.constraints) ? body.constraints : null,
+          result: body.result && typeof body.result === 'object' ? body.result : {},
+          autonomyMode: this.autonomyMode
+        });
+        sendJson(res, 200, { ok: true, readOnly: true, selfReview }, corsHeaders);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/continuity/checkpoints') {
+        sendJson(res, 200, {
+          ok: true,
+          independentOfSkydive: true,
+          checkpoints: this.continuityStore.listCheckpoints({ limit: 20 })
+        }, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/continuity/handoff') {
+        const body = await readJsonBody(req);
+        const checkpointId = String(body.checkpointId || '').trim();
+        const targetHost = String(body.targetHost || body.host || '').trim();
+        const reason = String(body.reason || 'user_host_handoff').trim();
+        if (!checkpointId || !targetHost) {
+          sendJson(res, 400, { ok: false, error: 'checkpointId and targetHost are required.' }, corsHeaders);
+          return;
+        }
+        const updated = this.continuityStore.handoffHost(checkpointId, targetHost, reason);
+        sendJson(res, 200, { ok: true, checkpoint: updated }, corsHeaders);
         return;
       }
 
@@ -3489,14 +4120,13 @@ class DiDriveHub {
         const body = await readJsonBody(req);
         const targetHost = String(body.host || 'all').trim().toLowerCase();
         const report = connectHostTarget(targetHost);
-        let hostStatus = this.hostRouter.getStatus({ forceRefresh: true });
-        if (['antigravity', 'claude', 'codex', 'deepseek'].includes(targetHost)) {
-          hostStatus = this.hostRouter.setPreferredHost(targetHost);
-        }
         const companionDock =
           body.dock !== false && targetHost !== 'all'
             ? await this._syncCompanionDock('show', { host: targetHost, side: body.side })
             : await this._syncCompanionDock('status');
+        const hostStatus =
+          (targetHost !== 'all' ? this._syncPrimaryHostFromDock(targetHost, { allowAuto: false }) : null) ||
+          this.hostRouter.getStatus({ forceRefresh: true });
         const connectors = listHostConnectorStatuses({ pairedHost: this._companionDockState?.host || 'auto' });
         sendJson(res, 200, { ok: true, report, hostStatus, companionDock, connectors }, corsHeaders);
         return;
@@ -3504,7 +4134,7 @@ class DiDriveHub {
 
       if (method === 'GET' && pathname === '/api/companion/dock') {
         const dockState = await this._syncCompanionDock('status');
-        sendJson(res, 200, { ok: true, companionDock: dockState }, corsHeaders);
+        sendJson(res, 200, { ok: true, companionDock: dockState, hostStatus: this.hostRouter.getStatus() }, corsHeaders);
         return;
       }
 
@@ -3518,7 +4148,13 @@ class DiDriveHub {
           collapsed: typeof body.collapsed === 'boolean' ? body.collapsed : undefined,
           resetPosition: Boolean(body.resetPosition)
         });
-        sendJson(res, 200, { ok: true, companionDock: dockState }, corsHeaders);
+        const syncedHostStatus =
+          dockAction === 'show' && body.host
+            ? this._syncPrimaryHostFromDock(body.host, { allowAuto: false })
+            : null;
+        const hostStatus = syncedHostStatus || this.hostRouter.getStatus({ forceRefresh: true });
+        const connectors = listHostConnectorStatuses({ pairedHost: this._companionDockState?.host || 'auto' });
+        sendJson(res, 200, { ok: true, companionDock: dockState, hostStatus, connectors }, corsHeaders);
         return;
       }
 
@@ -3535,7 +4171,10 @@ class DiDriveHub {
         if (status.activeHost && !status.supportsAudioInput) {
           try { voiceEngine.warmupLocalWorker(); } catch (_e) {}
         }
-        sendJson(res, 200, status, corsHeaders);
+        this._syncDockHostFromPrimary(status.preferredHost);
+        const companionDock = await this._syncCompanionDock('update', { host: this._companionDockState.host });
+        const connectors = listHostConnectorStatuses({ pairedHost: this._companionDockState?.host || 'auto' });
+        sendJson(res, 200, { ...status, companionDock, connectors }, corsHeaders);
         return;
       }
 
@@ -3554,6 +4193,11 @@ class DiDriveHub {
           activeHost:hostStatus.activeHost,
           activeHostLabel:hostStatus.activeHostLabel,
           preferredHost:hostStatus.preferredHost,
+          dockedHost:hostStatus.dockedHost||null,
+          dockedHostRaw:hostStatus.dockedHostRaw||null,
+          routingSource:hostStatus.routingSource||'none',
+          unavailableTargetHost:hostStatus.unavailableTargetHost||null,
+          unavailableReason:hostStatus.unavailableReason||null,
           supportsAudioInput:hostStatus.supportsAudioInput,
           zeroApiKeyReady:hostStatus.zeroApiKeyReady,
           hosts:hostStatus.hosts,
@@ -3622,8 +4266,26 @@ class DiDriveHub {
           body.voiceInput && typeof body.voiceInput === 'object'
             ? { explicit: body.voiceInput.explicit !== false, source: body.voiceInput.source || 'hud_mic', ...body.voiceInput }
             : { explicit: true, source: 'hud_mic' };
-        const activeLocalHost = this.hostRouter.resolveActiveHost({ requestedHost: body.host || null });
+        const hostDetail = this.hostRouter.resolveActiveHostDetail({ requestedHost: body.host || null });
+        const activeLocalHost = hostDetail.host;
         const hasLocalHost = Boolean(activeLocalHost && activeLocalHost.ready);
+        if (!hasLocalHost && hostDetail.targetHost && /unavailable|unsupported/i.test(String(hostDetail.routingSource || ''))) {
+          const reasonText = hostDetail.unavailableReason || `Selected primary AI host "${hostDetail.targetHost}" is not ready.`;
+          trace('TASK_FAILED', { component: 'host_router', provider: hostDetail.targetHost, result: hostDetail.routingSource, error: reasonText });
+          res.removeListener('close', onClose);
+          if (this._activeRunAbort === runCtrl) this._activeRunAbort = null;
+          sendJson(res, 200, {
+            ok: false,
+            hostUnavailable: true,
+            correlationId,
+            activeHost: null,
+            targetHost: hostDetail.targetHost,
+            routingSource: hostDetail.routingSource,
+            summary: reasonText,
+            replyText: reasonText
+          }, corsHeaders);
+          return;
+        }
         const key = hasLocalHost ? '' : String(body.apiKey||process.env.GEMINI_API_KEY||process.env.GOOGLE_API_KEY||'').trim();
         const openAI = hasLocalHost ? '' : (process.env.DI_DIVE_STT_PROVIDER==='openai'&&process.env.OPENAI_API_KEY);
         const device=String(body.device??'auto');
@@ -3696,7 +4358,7 @@ class DiDriveHub {
               deadline:body.deadline
             });
             voiceEngine.setCaptureState?.(result?.ok ? voiceEngine.VOICE_STATES.COMPLETED : voiceEngine.VOICE_STATES.FAILED, { firstFrameReceived: true });
-            sendJson(res,200,{...result,correlationId},corsHeaders);
+            sendJson(res,200,{...result,routingSource:hostDetail.routingSource,correlationId},corsHeaders);
             return;
           }
 
@@ -3930,6 +4592,8 @@ class DiDriveHub {
         prompt: String(body.prompt || '').trim(),
         voiceInput: body.voiceInput,
         host: body.host || null,
+        explicitApproval: body.explicitApproval === true,
+        diagnosticEvidence: body.diagnosticEvidence || null,
         model: body.model,
         maxSteps: body.maxSteps,
         apiKey: body.apiKey,

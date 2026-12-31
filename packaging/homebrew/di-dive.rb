@@ -1,5 +1,5 @@
 cask "di-dive" do
-  version "0.5.0"
+  version "0.6.0"
   # Placeholder SHA256 — updated automatically from release SHA256SUMS-macos.txt on tagged releases
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
 

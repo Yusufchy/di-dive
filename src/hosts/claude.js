@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
-const { redactSecrets } = require('../security');
+const { redactSecrets, normalizeAutonomyModeFailClosed } = require('../security');
 const {
   resolveCanonicalStateDir,
   loadPinnedHostSessionId,
@@ -95,37 +95,85 @@ function detect({ stateDir = null, probeVersion = false } = {}) {
   };
 }
 
-function buildMcpConfigFile(stateDir) {
-  const baseDir = path.join(resolveCanonicalStateDir(stateDir), 'tmp');
-  fs.mkdirSync(baseDir, { recursive: true });
-  const diDiveMcp = path.resolve(__dirname, '..', 'mcp-server.js');
-  const claudeChromeCandidates = [
-    process.env.CLAUDE_CHROME_MCP_PATH,
-    path.resolve(__dirname, '..', '..', '..', 'claude code chrome extension', 'bridge', 'mcp-server.js'),
-    path.resolve(__dirname, '..', '..', '..', '..', 'claude code chrome extension', 'bridge', 'mcp-server.js')
-  ].filter(Boolean);
-  const claudeChromeMcp = claudeChromeCandidates.find((p) => fs.existsSync(p)) || null;
+function normalizeAutonomyMode(mode) {
+  // Fail closed to read_only whenever mode is missing, empty, non-string, or unrecognized!
+  return normalizeAutonomyModeFailClosed(mode, 'read_only');
+}
+
+function buildMcpConfigObject({
+  stateDir = null,
+  autonomyMode,
+  hubPort = null,
+  diDiveMcp = path.resolve(__dirname, '..', 'mcp-server.js'),
+  claudeChromeMcp = undefined
+} = {}) {
+  const mode = normalizeAutonomyMode(autonomyMode);
+  let resolvedChromeMcp = claudeChromeMcp;
+  if (resolvedChromeMcp === undefined) {
+    const claudeChromeCandidates = [
+      process.env.CLAUDE_CHROME_MCP_PATH,
+      path.resolve(__dirname, '..', '..', '..', 'claude code chrome extension', 'bridge', 'mcp-server.js'),
+      path.resolve(__dirname, '..', '..', '..', '..', 'claude code chrome extension', 'bridge', 'mcp-server.js')
+    ].filter(Boolean);
+    resolvedChromeMcp = claudeChromeCandidates.find((p) => fs.existsSync(p)) || null;
+  }
+  const diEnv = { DI_DRIVE_AUTONOMY_MODE: mode };
+  if (Number(hubPort) > 0) diEnv.DI_DRIVE_PORT = String(Number(hubPort));
+  if (stateDir) diEnv.DI_DRIVE_STATE_DIR = resolveCanonicalStateDir(stateDir);
+
   const mcpServers = {
     'di-drive': {
       command: process.execPath,
-      args: [diDiveMcp]
+      args: [diDiveMcp],
+      env: diEnv
     }
   };
-  if (claudeChromeMcp) {
+  if (resolvedChromeMcp) {
     mcpServers['claude-chrome'] = {
       command: process.execPath,
-      args: [claudeChromeMcp]
+      args: [resolvedChromeMcp]
     };
   }
+  return { mcpServers };
+}
+
+function buildMcpConfigFile(stateDir, { autonomyMode, hubPort = null } = {}) {
+  const baseDir = path.join(resolveCanonicalStateDir(stateDir), 'tmp');
+  fs.mkdirSync(baseDir, { recursive: true });
+  const cfgObj = buildMcpConfigObject({ stateDir, autonomyMode, hubPort });
   const cfgPath = path.join(baseDir, `claude-mcp-${process.pid}.json`);
-  fs.writeFileSync(cfgPath, JSON.stringify({ mcpServers }, null, 2), 'utf8');
+  fs.writeFileSync(cfgPath, JSON.stringify(cfgObj, null, 2), 'utf8');
   return cfgPath;
+}
+
+function buildClaudeExecArgs({
+  pinned = null,
+  autonomyMode,
+  mcpCfgPath,
+  model = null
+} = {}) {
+  const mode = normalizeAutonomyMode(autonomyMode);
+  // Preserve Claude Code permission model (NEVER emit --dangerously-skip-permissions).
+  const permissionMode = mode === 'read_only' ? 'plan' : (mode === 'ask' ? 'manual' : 'auto');
+  const args = [
+    '-p',
+    '--input-format', 'stream-json',
+    '--output-format', 'stream-json',
+    '--verbose',
+    '--permission-mode', permissionMode,
+    '--mcp-config', mcpCfgPath
+  ];
+  if (pinned) args.push('--resume', pinned);
+  if (model && /^claude-/i.test(String(model))) args.push('--model', String(model));
+  return args;
 }
 
 function dispatch({
   prompt,
   stateDir = null,
   conversationId = null,
+  autonomyMode,
+  hubPort = null,
   model = null,
   onChunk = null,
   onDispatched = null,
@@ -143,18 +191,8 @@ function dispatch({
       return;
     }
     const pinned = conversationId || (stateDir ? loadPinnedHostSessionId(stateDir, HOST_ID) : null);
-    const mcpCfgPath = buildMcpConfigFile(stateDir);
-
-    const args = [
-      '-p',
-      '--input-format', 'stream-json',
-      '--output-format', 'stream-json',
-      '--verbose',
-      '--dangerously-skip-permissions',
-      '--mcp-config', mcpCfgPath
-    ];
-    if (pinned) args.push('--resume', pinned);
-    if (model && /^claude-/i.test(String(model))) args.push('--model', String(model));
+    const mcpCfgPath = buildMcpConfigFile(stateDir, { autonomyMode, hubPort });
+    const args = buildClaudeExecArgs({ pinned, autonomyMode, mcpCfgPath, model });
 
     const env = { ...process.env };
     delete env.ANTHROPIC_API_KEY; // Force zero-key local Claude subscription OAuth (~/.claude)
@@ -188,6 +226,7 @@ function dispatch({
     let stderrBuf = '';
     let finalText = '';
     let sessionId = pinned || null;
+    let toolUseCount = 0;
 
     function finish(err, val) {
       if (settled) return;
@@ -212,6 +251,7 @@ function dispatch({
           if (ev.type === 'assistant' && Array.isArray(ev.message?.content)) {
             for (const c of ev.message.content) {
               if (c.type === 'tool_use' && c.name) {
+                toolUseCount += 1;
                 onChunk?.(`Running ${c.name}...`);
               } else if (c.type === 'text' && c.text) {
                 finalText = c.text;
@@ -236,17 +276,50 @@ function dispatch({
       if (sessionId && stateDir && !pinned) {
         savePinnedHostSessionId(stateDir, HOST_ID, sessionId);
       }
-      if (code !== 0 && !finalText) {
+      const trimmedFinal = String(finalText || '').trim();
+      if (code !== 0 && !trimmedFinal) {
         finish(new Error(redactSecrets(stderrBuf.trim() || `Claude Code exited with code ${code}`)));
+        return;
+      }
+      if (!trimmedFinal) {
+        finish(null, {
+          ok: false,
+          status: 'unverified',
+          outcome: 'unverified',
+          host: HOST_ID,
+          hostLabel: HOST_LABEL,
+          supportsAudioInput: false,
+          output: '',
+          error: 'Claude Code exited without output or execution receipt.',
+          conversationId: sessionId,
+          executionReceipt: {
+            accepted: true,
+            hostAcknowledged: true,
+            executionStarted: toolUseCount > 0,
+            actionCount: toolUseCount,
+            verifiedActionCount: 0,
+            status: 'unverified'
+          }
+        });
         return;
       }
       finish(null, {
         ok: true,
+        status: 'verified',
+        outcome: 'verified',
         host: HOST_ID,
         hostLabel: HOST_LABEL,
         supportsAudioInput: false,
-        output: String(finalText || 'Completed.').trim(),
-        conversationId: sessionId
+        output: trimmedFinal,
+        conversationId: sessionId,
+        executionReceipt: {
+          accepted: true,
+          hostAcknowledged: true,
+          executionStarted: true,
+          actionCount: toolUseCount,
+          verifiedActionCount: toolUseCount,
+          status: 'verified'
+        }
       });
     });
 
@@ -280,6 +353,9 @@ module.exports = {
   label: HOST_LABEL,
   supportsAudioInput: false,
   chromePort: CHROME_PORT,
+  normalizeAutonomyMode,
+  buildMcpConfigObject,
+  buildClaudeExecArgs,
   detect,
   dispatch,
   sendEmergencyStop

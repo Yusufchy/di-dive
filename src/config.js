@@ -117,19 +117,40 @@ const CHROME_FEDERATION_HUBS = Object.freeze([
 ]);
 
 /**
+ * Pure read-only lookup of an existing persistent Bearer token in `<stateDir>/token`.
+ * NEVER creates directories, NEVER generates a new token, and NEVER mutates ACLs.
+ */
+function readHubTokenReadOnly(stateDir = STATE_DIR) {
+  const dir = path.resolve(stateDir);
+  const tokenFile = path.join(dir, 'token');
+  try {
+    if (!fs.existsSync(tokenFile)) return null;
+    const existing = fs.readFileSync(tokenFile, 'utf8').trim();
+    return existing.length >= 32 ? existing : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+/**
+ * Pure read-only check for whether a valid persistent Bearer token already exists.
+ */
+function hasHubToken(stateDir = STATE_DIR) {
+  return Boolean(readHubTokenReadOnly(stateDir));
+}
+
+/**
  * Loads or generates a persistent 256-bit (64 hex chars) Bearer token in `<stateDir>/token`
  * and hardens its Windows NTFS ACL via `icacls`.
  */
 function getHubToken(stateDir = STATE_DIR) {
+  const existing = readHubTokenReadOnly(stateDir);
+  if (existing) {
+    return existing;
+  }
   const dir = path.resolve(stateDir);
   const tokenFile = path.join(dir, 'token');
   fs.mkdirSync(dir, { recursive: true });
-  try {
-    const existing = fs.readFileSync(tokenFile, 'utf8').trim();
-    if (existing.length >= 32) {
-      return existing;
-    }
-  } catch (_e) {}
 
   const token = crypto.randomBytes(32).toString('hex');
   fs.writeFileSync(tokenFile, token, { mode: 0o600 });
@@ -151,6 +172,8 @@ module.exports = {
   HUB_PORT,
   CHROME_FEDERATION_PORTS,
   CHROME_FEDERATION_HUBS,
+  readHubTokenReadOnly,
+  hasHubToken,
   getHubToken,
   getBridgeToken: getHubToken
 };

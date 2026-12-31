@@ -383,7 +383,7 @@
     </header>
 
     <div class="tip">
-      <strong>Host-Native Voice Ready:</strong> Speak directly in <strong>Antigravity</strong>, <strong>Claude</strong>, <strong>Codex/ChatGPT</strong>, or <strong>DeepSeek</strong> — DI Dive executes with smooth Skydive mouse animations and zero separate voice HUD.
+      <strong>Two Ways to Use DI Dive:</strong> (1) Use <strong>DI Dive Voice</strong> to send spoken commands straight to your <strong>Docked / Primary AI tool</strong> (switch anytime below). (2) Ask <strong>any connected AI tool</strong> from its own interface to use DI Dive via MCP — docking is optional.
     </div>
 
     <section class="card">
@@ -416,11 +416,12 @@
       <div class="card-head">
         <span class="card-title">Connected AI Tools (Universal Setup)</span>
         <div class="row">
+          <span id="primaryHostBadge" class="badge">Primary Voice: —</span>
           <button type="button" id="btnConnectAll">Connect All</button>
           <button type="button" id="btnRefresh">Refresh</button>
         </div>
       </div>
-      <p class="card-note">Connect or pair DI Dive with any AI host in one click (Antigravity, Claude, Codex, DeepSeek all versions, Windsurf, VS Code).</p>
+      <p class="card-note">Docking or setting a tool as Primary directs DI Dive voice commands to it immediately. Any connected tool can still call DI Dive MCP directly from its own interface without being docked.</p>
       <div id="hostList" class="host-list">
         <div class="banner">Loading connected hosts…</div>
       </div>
@@ -481,6 +482,7 @@
         btnCursorDemo: document.getElementById('btnCursorDemo'),
         btnConnectAll: document.getElementById('btnConnectAll'),
         btnRefresh: document.getElementById('btnRefresh'),
+        primaryHostBadge: document.getElementById('primaryHostBadge'),
         hostList: document.getElementById('hostList'),
         chromeBadge: document.getElementById('chromeBadge'),
         metricTools: document.getElementById('metricTools'),
@@ -618,10 +620,35 @@
           el.metricP50.textContent = (s.telemetry.p50Ms ?? 0) + ' ms';
         }
 
-        renderHosts(s.connectors || []);
+        if (el.primaryHostBadge) {
+          const hs = s.hostStatus || {};
+          const activeLabel = s.activeHostLabel || hs.activeHostLabel || '';
+          const routeSrc = s.routingSource || hs.routingSource || '';
+          if (activeLabel) {
+            const srcTag = routeSrc === 'docked_host' ? 'Docked' : (routeSrc === 'selected_primary' ? 'Primary' : 'Auto');
+            el.primaryHostBadge.textContent = 'Voice → ' + activeLabel + ' (' + srcTag + ')';
+            el.primaryHostBadge.className = 'badge ok';
+          } else if (hs.unavailableTargetHost) {
+            el.primaryHostBadge.textContent = 'Voice Target Offline: ' + hs.unavailableTargetHost;
+            el.primaryHostBadge.className = 'badge warn';
+          } else {
+            el.primaryHostBadge.textContent = 'Primary Voice: None';
+            el.primaryHostBadge.className = 'badge';
+          }
+        }
+
+        renderHosts(s.connectors || [], s.hostStatus || null);
       }
 
-      function renderHosts(connectors) {
+      const CONNECTOR_TO_PRIMARY_HOST = {
+        antigravity: 'antigravity',
+        'claude-code': 'claude',
+        'claude-desktop': 'claude',
+        'codex-cli': 'codex',
+        'deepseek-harness': 'deepseek'
+      };
+
+      function renderHosts(connectors, hostStatus) {
         el.hostList.innerHTML = '';
         if (!Array.isArray(connectors) || connectors.length === 0) {
           const empty = document.createElement('div');
@@ -630,6 +657,7 @@
           el.hostList.appendChild(empty);
           return;
         }
+        const activeCanonical = (hostStatus && hostStatus.activeHost) || (latestState && latestState.activeHost) || null;
         for (const h of connectors) {
           const row = document.createElement('div');
           row.className = 'host-row';
@@ -646,16 +674,25 @@
           name.appendChild(dot);
           name.appendChild(title);
 
+          const mappedPrimary = CONNECTOR_TO_PRIMARY_HOST[h.id] || null;
           if (h.paired) {
             const pBadge = document.createElement('span');
             pBadge.className = 'badge ok';
             pBadge.textContent = 'Docked';
             name.appendChild(pBadge);
           }
+          if (mappedPrimary && activeCanonical && mappedPrimary === activeCanonical) {
+            const vBadge = document.createElement('span');
+            vBadge.className = 'badge ok';
+            vBadge.textContent = 'Voice Target';
+            name.appendChild(vBadge);
+          }
 
           const sub = document.createElement('div');
           sub.className = 'host-sub';
-          const statusStr = h.connected ? 'MCP Connected' : (h.detected ? 'Detected · Not wired' : 'Not installed');
+          const statusStr = h.connected
+            ? (h.connectionBasis === 'config_verified_only' ? 'MCP Configured' : 'MCP Connected')
+            : (h.disabled ? 'MCP Disabled in config' : (h.connectionBasis === 'config_broken' ? 'Config needs repair' : (h.detected ? 'Detected · Not wired' : 'Not installed')));
           sub.textContent = statusStr + (h.version ? (' · v' + h.version) : '');
 
           meta.appendChild(name);
@@ -664,18 +701,36 @@
           const actions = document.createElement('div');
           actions.className = 'row';
 
+          if (h.connected && mappedPrimary) {
+            const btnPrimary = document.createElement('button');
+            btnPrimary.type = 'button';
+            btnPrimary.textContent = (activeCanonical === mappedPrimary) ? 'Primary ✓' : 'Use for Voice';
+            btnPrimary.disabled = activeCanonical === mappedPrimary;
+            btnPrimary.addEventListener('click', async () => {
+              try {
+                setBanner('Switching primary voice target to ' + h.label + '…');
+                await callTool('desktop_safety', { action: 'select_host', host: h.id });
+                setBanner('Primary voice target set to ' + h.label + '!', 'ok');
+                await refreshStatus();
+              } catch (err) {
+                setBanner('Error: ' + err.message, 'danger');
+              }
+            });
+            actions.appendChild(btnPrimary);
+          }
+
           const btnPair = document.createElement('button');
           btnPair.type = 'button';
-          btnPair.textContent = h.connected ? 'Dock Here' : 'Connect';
+          btnPair.textContent = h.connected ? (mappedPrimary ? 'Dock & Voice' : 'Dock Here') : 'Connect';
           if (h.connected) btnPair.className = 'btn-accent';
           btnPair.addEventListener('click', async () => {
             try {
               setBanner((h.connected ? 'Docking beside ' : 'Connecting ') + h.label + '…');
-              const res = await callTool('desktop_safety', {
+              await callTool('desktop_safety', {
                 action: h.connected ? 'dock_show' : 'connect_host',
                 host: h.id
               });
-              setBanner((h.connected ? 'Docked beside ' : 'Connected ') + h.label + '!', 'ok');
+              setBanner((h.connected ? 'Docked beside ' : 'Connected ') + h.label + (mappedPrimary ? ' (Voice synced)!' : '!'), 'ok');
               await refreshStatus();
             } catch (err) {
               setBanner('Error: ' + err.message, 'danger');

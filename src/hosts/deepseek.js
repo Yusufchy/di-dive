@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { redactSecrets } = require('../security');
+const { redactSecrets, normalizeAutonomyModeFailClosed } = require('../security');
 const {
   resolveCanonicalStateDir,
   loadPinnedHostSessionId,
@@ -128,7 +128,28 @@ function detect({ stateDir = null } = {}) {
   };
 }
 
-function buildHeadlessOverlayPatch(stateDir) {
+function normalizeAutonomyMode(mode) {
+  // Fail closed to read_only whenever mode is missing, empty, non-string, or unrecognized!
+  return normalizeAutonomyModeFailClosed(mode, 'read_only');
+}
+
+function buildDeepSeekExecArgs({ cliJs, patchFile, pinned = null, autonomyMode } = {}) {
+  const mode = normalizeAutonomyMode(autonomyMode);
+  const approval = mode === 'read_only' || mode === 'ask' ? 'ask' : 'never';
+  const args = [
+    '--expose-internals',
+    cliJs,
+    '--profile', 'headless',
+    '--patch', patchFile,
+    '--approval-policy', approval
+  ];
+  if (pinned) args.push('--session-id', pinned);
+  args.push('-');
+  return args;
+}
+
+function buildHeadlessOverlayPatch(stateDir, { autonomyMode, hubPort = null } = {}) {
+  const mode = normalizeAutonomyMode(autonomyMode);
   const lines = [];
   const desktopPatchPath = path.join(DSH_HOME, 'profiles', 'desktop', 'cordis.patch.yml');
   let hasDiDriveMcp = false;
@@ -167,8 +188,16 @@ function buildHeadlessOverlayPatch(stateDir) {
       '        transport: stdio',
       `        command: ${JSON.stringify(process.execPath)}`,
       '        args:',
-      `          - ${JSON.stringify(diDiveMcp)}`
+      `          - ${JSON.stringify(diDiveMcp)}`,
+      '        env:',
+      `          DI_DRIVE_AUTONOMY_MODE: ${JSON.stringify(mode)}`
     );
+    if (Number(hubPort) > 0) {
+      lines.push(`          DI_DRIVE_PORT: ${JSON.stringify(String(Number(hubPort)))}`);
+    }
+    if (stateDir) {
+      lines.push(`          DI_DRIVE_STATE_DIR: ${JSON.stringify(resolveCanonicalStateDir(stateDir))}`);
+    }
   }
 
   const dshChromeCandidates = [
@@ -202,7 +231,8 @@ function dispatch({
   prompt,
   stateDir = null,
   conversationId = null,
-  autonomyMode = 'auto',
+  autonomyMode,
+  hubPort = null,
   onChunk = null,
   onDispatched = null,
   timeoutMs = 120000,
@@ -218,23 +248,22 @@ function dispatch({
       reject(new Error('DeepSeek Harness Desktop executable not found.'));
       return;
     }
+    const mode = normalizeAutonomyMode(autonomyMode);
     const pinned = conversationId || (stateDir ? loadPinnedHostSessionId(stateDir, HOST_ID) : null);
     const beforeSessions = new Set(listRecentSessionsSorted());
-    const patchFile = buildHeadlessOverlayPatch(stateDir);
-    const approval = autonomyMode === 'ask' ? 'ask' : 'never';
+    const patchFile = buildHeadlessOverlayPatch(stateDir, { autonomyMode: mode, hubPort });
+    const args = buildDeepSeekExecArgs({ cliJs: rt.cliJs, patchFile, pinned, autonomyMode: mode });
 
-    const args = [
-      '--expose-internals',
-      rt.cliJs,
-      '--profile', 'headless',
-      '--patch', patchFile,
-      '--approval-policy', approval
-    ];
-    if (pinned) args.push('--session-id', pinned);
-    args.push('-');
+    const childEnv = {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: '1',
+      DI_DRIVE_AUTONOMY_MODE: mode
+    };
+    if (Number(hubPort) > 0) childEnv.DI_DRIVE_PORT = String(Number(hubPort));
+    if (stateDir) childEnv.DI_DRIVE_STATE_DIR = resolveCanonicalStateDir(stateDir);
 
     const child = spawn(rt.exe, args, {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true
     });
@@ -295,13 +324,46 @@ function dispatch({
         if (resolvedSessionId && stateDir && !pinned) {
           savePinnedHostSessionId(stateDir, HOST_ID, resolvedSessionId);
         }
+        const trimmedOut = stdout.trim();
+        if (!trimmedOut) {
+          finish(null, {
+            ok: false,
+            status: 'unverified',
+            outcome: 'unverified',
+            host: HOST_ID,
+            hostLabel: HOST_LABEL,
+            supportsAudioInput: false,
+            output: '',
+            error: 'DeepSeek Harness exited without output or execution receipt.',
+            conversationId: resolvedSessionId,
+            executionReceipt: {
+              accepted: true,
+              hostAcknowledged: true,
+              executionStarted: false,
+              actionCount: 0,
+              verifiedActionCount: 0,
+              status: 'unverified'
+            }
+          });
+          return;
+        }
         finish(null, {
           ok: true,
+          status: 'verified',
+          outcome: 'verified',
           host: HOST_ID,
           hostLabel: HOST_LABEL,
           supportsAudioInput: false,
-          output: stdout.trim() || 'Completed.',
-          conversationId: resolvedSessionId
+          output: trimmedOut,
+          conversationId: resolvedSessionId,
+          executionReceipt: {
+            accepted: true,
+            hostAcknowledged: true,
+            executionStarted: true,
+            actionCount: 0,
+            verifiedActionCount: 0,
+            status: 'verified'
+          }
         });
       } else {
         finish(new Error(redactSecrets(stderr.trim() || stdout.trim() || `DeepSeek Harness exited with code ${code}`)));
@@ -334,6 +396,8 @@ module.exports = {
   label: HOST_LABEL,
   supportsAudioInput: false,
   chromePort: CHROME_PORT,
+  normalizeAutonomyMode,
+  buildDeepSeekExecArgs,
   detect,
   dispatch,
   sendEmergencyStop

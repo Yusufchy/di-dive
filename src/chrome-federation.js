@@ -352,6 +352,26 @@ function suggestChromeTools(intent = '') {
   return Array.from(new Set(tools));
 }
 
+function sanitizeChromeHubForOutput(hub) {
+  if (!hub || typeof hub !== 'object') return null;
+  const copy = { ...hub };
+  if ('tokenPath' in copy) {
+    copy.tokenConfigured = Boolean(resolveHubToken(hub));
+    delete copy.tokenPath;
+  }
+  return copy;
+}
+
+function sanitizeChromeFederationReport(report) {
+  if (!report || typeof report !== 'object') return report;
+  return {
+    ...report,
+    recommendedHub: sanitizeChromeHubForOutput(report.recommendedHub),
+    ...(report.selectedHub !== undefined ? { selectedHub: sanitizeChromeHubForOutput(report.selectedHub) } : {}),
+    hubs: Array.isArray(report.hubs) ? report.hubs.map(sanitizeChromeHubForOutput) : []
+  };
+}
+
 async function adviseBrowserHandoff({
   intent = '',
   url = '',
@@ -365,18 +385,27 @@ async function adviseBrowserHandoff({
   const preferredOnline = pref
     ? report.hubs.find((h) => h.id === pref && h.online)
     : null;
-  const selectedHub = preferredOnline || report.recommendedHub;
+  // Prefer an extension-connected hub; fail over cleanly if preferredBrand is offline or has no extension attached.
+  const selectedHub =
+    preferredOnline && preferredOnline.extensionConnected
+      ? preferredOnline
+      : (report.recommendedHub && report.recommendedHub.extensionConnected
+          ? report.recommendedHub
+          : preferredOnline || report.recommendedHub);
+  const failoverUsed = Boolean(pref && selectedHub && selectedHub.id !== pref);
   const activeWindowIsBrowser = isBrowserWindow(activeWindow);
   const suggestedTools = suggestChromeTools(`${intent} ${url}`);
 
   const advice = selectedHub
-    ? `Delegate browser operations to ${selectedHub.name} (MCP server "${selectedHub.mcpServer}", ${selectedHub.url}, extensionConnected=${selectedHub.extensionConnected}) using ${suggestedTools.join(', ')} for native CDP/WebMCP speed and zero focus stealing.`
+    ? `Delegate browser operations to ${selectedHub.name} (MCP server "${selectedHub.mcpServer}", ${selectedHub.url}, extensionConnected=${selectedHub.extensionConnected}${failoverUsed ? `, failed over from "${pref}"` : ''}) using ${suggestedTools.join(', ')} for native CDP/WebMCP speed and zero focus stealing.`
     : 'No local VionixAI Chrome Extension hubs (:17380-:17410) are currently online. Fall back to DI Drive Tier-1 UIA (desktop_ui_tree + desktop_invoke/desktop_set_value) or start a VionixAI Chrome Extension bridge.';
 
   return {
-    ...report,
+    ...sanitizeChromeFederationReport(report),
     shouldDelegateToChrome: Boolean(selectedHub),
-    selectedHub,
+    selectedHub: sanitizeChromeHubForOutput(selectedHub),
+    requestedBrand: pref,
+    failoverUsed,
     activeWindowIsBrowser,
     intent: intent || null,
     targetUrl: url || null,
@@ -595,6 +624,8 @@ module.exports = {
   normalizeChromeToolArgs,
   mapDomRectToScreen,
   resolveHubToken,
+  sanitizeChromeHubForOutput,
+  sanitizeChromeFederationReport,
   probeChromeHubs,
   adviseBrowserHandoff,
   callChromeTool,

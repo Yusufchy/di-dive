@@ -132,7 +132,7 @@ const TOOLS = Object.freeze([
         hwnd: { type: 'number', description: 'Optional target window HWND.' },
         titleContains: { type: 'string', description: 'Optional window title substring.' },
         processName: { type: 'string', description: 'Optional processName substring.' },
-        maxDepth: { type: 'integer', minimum: 1, maximum: 16, description: 'Maximum UIA traversal depth (default 8).' },
+        maxDepth: { type: 'integer', minimum: 1, maximum: 28, description: 'Maximum UIA traversal depth (default 8; 24 for browsers).' },
         maxElements: { type: 'integer', minimum: 10, maximum: 400, description: 'Maximum elements to collect (default 160).' },
         includeText: { type: 'boolean', description: 'Include non-interactive static Text nodes (default true).' }
       },
@@ -178,7 +178,11 @@ const TOOLS = Object.freeze([
       properties: {
         ref: { type: 'string', description: 'Cached UIA element ref (e.g. "u_3").' },
         name: { type: 'string', description: 'Element name substring if ref is omitted.' },
-        fallbackClick: { type: 'boolean', description: 'Fall back to coordinate click if UIA invoke patterns are absent (default true).' },
+        fallbackClick: { type: 'boolean', description: 'Fall back to coordinate click if UIA invoke patterns are absent (default true; forced false when noPhysicalMouse/backgroundOnly is enabled).' },
+        movePointer: { type: 'boolean', description: 'Move physical mouse cursor to ref before invoking (default false for zero-cursor background operation).' },
+        noPhysicalMouse: { type: 'boolean', description: 'Forbid physical mouse fallback; fail with PHYSICAL_MOUSE_REQUIRED instead of touching the cursor.' },
+        backgroundOnly: { type: 'boolean', description: 'Alias for noPhysicalMouse=true (background UIA pattern invocation only).' },
+        requireVirtualPointer: { type: 'boolean', description: 'Fail with VIRTUAL_POINTER_REQUIRED if DI Dive identified virtual pointer overlay (di-dive-vptr-1) is unavailable.' },
         smooth: { type: 'boolean', description: 'Use smooth cubic-Bezier motion if falling back to click (default true).' },
         confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
       },
@@ -202,6 +206,10 @@ const TOOLS = Object.freeze([
         ref: { type: 'string', description: 'Cached UIA element ref (e.g. "u_5").' },
         name: { type: 'string', description: 'Element name substring if ref is omitted.' },
         value: { type: 'string', description: 'Text value to set on the control.' },
+        movePointer: { type: 'boolean', description: 'Move physical mouse cursor to ref before setting value (default false for zero-cursor background operation).' },
+        noPhysicalMouse: { type: 'boolean', description: 'Forbid Focus+SendInput physical fallback; fail with PHYSICAL_MOUSE_REQUIRED if ValuePattern is unavailable.' },
+        backgroundOnly: { type: 'boolean', description: 'Alias for noPhysicalMouse=true.' },
+        requireVirtualPointer: { type: 'boolean', description: 'Fail with VIRTUAL_POINTER_REQUIRED if DI Dive identified virtual pointer overlay (di-dive-vptr-1) is unavailable.' },
         submit: { type: 'boolean', description: 'Press Enter after setting the value (default false).' },
         confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
       },
@@ -230,6 +238,10 @@ const TOOLS = Object.freeze([
         doubleClick: { type: 'boolean', description: 'Shorthand for clicks=2.' },
         smooth: { type: 'boolean', description: 'Smooth cubic-Bezier glide (default true).' },
         durationMs: { type: 'integer', minimum: 0, maximum: 2000, description: 'Glide duration in milliseconds (default 120).' },
+        takeoverGuard: { type: 'boolean', description: 'Abort and pause if human moves mouse during click (default true).' },
+        noPhysicalMouse: { type: 'boolean', description: 'Never move physical mouse: try UIA invoke for ref/name, otherwise fail with PHYSICAL_MOUSE_REQUIRED.' },
+        backgroundOnly: { type: 'boolean', description: 'Alias for noPhysicalMouse=true.' },
+        requireVirtualPointer: { type: 'boolean', description: 'Fail with VIRTUAL_POINTER_REQUIRED if DI Dive identified virtual pointer overlay (di-dive-vptr-1) is unavailable.' },
         visualHint: { type: 'boolean', description: 'Flash click-through Skydive ring at target (default true).' },
         confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
       },
@@ -256,6 +268,10 @@ const TOOLS = Object.freeze([
         smooth: { type: 'boolean', description: 'Use cubic-Bezier glide (default true).' },
         durationMs: { type: 'integer', minimum: 0, maximum: 2000, description: 'Glide duration ms (default 140).' },
         takeoverGuard: { type: 'boolean', description: 'Abort and pause if human moves mouse >80px (default true).' },
+        virtualOnly: { type: 'boolean', description: 'Glide only DI Dive identified virtual pointer overlay (di-dive-vptr-1) without touching the physical mouse.' },
+        noPhysicalMouse: { type: 'boolean', description: 'Fail with PHYSICAL_MOUSE_REQUIRED instead of moving physical mouse.' },
+        backgroundOnly: { type: 'boolean', description: 'Alias for noPhysicalMouse=true.' },
+        requireVirtualPointer: { type: 'boolean', description: 'Fail with VIRTUAL_POINTER_REQUIRED if DI Dive virtual pointer overlay is unavailable.' },
         confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
       },
       additionalProperties: false
@@ -281,6 +297,8 @@ const TOOLS = Object.freeze([
         toX: { type: 'integer', description: 'End physical X pixel.' },
         toY: { type: 'integer', description: 'End physical Y pixel.' },
         durationMs: { type: 'integer', minimum: 20, maximum: 3000, description: 'Drag glide duration ms (default 220).' },
+        noPhysicalMouse: { type: 'boolean', description: 'Fail with PHYSICAL_MOUSE_REQUIRED instead of moving physical mouse.' },
+        backgroundOnly: { type: 'boolean', description: 'Alias for noPhysicalMouse=true.' },
         confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
       },
       additionalProperties: false
@@ -349,6 +367,8 @@ const TOOLS = Object.freeze([
         x: { type: 'integer', description: 'Optional physical X pixel to position cursor before scrolling.' },
         y: { type: 'integer', description: 'Optional physical Y pixel to position cursor before scrolling.' },
         ref: { type: 'string', description: 'Optional UIA ref to scroll over.' },
+        noPhysicalMouse: { type: 'boolean', description: 'Fail with PHYSICAL_MOUSE_REQUIRED instead of sending physical mouse wheel input.' },
+        backgroundOnly: { type: 'boolean', description: 'Alias for noPhysicalMouse=true.' },
         confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
       },
       additionalProperties: false
@@ -574,6 +594,7 @@ const TOOLS = Object.freeze([
             'pause',
             'resume',
             'set_mode',
+            'set_input_mode',
             'clear_kill_switch',
             'dock_show',
             'dock_hide',
@@ -590,6 +611,15 @@ const TOOLS = Object.freeze([
           type: 'string',
           enum: ['auto', 'ask', 'read_only'],
           description: 'Autonomy mode to set when action="set_mode" (or combined with another action).'
+        },
+        inputMode: {
+          type: 'string',
+          enum: ['virtual_pointer', 'background_only', 'physical_allowed'],
+          description: 'Input path mode for action="set_input_mode". "virtual_pointer" requires DI Dive identified virtual mouse pointer (di-dive-vptr-1), forbids physical mouse takeover, and returns VIRTUAL_POINTER_REQUIRED or PHYSICAL_MOUSE_REQUIRED on missing capability.'
+        },
+        requireVirtualPointer: {
+          type: 'boolean',
+          description: 'Require DI Dive unique visible virtual mouse pointer (di-dive-vptr-1) for actions.'
         },
         host: {
           type: 'string',

@@ -6,7 +6,28 @@ const { spawn, execFileSync } = require('node:child_process');
 
 const root = path.join(__dirname, '..');
 const script = path.join(root, 'native', 'voice-engine.py');
-const model = path.join(root, 'assets', 'stt-small');
+
+function isValidWhisperModelDir(dirPath) {
+  if (!dirPath) return false;
+  return ['model.bin', 'config.json', 'tokenizer.json'].every((name) => {
+    try { return fs.statSync(path.join(dirPath, name)).size > 0; } catch { return false; }
+  });
+}
+
+function resolveLocalModelDir() {
+  const candidates = [
+    process.env.DI_DIVE_LOCAL_WHISPER_MODEL ? path.resolve(process.env.DI_DIVE_LOCAL_WHISPER_MODEL) : null,
+    path.join(root, 'assets', 'stt-large-v3-turbo'),
+    path.join(root, 'assets', 'stt-medium'),
+    path.join(root, 'assets', 'stt-small')
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    if (isValidWhisperModelDir(dir)) return dir;
+  }
+  return path.join(root, 'assets', 'stt-small');
+}
+
+const model = resolveLocalModelDir();
 
 const VOICE_STATES = Object.freeze({
   DISCONNECTED: 'DISCONNECTED',
@@ -122,9 +143,7 @@ function discoverPython() {
 }
 
 function localModelReady() {
-  return ['model.bin', 'config.json', 'tokenizer.json'].every((name) => {
-    try { return fs.statSync(path.join(model, name)).size > 0; } catch { return false; }
-  });
+  return isValidWhisperModelDir(resolveLocalModelDir());
 }
 
 // Persistent hot WASAPI + Silero VAD capture worker (eliminates 6.8s–14.0s cold Python import latency on Mic click;
@@ -241,6 +260,10 @@ function ensureCaptureWorker() {
         if (event.type === 'devices' && Array.isArray(event.devices)) _cachedDevices = event.devices;
         if (event.type === 'incomplete_audio') {
           setCaptureState(VOICE_STATES.FAILED, { error: event.message || 'Incomplete audio' });
+        } else if (event.type === 'no_speech') {
+          setCaptureState(VOICE_STATES.COMPLETED, { firstFrameReceived: false });
+        } else if (event.type === 'audio') {
+          setCaptureState(VOICE_STATES.TRANSCRIBING, { firstFrameReceived: true });
         }
         current.pending.settle(null, event);
       } else {
@@ -435,7 +458,8 @@ function stopLocalWorker() {
 function ensureWorker() {
   if (worker) return worker;
   const python = discoverPython();
-  const child = spawn(python, ['-u', script, 'worker', model], {
+  const activeModelDir = resolveLocalModelDir();
+  const child = spawn(python, ['-u', script, 'worker', activeModelDir], {
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe']
   });

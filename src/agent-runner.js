@@ -1,5 +1,6 @@
 const voiceEngine = require('./voice-engine');
 const { classifyVoiceInput } = require('./voice-policy');
+const { transcribeOpenAI } = require('./stream-transcription');
 const {markGeminiApiQuotaBlocked,isGeminiApiAvailable,recordProviderSuccess,recordProviderError}=require('./provider-health');
 const { parseGmailIntent, assessGmailNavigation } = require('./mail-intent');
 /**
@@ -37,6 +38,14 @@ const {
   compileOrchestratorPrompt,
   inspectToolOutputForSafetyStop
 } = require('./autonomous-orchestrator');
+const { compileExecutionContract } = require('./prompt-compiler');
+const {
+  detectUtteranceLanguage,
+  analyzeDiagnosticEvidence,
+  planAuthorizedWorkflow,
+  HostContextStore
+} = require('./diagnosis-workflow');
+const { auditCompletedTask } = require('./workflow-continuity');
 const { runSwarmOrchestration } = require('./swarm-engine');
 const { resolveUserFolder, getWorkspaceOverview } = require('./workspace-ops');
 
@@ -187,11 +196,17 @@ function detectLanguage(text, preferredLang = null) {
   if (/[\u3040-\u30FF]/.test(s)) return 'ja';
   if (/[\u4E00-\u9FFF]/.test(s)) return 'zh';
   if (/[\uAC00-\uD7AF]/.test(s)) return 'ko';
+  const inferred = detectUtteranceLanguage(s);
+  if (inferred && inferred !== 'en') return inferred;
   const pref = String(preferredLang || '').toLowerCase();
   if (pref && pref !== 'auto') {
     if (pref === 'bn' || pref.startsWith('bn-')) return 'bn';
     if (pref === 'hi' || pref.startsWith('hi-')) return 'hi';
+    if (pref === 'ur' || pref.startsWith('ur-')) return 'ur';
     if (pref === 'ar' || pref.startsWith('ar-')) return 'ar';
+    if (pref === 'es' || pref.startsWith('es-')) return 'es';
+    if (pref === 'fr' || pref.startsWith('fr-')) return 'fr';
+    if (pref === 'de' || pref.startsWith('de-')) return 'de';
   }
   return 'en';
 }
@@ -1775,20 +1790,29 @@ function parseHeardAndReply(rawOutput) {
 }
 
 function resolveRouterForHub(hub, { antigravityHost = null, useAntigravityHost = true, requestedHost = null } = {}) {
-  if (useAntigravityHost === false) return { router: null, activeHost: null };
+  if (useAntigravityHost === false) return { router: null, activeHost: null, hostDetail: null, validAgOverride: null };
   const validAgOverride = antigravityHost && typeof antigravityHost.sendToAntigravity === 'function' ? antigravityHost : null;
-  if (hub?.hostRouter && (hub.hostRouter.enabled || validAgOverride || requestedHost)) {
-    const activeHost = hub.hostRouter.resolveActiveHost({
-      requestedHost,
-      antigravityOverride: validAgOverride
-    });
-    return { router: hub.hostRouter, activeHost, validAgOverride };
+  const rawReq = requestedHost === null || requestedHost === undefined ? '' : String(requestedHost).trim();
+  const hasExplicitReq = rawReq.length > 0 && rawReq.toLowerCase() !== 'auto';
+  if (hub?.hostRouter && (hub.hostRouter.enabled || validAgOverride || hasExplicitReq)) {
+    const hostDetail = typeof hub.hostRouter.resolveActiveHostDetail === 'function'
+      ? hub.hostRouter.resolveActiveHostDetail({
+          requestedHost,
+          antigravityOverride: validAgOverride
+        })
+      : {
+          host: hub.hostRouter.resolveActiveHost({ requestedHost, antigravityOverride: validAgOverride }),
+          routingSource: 'legacy',
+          targetHost: null,
+          unavailableReason: null
+        };
+    return { router: hub.hostRouter, activeHost: hostDetail.host, hostDetail, validAgOverride };
   }
   const enabled = Boolean(validAgOverride) || Boolean(hub && hub.antigravityHostEnabled);
-  if (!enabled && !requestedHost) return { router: null, activeHost: null, validAgOverride: null };
+  if (!enabled && !hasExplicitReq) return { router: null, activeHost: null, hostDetail: null, validAgOverride: null };
   const router = new HostSessionRouter({ stateDir: hub?.stateDir || null, enabled: true });
-  const activeHost = router.resolveActiveHost({ requestedHost, antigravityOverride: validAgOverride });
-  return { router, activeHost, validAgOverride };
+  const hostDetail = router.resolveActiveHostDetail({ requestedHost, antigravityOverride: validAgOverride });
+  return { router, activeHost: hostDetail.host, hostDetail, validAgOverride };
 }
 
 function resolveGeminiKey(explicitKey) {
@@ -1884,6 +1908,9 @@ async function runNaturalCommand(
     antigravityHost,
     useAntigravityHost = true,
     host = null,
+    explicitApproval = false,
+    diagnosticEvidence = null,
+    skipClarificationGate = false,
     signal = null,
     voiceInput = null,
     correlationId = null,
@@ -2322,11 +2349,50 @@ async function runNaturalCommand(
 
   // Tier 1 (PRIMARY): Connected Local AI Host Agent Router (Antigravity, Claude Code, Codex, DeepSeek)
   // ZERO external API key required, prioritized ahead of ALL paid API keys!
-  const { router: hostRouter, activeHost, validAgOverride } = resolveRouterForHub(hub, {
+  const { router: hostRouter, activeHost, hostDetail, validAgOverride } = resolveRouterForHub(hub, {
     antigravityHost,
     useAntigravityHost,
     requestedHost: host
   });
+
+  // Fail honestly if user explicitly selected or docked a primary AI host that is currently offline/unavailable
+  // (NEVER silently execute on a different AI tool or cloud fallback!).
+  if (
+    hostDetail &&
+    !activeHost &&
+    hostDetail.targetHost &&
+    /unavailable|unsupported/i.test(String(hostDetail.routingSource || ''))
+  ) {
+    const reasonText =
+      hostDetail.unavailableReason ||
+      `Selected primary AI host "${hostDetail.targetHost}" is not ready.`;
+    emitHubActivity(hub, {
+      type: 'run_done',
+      runId,
+      mode: 'host_unavailable',
+      language,
+      ok: false,
+      durationMs: Date.now() - startedAll,
+      narration: reasonText
+    });
+    return {
+      ok: false,
+      hostUnavailable: true,
+      runId,
+      mode: 'host_unavailable',
+      activeHost: null,
+      targetHost: hostDetail.targetHost,
+      routingSource: hostDetail.routingSource,
+      language,
+      prompt: cleanPrompt,
+      durationMs: Date.now() - startedAll,
+      steps: [],
+      screenshot: null,
+      error: reasonText,
+      summary: reasonText,
+      replyText: reasonText
+    };
+  }
 
   if (hostRouter && activeHost && activeHost.ready) {
     const hostId = activeHost.id;
@@ -2335,6 +2401,202 @@ async function runNaturalCommand(
     const modelTag = `${hostId}-subscription`;
     const hostStart = Date.now();
     const hostSteps = [];
+    const contextStore =
+      hub && hub._hostContextStore instanceof HostContextStore
+        ? hub._hostContextStore
+        : (hub ? (hub._hostContextStore = new HostContextStore()) : null);
+
+    // Resolve pending clarification bound to the selected host if the user is answering our question
+    const clarificationMerge = contextStore
+      ? contextStore.resolvePendingClarification(hostId, cleanPrompt)
+      : { resolved: false, cancelled: false, mergedPrompt: cleanPrompt };
+    if (clarificationMerge.cancelled) {
+      const cancelMsg = isBn ? 'পূর্বের অস্পষ্ট নির্দেশটি বাতিল করা হয়েছে।' : 'Cancelled the pending clarification.';
+      return {
+        ok: true,
+        cancelled: true,
+        dispatched: false,
+        runId,
+        mode: 'clarification_cancelled',
+        activeHost: hostId,
+        activeHostLabel: hostLabel,
+        routingSource: hostDetail?.routingSource || 'selected_primary',
+        language,
+        prompt: cleanPrompt,
+        durationMs: Date.now() - startedAll,
+        steps: [],
+        summary: cancelMsg,
+        replyText: cancelMsg
+      };
+    }
+
+    const effectivePrompt = clarificationMerge.resolved ? clarificationMerge.mergedPrompt : cleanPrompt;
+    const recentTurnsForHost = contextStore
+      ? contextStore.getRecentTurnsForHost(hostId, 4)
+      : (Array.isArray(hub?._conversationMemory) ? hub._conversationMemory.slice(-4) : []);
+    const orchestratorContext = {
+      foregroundWindow: hub?._activeWindowCache?.win || null,
+      recentConversation: recentTurnsForHost
+    };
+    const orchestratorNorm = normalizeAndGroundUtterance(effectivePrompt, orchestratorContext);
+    const orchestratorPlan = deconstructExecutionPlan(orchestratorNorm, orchestratorContext);
+    const transcriptAudit = orchestratorNorm.transcriptAudit || null;
+    const executionContract = compileExecutionContract(effectivePrompt, {
+      memoryEngine: hub?.memoryEngine || null,
+      stateDir: hub?.stateDir || null,
+      foregroundWindow: orchestratorContext.foregroundWindow,
+      foregroundApp: orchestratorContext.foregroundWindow?.processName || '',
+      recentConversation: recentTurnsForHost
+    });
+
+    // Gate A: Safety / Prompt-Injection block before dispatch
+    if (executionContract.actionability === 'blocked_safety') {
+      const blockMsg = isBn
+        ? `নিরাপত্তা নীতির কারণে নির্দেশটি ব্লক করা হয়েছে: ${executionContract.reason || 'unsafe directive'}`
+        : `Blocked by safety policy: ${executionContract.reason || 'unsafe directive'}`;
+      emitHubActivity(hub, {
+        type: 'run_done',
+        runId,
+        mode: 'safety_blocked',
+        language,
+        ok: false,
+        durationMs: Date.now() - startedAll,
+        narration: blockMsg
+      });
+      return {
+        ok: false,
+        blocked: true,
+        dispatched: false,
+        runId,
+        mode: 'safety_blocked',
+        activeHost: hostId,
+        activeHostLabel: hostLabel,
+        routingSource: hostDetail?.routingSource || 'selected_primary',
+        language,
+        prompt: cleanPrompt,
+        normalizedCommand: orchestratorNorm.normalizedTranscript,
+        transcriptAudit,
+        durationMs: Date.now() - startedAll,
+        steps: [],
+        error: blockMsg,
+        summary: blockMsg,
+        replyText: blockMsg
+      };
+    }
+
+    // Gate B: Materially unclear intent -> ask 1 concise question in the user's language BEFORE dispatching or acting
+    if (
+      !skipClarificationGate &&
+      executionContract.actionability === 'clarify_required' &&
+      executionContract.clarificationQuestion
+    ) {
+      if (contextStore) {
+        contextStore.setPendingClarification(hostId, {
+          originalPrompt: cleanPrompt,
+          normalizedPrompt: orchestratorNorm.normalizedTranscript,
+          question: executionContract.clarificationQuestion,
+          domain: executionContract.domain
+        });
+      }
+      emitHubActivity(hub, {
+        type: 'run_done',
+        runId,
+        mode: 'clarification_required',
+        language,
+        ok: false,
+        durationMs: Date.now() - startedAll,
+        narration: executionContract.clarificationQuestion
+      });
+      return {
+        ok: false,
+        needsClarification: true,
+        clarificationRequired: true,
+        dispatched: false,
+        runId,
+        mode: 'clarification_required',
+        activeHost: hostId,
+        activeHostLabel: hostLabel,
+        routingSource: hostDetail?.routingSource || 'selected_primary',
+        language,
+        prompt: cleanPrompt,
+        normalizedCommand: orchestratorNorm.normalizedTranscript,
+        transcriptAudit,
+        clarificationQuestion: executionContract.clarificationQuestion,
+        reason: executionContract.reason || 'Materially unclear intent.',
+        contextPreserved: Boolean(contextStore),
+        durationMs: Date.now() - startedAll,
+        steps: [],
+        summary: executionContract.clarificationQuestion,
+        replyText: executionContract.clarificationQuestion
+      };
+    }
+
+    // Gate C: Preserve user authorization for irreversible/mutating actions under read_only or ask modes
+    const hubMode = String(hub?.autonomyMode || 'auto').toLowerCase();
+    if (
+      executionContract.actionability === 'confirm_required' &&
+      (hubMode === 'read_only' || (hubMode === 'ask' && explicitApproval !== true))
+    ) {
+      const isReadOnly = hubMode === 'read_only';
+      const gateMsg = isReadOnly
+        ? (isBn
+            ? 'বর্তমান মোড Read-Only; কোনো পরিবর্তন বা পাঠানো/পাবলিশের আগে অনুমতি মোড পরিবর্তন করুন।'
+            : 'Blocked in Read-Only mode; switch permission mode before executing mutating or outbound actions.')
+        : (isBn
+            ? `এই কাজটি চালানোর আগে আপনার স্পষ্ট অনুমোদন প্রয়োজন (${executionContract.domain})। নিশ্চিত করলে চালানো হবে।`
+            : `Explicit confirmation is required in Ask mode before running this ${executionContract.domain} action.`);
+      emitHubActivity(hub, {
+        type: 'run_done',
+        runId,
+        mode: isReadOnly ? 'read_only_blocked' : 'confirmation_required',
+        language,
+        ok: false,
+        durationMs: Date.now() - startedAll,
+        narration: gateMsg
+      });
+      return {
+        ok: false,
+        blocked: isReadOnly,
+        blockedByAutonomy: isReadOnly,
+        confirmationRequired: !isReadOnly,
+        dispatched: false,
+        runId,
+        mode: isReadOnly ? 'read_only_blocked' : 'confirmation_required',
+        activeHost: hostId,
+        activeHostLabel: hostLabel,
+        routingSource: hostDetail?.routingSource || 'selected_primary',
+        language,
+        prompt: cleanPrompt,
+        normalizedCommand: orchestratorNorm.normalizedTranscript,
+        transcriptAudit,
+        executionContract,
+        contextPreserved: Boolean(contextStore),
+        durationMs: Date.now() - startedAll,
+        steps: [],
+        summary: gateMsg,
+        replyText: gateMsg
+      };
+    }
+
+    // Evidence-first diagnosis context when the user reports a PC/browser/voice problem
+    let diagnosisReport = null;
+    let workflowPlan = null;
+    if (executionContract.diagnosis?.isProblemReport) {
+      if (diagnosticEvidence && typeof diagnosticEvidence === 'object') {
+        diagnosisReport = analyzeDiagnosticEvidence(executionContract.diagnosis.category, diagnosticEvidence);
+        contextStore?.recordDiagnosis(hostId, diagnosisReport);
+      } else {
+        const prevDiag = contextStore?.getHostState(hostId)?.lastDiagnosis || null;
+        if (prevDiag && prevDiag.category === executionContract.diagnosis.category) {
+          diagnosisReport = prevDiag;
+        }
+      }
+      workflowPlan = planAuthorizedWorkflow({
+        goal: effectivePrompt,
+        diagnosis: diagnosisReport,
+        language
+      });
+    }
 
     emitHubActivity(hub, {
       type: 'run_start',
@@ -2342,7 +2604,7 @@ async function runNaturalCommand(
       mode: modeTag,
       model: modelTag,
       language,
-      prompt: cleanPrompt,
+      prompt: effectivePrompt,
       narration: isBn
         ? `${hostLabel} লোকাল সাবস্ক্রিপশন দিয়ে কাজ করছি...`
         : `Executing via connected ${hostLabel} local subscription...`
@@ -2356,12 +2618,9 @@ async function runNaturalCommand(
     }).catch(() => {});
 
     const liveDesktopCtx = await collectFastDesktopContext(hub, 32);
-    const orchestratorContext = {
-      foregroundWindow: hub?._activeWindowCache?.win || null,
-      recentConversation: Array.isArray(hub?._conversationMemory) ? hub._conversationMemory.slice(-4) : []
-    };
-    const orchestratorNorm = normalizeAndGroundUtterance(cleanPrompt, orchestratorContext);
-    const orchestratorPlan = deconstructExecutionPlan(orchestratorNorm, orchestratorContext);
+    const hostContextBlock = contextStore
+      ? contextStore.buildHostContextBlock(hostId, { foregroundWindow: orchestratorContext.foregroundWindow })
+      : '';
     const commandDeadline = effectiveDeadline || createCommandDeadline(DEFAULT_COMMAND_TTL_MS);
     if (isCommandExpired(commandDeadline, Date.now())) {
       trace('TASK_CANCELLED', { component: 'freshness_gate', result: 'stale_command_expired', durationMs: Date.now() - startedAll });
@@ -2397,6 +2656,8 @@ async function runNaturalCommand(
       normalizedState: orchestratorNorm,
       plan: orchestratorPlan,
       liveDesktopCtx,
+      hostContextBlock,
+      diagnosisReport,
       deadline: commandDeadline,
       runtime: liveRuntime,
       stateDir: hub?.stateDir || null,
@@ -2429,7 +2690,8 @@ async function runNaturalCommand(
         prompt: framedPrompt,
         hostId,
         conversationId: hostId === 'antigravity' ? (hub?._antigravityConversationId || null) : null,
-        autonomyMode: hub?.autonomyMode || 'auto',
+        autonomyMode: hub?.autonomyMode,
+        hubPort: Number(hub?.port) > 0 ? Number(hub.port) : null,
         model,
         timeoutMs: 45000,
         signal,
@@ -2574,12 +2836,23 @@ async function runNaturalCommand(
       if (hub) {
         if (!Array.isArray(hub._conversationMemory)) hub._conversationMemory = [];
         hub._conversationMemory.push({
-          user: cleanPrompt.slice(0, 240),
+          user: effectivePrompt.slice(0, 240),
           assistant: reply.slice(0, 240)
         });
         if (hub._conversationMemory.length > 8) {
           hub._conversationMemory.splice(0, hub._conversationMemory.length - 8);
         }
+      }
+      if (contextStore) {
+        contextStore.recordTurn(hostId, {
+          rawTranscript: cleanPrompt,
+          correctedTranscript: orchestratorNorm.normalizedTranscript,
+          reply,
+          intent: executionContract.domain,
+          domain: executionContract.domain,
+          outcome: 'verified',
+          activeWindow: orchestratorContext.foregroundWindow?.title || ''
+        });
       }
 
       if (typeof hub?._recordAuditEntry === 'function') {
@@ -2618,12 +2891,19 @@ async function runNaturalCommand(
         runId,
         mode: modeTag,
         activeHost: hostId,
+        activeHostLabel: hostLabel,
+        routingSource: hostDetail?.routingSource || 'selected_primary',
         hostTurns: 1,
         model: modelTag,
         conversationId: hostRes?.conversationId || null,
         language,
         prompt: cleanPrompt,
         normalizedCommand: orchestratorNorm.normalizedTranscript,
+        transcriptAudit,
+        contextPreserved: Boolean(contextStore),
+        clarificationResolved: Boolean(clarificationMerge.resolved),
+        ...(diagnosisReport ? { diagnosis: diagnosisReport } : (executionContract.diagnosis?.isProblemReport ? { diagnosis: executionContract.diagnosis } : {})),
+        ...(workflowPlan ? { workflowPlan } : {}),
         orchestratorPlan,
         durationMs: totalDurationMs,
         steps: hostSteps.length
@@ -2641,7 +2921,18 @@ async function runNaturalCommand(
             ],
         screenshot: null,
         summary: reply,
-        replyText: reply
+        replyText: reply,
+        selfReview: auditCompletedTask({
+          instruction: cleanPrompt,
+          result: {
+            ok: true,
+            status: verifiedReceipt?.status || 'verified',
+            executionReceipt: verifiedReceipt,
+            summary: reply,
+            steps: hostSteps
+          },
+          autonomyMode: hub?.autonomyMode || 'read_only'
+        })
       };
     } catch (hostErr) {
       if (hub && hostId === 'antigravity') {
@@ -3258,11 +3549,38 @@ async function runVoiceAudioCommand(
   signal?.throwIfAborted();
 
   // Resolve connected Local AI Host FIRST — ZERO external API key may block or delay voice commands!
-  const { router: hostRouter, activeHost, validAgOverride } = resolveRouterForHub(hub, {
+  const { router: hostRouter, activeHost, hostDetail, validAgOverride } = resolveRouterForHub(hub, {
     antigravityHost,
     useAntigravityHost,
     requestedHost: host
   });
+
+  // Fail honestly when an explicitly selected or docked primary AI host is offline/unavailable.
+  if (
+    hostDetail &&
+    !activeHost &&
+    hostDetail.targetHost &&
+    /unavailable|unsupported/i.test(String(hostDetail.routingSource || ''))
+  ) {
+    const reasonText =
+      hostDetail.unavailableReason ||
+      `Selected primary AI host "${hostDetail.targetHost}" is not ready.`;
+    trace('TASK_FAILED', { component: 'host_router', provider: hostDetail.targetHost, result: hostDetail.routingSource, error: reasonText });
+    return {
+      ok: false,
+      hostUnavailable: true,
+      runId,
+      mode: 'host_unavailable',
+      activeHost: null,
+      targetHost: hostDetail.targetHost,
+      routingSource: hostDetail.routingSource,
+      durationMs: Date.now() - startedAll,
+      steps: [],
+      error: reasonText,
+      summary: reasonText,
+      replyText: reasonText
+    };
+  }
 
   // =========================================================================
   // PATH A: SINGLE-PASS NATIVE MULTIMODAL AUDIO EXECUTION (supportsAudioInput: true -> Antigravity)
@@ -3440,12 +3758,20 @@ async function runVoiceAudioCommand(
       stateDir: hub?.stateDir || null,
       tools: TOOLS
     };
+    const agContextStore =
+      hub && hub._hostContextStore instanceof HostContextStore
+        ? hub._hostContextStore
+        : (hub ? (hub._hostContextStore = new HostContextStore()) : null);
+    const agHostContextBlock = agContextStore
+      ? agContextStore.buildHostContextBlock('antigravity', { foregroundWindow: hub?._activeWindowCache?.win || null })
+      : '';
     const singlePassPrompt = compileOrchestratorPrompt({
       mode: 'audio',
       clipPath: normalizedPath,
       preTranscript,
       normalizedState: preNormalizedState,
       liveDesktopCtx,
+      hostContextBlock: agHostContextBlock,
       isExplicit,
       deadline: audioDeadline,
       runtime: liveAudioRuntime,
@@ -3469,7 +3795,8 @@ async function runVoiceAudioCommand(
         prompt: singlePassPrompt,
         hostId: 'antigravity',
         conversationId: hub?._antigravityConversationId || null,
-        autonomyMode: hub?.autonomyMode || 'auto',
+        autonomyMode: hub?.autonomyMode,
+        hubPort: Number(hub?.port) > 0 ? Number(hub.port) : null,
         model,
         timeoutMs: 45000,
         signal,
@@ -3651,6 +3978,17 @@ async function runVoiceAudioCommand(
           hub._conversationMemory.splice(0, hub._conversationMemory.length - 8);
         }
       }
+      if (agContextStore) {
+        agContextStore.recordTurn('antigravity', {
+          rawTranscript: resolvedTranscript || '[Spoken voice command]',
+          correctedTranscript: postNorm ? postNorm.normalizedTranscript : (resolvedTranscript || '[Spoken voice command]'),
+          reply: finalReply,
+          intent: 'voice_multimodal',
+          domain: 'voice_multimodal',
+          outcome: 'verified',
+          activeWindow: hub?._activeWindowCache?.win?.title || ''
+        });
+      }
 
       if (typeof hub?._recordAuditEntry === 'function') {
         hub._recordAuditEntry({
@@ -3685,6 +4023,8 @@ async function runVoiceAudioCommand(
         runId,
         mode: 'antigravity_host',
         activeHost: 'antigravity',
+        activeHostLabel: 'Antigravity',
+        routingSource: hostDetail?.routingSource || 'auto_priority',
         hostTurns: 1,
         voiceEngine: preTranscript ? 'local_whisper_pretranscribed_antigravity' : 'antigravity_multimodal_direct',
         model: 'antigravity-subscription',
@@ -3726,32 +4066,162 @@ async function runVoiceAudioCommand(
   }
 
   // =========================================================================
-  // PATH B: PRE-WARMED LOCAL STT CONDUIT FOR TEXT-ONLY LOCAL HOSTS (Claude Code, Codex, DeepSeek)
-  // Zero external API key! Uses pre-warmed Faster-Whisper -> 1 single host turn!
+  // PATH B: TEXT-ONLY LOCAL HOSTS (Claude Code, Codex, DeepSeek)
+  // 1) Try fast pre-warmed Faster-Whisper locally first (offline <2s for clear English).
+  // 2) When local small model rejects Bengali/multilingual audio (wrong script, loop, low confidence)
+  //    or fails, automatically fall back to multimodal Gemini REST STT / OpenAI Whisper if configured,
+  //    then dispatch the clean transcript to the user's selected primary host (`activeHost.id`).
+  // 3) Never die silently: always emit explicit pipeline diagnostics & honest actionable reason.
   // =========================================================================
   if (hostRouter && activeHost && activeHost.ready && !activeHost.supportsAudioInput) {
-    if (!voiceEngine.localModelReady()) {
-      throw new Error(`${activeHost.label} is text-only and local Faster-Whisper model (assets/stt-small) is not installed.`);
+    const resolvedGeminiKey = resolveGeminiKey(apiKey);
+    const resolvedOpenAiKey = String(process.env.OPENAI_API_KEY || '').trim();
+    const canLocalStt = Boolean(!skipTranscriptionProviders && voiceEngine.localModelReady());
+    const canGeminiStt = Boolean(!skipTranscriptionProviders && resolvedGeminiKey && isGeminiApiAvailable());
+    const canOpenAiStt = Boolean(!skipTranscriptionProviders && resolvedOpenAiKey);
+
+    if (!canLocalStt && !canGeminiStt && !canOpenAiStt) {
+      const noSttMsg = `${activeHost.label} is text-only and no speech-to-text engine is available (local model missing and no GEMINI_API_KEY/OPENAI_API_KEY configured).`;
+      trace('TASK_FAILED', { component: 'stt', provider: activeHost.id, result: 'stt_unavailable', error: noSttMsg });
+      throw new Error(noSttMsg);
     }
-    trace('TRANSCRIPTION_STARTED', { component: 'local_whisper', provider: 'local_whisper', result: 'ok' });
-    const hintArg = lang && lang !== 'auto' ? String(lang).slice(0, 2) : 'auto';
-    const trans = await voiceEngine.voiceProcess('transcribe', {
-      audioBase64: cleanB64,
-      signal,
-      languageHint: hintArg
-    }).promise;
+
+    let trans = null;
+    let sttProvider = 'local_whisper';
+    let localRejection = null;
+    const providerErrors = [];
+
+    if (canLocalStt) {
+      trace('TRANSCRIPTION_STARTED', { component: 'local_whisper', provider: 'local_whisper', result: 'ok' });
+      const hintArg = lang && lang !== 'auto' ? String(lang).slice(0, 2) : 'auto';
+      try {
+        const localTrans = await voiceEngine.voiceProcess('transcribe', {
+          audioBase64: cleanB64,
+          signal,
+          languageHint: hintArg
+        }).promise;
+        const localText = String(localTrans?.transcript || '').trim();
+        if (localText && !localTrans?.lowQuality) {
+          trans = localTrans;
+          sttProvider = 'local_whisper';
+          recordProviderSuccess('local_whisper');
+        } else {
+          localRejection = {
+            lowQuality: Boolean(localTrans?.lowQuality),
+            reason: String(localTrans?.reason || (localText ? 'low_quality' : 'empty_transcript')),
+            detectedLang: localTrans?.detectedLang || null,
+            languageProbability: localTrans?.languageProbability ?? null
+          };
+          const rejErr = new Error(`Local Whisper rejected speech (${localRejection.reason}${localRejection.detectedLang ? `, lang=${localRejection.detectedLang}` : ''})`);
+          providerErrors.push(rejErr.message);
+          if (localTrans?.lowQuality) {
+            recordProviderError('local_whisper', rejErr);
+          }
+          trace('TRANSCRIPTION_FALLBACK', {
+            component: 'local_whisper',
+            provider: 'local_whisper',
+            result: localRejection.reason,
+            error: rejErr.message
+          });
+        }
+      } catch (localErr) {
+        if (signal?.aborted) throw localErr;
+        const msg = redactSecrets(localErr?.message || String(localErr));
+        localRejection = { lowQuality: true, reason: 'local_whisper_error', detectedLang: null };
+        providerErrors.push(`local_whisper: ${msg}`);
+        recordProviderError('local_whisper', localErr);
+        trace('TRANSCRIPTION_FALLBACK', {
+          component: 'local_whisper',
+          provider: 'local_whisper',
+          result: 'local_whisper_error',
+          error: msg
+        });
+      }
+    }
+
+    if (!trans && canGeminiStt) {
+      trace('TRANSCRIPTION_STARTED', { component: 'gemini_audio_rest', provider: 'gemini_rest', result: 'ok' });
+      try {
+        const gTrans = await transcribeAudioAutoLang({
+          audioBase64: cleanB64,
+          mimeType: cleanMime,
+          apiKey: resolvedGeminiKey,
+          signal,
+          fetchImpl
+        });
+        if (String(gTrans?.transcript || '').trim()) {
+          trans = gTrans;
+          sttProvider = 'gemini_audio_rest';
+          recordProviderSuccess('gemini_rest');
+        } else {
+          providerErrors.push('gemini_rest: empty_transcript');
+        }
+      } catch (gErr) {
+        if (signal?.aborted) throw gErr;
+        const msg = redactSecrets(gErr?.message || String(gErr));
+        providerErrors.push(`gemini_rest: ${msg}`);
+        recordProviderError('gemini_rest', gErr);
+      }
+    }
+
+    if (!trans && canOpenAiStt) {
+      trace('TRANSCRIPTION_STARTED', { component: 'openai_whisper', provider: 'openai_rest', result: 'ok' });
+      try {
+        const oTrans = await transcribeOpenAI({
+          audioBase64: cleanB64,
+          apiKey: resolvedOpenAiKey,
+          signal,
+          fetchImpl
+        });
+        if (String(oTrans?.transcript || '').trim()) {
+          trans = oTrans;
+          sttProvider = 'openai_whisper';
+          recordProviderSuccess('openai_rest');
+        } else {
+          providerErrors.push('openai_rest: empty_transcript');
+        }
+      } catch (oErr) {
+        if (signal?.aborted) throw oErr;
+        const msg = redactSecrets(oErr?.message || String(oErr));
+        providerErrors.push(`openai_rest: ${msg}`);
+        recordProviderError('openai_rest', oErr);
+      }
+    }
+
     const transcript = String(trans?.transcript || '').trim();
     if (!transcript) {
+      const rejReason = localRejection?.reason || 'no_speech';
+      const isBnScriptFail = /script_mismatch_for_bn|low_lang_confidence|repetition_loop|high_compression_ratio/i.test(rejReason);
+      const failureSummary = isBnScriptFail
+        ? `Local Whisper could not accurately transcribe non-English/Bengali speech for ${activeHost.label} (${rejReason}). Switch primary host to Antigravity for zero-key Bengali voice, or ensure GEMINI_API_KEY is available to the hub.`
+        : (localRejection?.lowQuality
+            ? `Unclear audio rejected by speech recognizer (${rejReason}). Please speak clearly.`
+            : 'No speech detected.');
+      trace(localRejection?.lowQuality ? 'TASK_FAILED' : 'TASK_CANCELLED', {
+        component: 'stt',
+        provider: sttProvider,
+        result: rejReason,
+        error: providerErrors.join(' | ') || failureSummary,
+        durationMs: Date.now() - startedAll
+      });
       return {
         ok: false,
         ignored: true,
+        transcriptionFailed: Boolean(localRejection?.lowQuality),
+        reason: rejReason,
+        lowQualityReason: localRejection?.reason || null,
+        detectedLang: localRejection?.detectedLang || null,
+        providerErrors,
         activeHost: activeHost.id,
-        voiceEngine: 'local_whisper',
-        summary: trans?.lowQuality ? 'Unclear audio ignored. Please speak clearly.' : 'No speech detected.'
+        activeHostLabel: activeHost.label || activeHost.id,
+        routingSource: hostDetail?.routingSource || 'selected_primary',
+        voiceEngine: sttProvider,
+        summary: failureSummary,
+        replyText: failureSummary
       };
     }
-    recordProviderSuccess('local_whisper');
-    trace('FINAL_TRANSCRIPT_RECEIVED', { component: 'local_whisper', provider: 'local_whisper', result: 'ok' });
+
+    trace('FINAL_TRANSCRIPT_RECEIVED', { component: sttProvider, provider: sttProvider, result: 'ok' });
     signal?.throwIfAborted();
     const cmdRes = await runNaturalCommand(hub, {
       prompt: transcript,
@@ -3766,7 +4236,9 @@ async function runVoiceAudioCommand(
     return {
       ...cmdRes,
       activeHost: activeHost.id,
-      voiceEngine: 'local_whisper_to_' + activeHost.id,
+      activeHostLabel: activeHost.label || activeHost.id,
+      routingSource: hostDetail?.routingSource || cmdRes?.routingSource || 'selected_primary',
+      voiceEngine: sttProvider + '_to_' + activeHost.id,
       transcript,
       correctedTranscript: correctVoice(transcript),
       detectedLang: trans.detectedLang,

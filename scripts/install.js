@@ -637,45 +637,186 @@ if (require.main === module) {
   }
 }
 
-function isHostTargetConnected(host) {
-  try {
-    if (host.format === 'json') {
-      if (!fs.existsSync(host.configPath)) return false;
-      const raw = fs.readFileSync(host.configPath, 'utf8').replace(/^\uFEFF/, '').trim();
-      if (!raw) return false;
-      const parsed = JSON.parse(raw);
-      const bucket = parsed && parsed[host.rootKey || 'mcpServers'];
-      return Boolean(bucket && typeof bucket === 'object' && bucket['di-drive']);
+function commandExistsOnSystem(cmd, env = process.env, platform = process.platform) {
+  const clean = String(cmd || '').trim().replace(/^"(.*)"$/, '$1');
+  if (!clean) return false;
+  if (path.isAbsolute(clean) || /[\\/]/.test(clean)) {
+    return fs.existsSync(clean);
+  }
+  const pathVar = String(env.PATH || env.Path || process.env.PATH || process.env.Path || '');
+  const dirs = pathVar.split(path.delimiter).filter(Boolean);
+  const exts =
+    platform === 'win32'
+      ? ['', ...String(env.PATHEXT || process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)]
+      : [''];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, clean.toLowerCase().endsWith(ext.toLowerCase()) ? clean : `${clean}${ext}`);
+      try {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          return true;
+        }
+      } catch (_e) {}
     }
-    if (host.format === 'codex') {
-      const tomlOk =
-        fs.existsSync(host.tomlPath) &&
-        /\[mcp_servers\.(?:"di-drive"|di-drive)\]/i.test(fs.readFileSync(host.tomlPath, 'utf8'));
-      let jsonOk = false;
-      if (fs.existsSync(host.jsonPath)) {
-        const parsed = JSON.parse(fs.readFileSync(host.jsonPath, 'utf8').replace(/^\uFEFF/, '').trim() || '{}');
-        jsonOk = Boolean(parsed?.mcpServers?.['di-drive']);
-      }
-      return tomlOk || jsonOk;
-    }
-    if (host.format === 'deepseek-yaml') {
-      const paths = Array.isArray(host.allConfigPaths) ? host.allConfigPaths : [host.configPath];
-      return paths.some(
-        (p) => fs.existsSync(p) && /id:\s*mcp-di-drive\b|serverName:\s*di-drive\b/.test(fs.readFileSync(p, 'utf8'))
-      );
-    }
-  } catch (_e) {}
+  }
   return false;
 }
 
-function listHostConnectorStatuses({ homeDir = os.homedir(), env = process.env, platform = process.platform, pairedHost = 'auto' } = {}) {
-  const targets = getHostTargets(homeDir, env, platform);
+function normalizePathForCompare(p) {
+  if (!p) return '';
+  const resolved = path.resolve(String(p));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function inspectHostTargetStatus(host, { env = process.env, platform = process.platform, rootDir = ROOT } = {}) {
+  const expectedServerPath = normalizePathForCompare(path.resolve(rootDir, 'src', 'mcp-server.js'));
+  const base = {
+    configured: false,
+    disabled: false,
+    command: null,
+    commandExists: false,
+    args: [],
+    entrypointPath: null,
+    entrypointExists: false,
+    pointsToCurrentRoot: false,
+    issues: [],
+    connectionBasis: 'not_configured'
+  };
+
+  try {
+    if (host.format === 'json') {
+      if (!fs.existsSync(host.configPath)) return base;
+      const raw = fs.readFileSync(host.configPath, 'utf8').replace(/^\uFEFF/, '').trim();
+      if (!raw) return base;
+      const parsed = JSON.parse(raw);
+      const bucket = parsed && parsed[host.rootKey || 'mcpServers'];
+      const entry = bucket && typeof bucket === 'object' ? bucket['di-drive'] : null;
+      if (!entry || typeof entry !== 'object') return base;
+      base.configured = true;
+      base.disabled = Boolean(entry.disabled === true || entry.enabled === false);
+      base.command = typeof entry.command === 'string' ? entry.command.trim() : null;
+      base.args = Array.isArray(entry.args) ? entry.args.map((a) => String(a)) : [];
+      base.entrypointPath = base.args[0] || null;
+      base.commandExists = commandExistsOnSystem(base.command, env, platform);
+      base.entrypointExists = Boolean(base.entrypointPath && fs.existsSync(base.entrypointPath));
+      base.pointsToCurrentRoot = Boolean(
+        base.entrypointPath && normalizePathForCompare(base.entrypointPath) === expectedServerPath
+      );
+    } else if (host.format === 'codex') {
+      let foundBlock = null;
+      if (fs.existsSync(host.tomlPath)) {
+        const tomlText = fs.readFileSync(host.tomlPath, 'utf8');
+        const m = tomlText.match(/\[mcp_servers\.(?:"di-drive"|di-drive)\][\s\S]*?(?=\r?\n\[|$)/i);
+        if (m) foundBlock = m[0];
+      }
+      if (foundBlock) {
+        base.configured = true;
+        base.disabled = /^\s*enabled\s*=\s*false\b/im.test(foundBlock);
+        const cmdM = foundBlock.match(/^\s*command\s*=\s*"([^"]+)"/im);
+        const argsM = foundBlock.match(/^\s*args\s*=\s*\[([^\]]*)\]/im);
+        base.command = cmdM ? cmdM[1].replace(/\\\\/g, '\\').replace(/\\"/g, '"') : null;
+        if (argsM) {
+          const parsedArgs = [];
+          for (const am of argsM[1].matchAll(/"([^"]+)"/g)) {
+            parsedArgs.push(am[1].replace(/\\\\/g, '\\').replace(/\\"/g, '"'));
+          }
+          base.args = parsedArgs;
+        }
+        base.entrypointPath = base.args[0] || null;
+        base.commandExists = commandExistsOnSystem(base.command, env, platform);
+        base.entrypointExists = Boolean(base.entrypointPath && fs.existsSync(base.entrypointPath));
+        base.pointsToCurrentRoot = Boolean(
+          base.entrypointPath && normalizePathForCompare(base.entrypointPath) === expectedServerPath
+        );
+      } else if (fs.existsSync(host.jsonPath)) {
+        const parsed = JSON.parse(fs.readFileSync(host.jsonPath, 'utf8').replace(/^\uFEFF/, '').trim() || '{}');
+        const entry = parsed?.mcpServers?.['di-drive'];
+        if (entry && typeof entry === 'object') {
+          base.configured = true;
+          base.disabled = Boolean(entry.disabled === true || entry.enabled === false);
+          base.command = typeof entry.command === 'string' ? entry.command.trim() : null;
+          base.args = Array.isArray(entry.args) ? entry.args.map((a) => String(a)) : [];
+          base.entrypointPath = base.args[0] || null;
+          base.commandExists = commandExistsOnSystem(base.command, env, platform);
+          base.entrypointExists = Boolean(base.entrypointPath && fs.existsSync(base.entrypointPath));
+          base.pointsToCurrentRoot = Boolean(
+            base.entrypointPath && normalizePathForCompare(base.entrypointPath) === expectedServerPath
+          );
+        }
+      }
+    } else if (host.format === 'deepseek-yaml') {
+      const paths = Array.isArray(host.allConfigPaths) ? host.allConfigPaths : [host.configPath];
+      for (const p of paths) {
+        if (!fs.existsSync(p)) continue;
+        const txt = fs.readFileSync(p, 'utf8');
+        const m =
+          txt.match(/# >>> di-drive mcp start >>>[\s\S]*?# <<< di-drive mcp end <<</) ||
+          txt.match(/- id:\s*mcp-di-drive\b[\s\S]{0,500}/);
+        if (!m) continue;
+        const block = m[0];
+        base.configured = true;
+        base.disabled = /^\s*enabled:\s*false\b/im.test(block);
+        const cmdM = block.match(/^\s*command:\s*"?([^"\r\n]+)"?/im);
+        const argM = block.match(/^\s*-\s*"?([^"\r\n]*mcp-server\.js[^"\r\n]*)"?/im);
+        base.command = cmdM ? cmdM[1].replace(/\\\\/g, '\\').replace(/\\"/g, '"').trim() : null;
+        base.args = argM ? [argM[1].replace(/\\\\/g, '\\').replace(/\\"/g, '"').trim()] : [];
+        base.entrypointPath = base.args[0] || null;
+        base.commandExists = commandExistsOnSystem(base.command, env, platform);
+        base.entrypointExists = Boolean(base.entrypointPath && fs.existsSync(base.entrypointPath));
+        base.pointsToCurrentRoot = Boolean(
+          base.entrypointPath && normalizePathForCompare(base.entrypointPath) === expectedServerPath
+        );
+        break;
+      }
+    }
+  } catch (err) {
+    base.issues.push(`config_parse_error: ${err.message}`);
+  }
+
+  if (base.configured) {
+    if (base.disabled) base.issues.push('server_disabled_in_config');
+    if (!base.command) base.issues.push('missing_command');
+    else if (!base.commandExists) base.issues.push(`command_not_found:${base.command}`);
+    if (!base.entrypointPath) base.issues.push('missing_mcp_server_arg');
+    else if (!base.entrypointExists) base.issues.push(`entrypoint_not_found:${base.entrypointPath}`);
+    base.connectionBasis = base.disabled
+      ? 'disabled'
+      : base.issues.length === 0
+        ? 'config_verified_only'
+        : 'config_broken';
+  }
+  return base;
+}
+
+function isHostTargetConnected(host, opts = {}) {
+  const info = inspectHostTargetStatus(host, opts);
+  return Boolean(info.configured && !info.disabled && info.commandExists && info.entrypointExists);
+}
+
+function listHostConnectorStatuses({ homeDir = os.homedir(), env = process.env, platform = process.platform, pairedHost = 'auto', rootDir = ROOT } = {}) {
+  const targets = getHostTargets(homeDir, env, platform, { rootDir });
   const normalizedPaired = String(pairedHost || 'auto').toLowerCase();
   return targets.mcpConfigs
     .filter((h) => h.id !== 'antigravity-legacy')
     .map((h) => {
       const detected = Boolean(h.detect());
-      const connected = detected && isHostTargetConnected(h);
+      const info = detected
+        ? inspectHostTargetStatus(h, { env, platform, rootDir })
+        : {
+            configured: false,
+            disabled: false,
+            command: null,
+            commandExists: false,
+            args: [],
+            entrypointPath: null,
+            entrypointExists: false,
+            pointsToCurrentRoot: false,
+            issues: [],
+            connectionBasis: 'not_configured'
+          };
+      const connected = Boolean(
+        detected && info.configured && !info.disabled && info.commandExists && info.entrypointExists
+      );
       const paired =
         normalizedPaired === h.id ||
         (normalizedPaired === 'claude' && (h.id === 'claude-code' || h.id === 'claude-desktop')) ||
@@ -685,6 +826,16 @@ function listHostConnectorStatuses({ homeDir = os.homedir(), env = process.env, 
         id: h.id,
         label: h.label,
         detected,
+        configured: info.configured,
+        disabled: info.disabled,
+        command: info.command,
+        commandExists: info.commandExists,
+        args: info.args,
+        entrypointPath: info.entrypointPath,
+        entrypointExists: info.entrypointExists,
+        pointsToCurrentRoot: info.pointsToCurrentRoot,
+        issues: info.issues,
+        connectionBasis: info.connectionBasis,
         connected,
         paired,
         configPath: h.configPath || h.tomlPath || h.parentDir
@@ -759,6 +910,7 @@ module.exports = {
   resolveBundledNodePath,
   resolveNodeCommand,
   getHostTargets,
+  inspectHostTargetStatus,
   listHostConnectorStatuses,
   connectHostTarget,
   discoverDeepSeekProfiles,

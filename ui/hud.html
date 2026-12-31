@@ -1237,7 +1237,7 @@
           <button type="button" id="btnToggleHandsFree" class="subtle-btn" aria-pressed="false" aria-label="Continuous listening requires DI Dive wake phrase / ডিআই ডাইভ বলে শুরু করুন">
             Continuous: OFF
           </button>
-        </div><p class="setting-help">Continuous listening requires the DI Dive wake phrase.</p></section><section class="glass-panel settings-card"><h3>Permission mode</h3><p>Auto runs permitted actions. Ask requests approval. Read-only prevents changes.</p><div class="mode-group" role="group" aria-label="Autonomy Mode">
+        </div><div class="row-wrap" style="margin-top:8px"><label for="settingsHostSelect">Primary AI Tool (Voice Target)</label><select id="settingsHostSelect" class="select-field" aria-label="Primary AI Tool for DI Dive Voice" style="max-width:220px"><option value="auto">Auto (Follow Dock / Active)</option><option value="antigravity">Antigravity</option><option value="claude">Claude Code</option><option value="codex">Codex</option><option value="deepseek">DeepSeek</option></select><span id="settingsHostStatus" class="meta-chip">Syncing…</span></div><p class="setting-help">Voice commands go to this selected or docked AI tool. Direct MCP calls from any connected AI tool still work without docking. Continuous listening requires the DI Dive wake phrase.</p></section><section class="glass-panel settings-card"><h3>Permission mode</h3><p>Auto runs permitted actions. Ask requests approval. Read-only prevents changes.</p><div class="mode-group" role="group" aria-label="Autonomy Mode">
           <button type="button" class="mode-btn" data-mode="auto" aria-pressed="true">Auto</button>
           <button type="button" class="mode-btn" data-mode="ask" aria-pressed="false">Ask</button>
           <button type="button" class="mode-btn" data-mode="read_only" aria-pressed="false">Read-Only</button>
@@ -1376,6 +1376,9 @@
         activeHost: null,
         activeHostLabel: '',
         preferredHost: 'auto',
+        dockedHost: null,
+        routingSource: 'none',
+        unavailableReason: null,
         supportsAudioInput: true,
         hostsMap: {},
         warmBrowserStream: null,
@@ -1492,6 +1495,8 @@
         disclosureUninstallCmd: document.getElementById('disclosureUninstallCmd'),
         auditTableBody: document.getElementById('auditTableBody'),
         hostSelectorSelect: document.getElementById('hostSelectorSelect'),
+        settingsHostSelect: document.getElementById('settingsHostSelect'),
+        settingsHostStatus: document.getElementById('settingsHostStatus'),
         diagnosticsDrawer: document.getElementById('diagnosticsDrawer'),
         diagPipelineRev: document.getElementById('diagPipelineRev'),
         diagWorkerState: document.getElementById('diagWorkerState'),
@@ -2049,28 +2054,47 @@
           state.antigravityRunning = Boolean(health.antigravityRunning);
           state.antigravityVersion = health.antigravityVersion || '';
           state.zeroApiKeyReady = Boolean(health.zeroApiKeyReady ?? health.antigravityRunning);
-          state.activeHost = health.activeHost || (health.antigravityRunning ? 'antigravity' : null);
-          state.activeHostLabel = health.activeHostLabel || (health.antigravityRunning ? 'Antigravity' : '');
-          state.supportsAudioInput = Boolean(health.supportsAudioInput ?? health.antigravityRunning);
+          state.activeHost = health.activeHost || null;
+          state.activeHostLabel = health.activeHostLabel || '';
+          state.supportsAudioInput = Boolean(health.supportsAudioInput);
+          state.dockedHost = health.dockedHost || null;
+          state.routingSource = health.routingSource || 'none';
+          state.unavailableReason = health.unavailableReason || null;
           if (health.preferredHost) state.preferredHost = health.preferredHost;
           if (health.hosts && typeof health.hosts === 'object') state.hostsMap = health.hosts;
-          if (el.hostSelectorSelect) {
-            if (document.activeElement !== el.hostSelectorSelect) {
-              el.hostSelectorSelect.value = state.preferredHost || 'auto';
+          const syncHostDropdown = function (selEl) {
+            if (!selEl) return;
+            if (document.activeElement !== selEl) {
+              selEl.value = state.preferredHost || 'auto';
             }
-            const autoOpt = el.hostSelectorSelect.querySelector('option[value="auto"]');
+            const autoOpt = selEl.querySelector('option[value="auto"]');
             if (autoOpt) {
               autoOpt.textContent = state.activeHostLabel
-                ? ('Auto (' + state.activeHostLabel + ' ✓)')
+                ? (state.routingSource === 'docked_host'
+                    ? ('Auto (Docked: ' + state.activeHostLabel + ' ✓)')
+                    : ('Auto (' + state.activeHostLabel + ' ✓)'))
                 : 'Auto (No Host)';
             }
             ['antigravity', 'claude', 'codex', 'deepseek'].forEach(function (hid) {
-              const opt = el.hostSelectorSelect.querySelector('option[value="' + hid + '"]');
+              const opt = selEl.querySelector('option[value="' + hid + '"]');
               if (!opt || !state.hostsMap[hid]) return;
               const hInfo = state.hostsMap[hid];
               const baseLabel = hInfo.label || hid;
-              opt.textContent = baseLabel + (hInfo.ready ? ' ✓' : (hInfo.installed ? ' (idle)' : ' (not installed)'));
+              const dockSuffix = state.dockedHost === hid ? ' · Docked' : '';
+              opt.textContent = baseLabel + dockSuffix + (hInfo.ready ? ' ✓' : (hInfo.installed ? ' (idle)' : ' (not installed)'));
             });
+          };
+          syncHostDropdown(el.hostSelectorSelect);
+          syncHostDropdown(el.settingsHostSelect);
+          if (el.settingsHostStatus) {
+            if (state.activeHostLabel) {
+              const viaLabel = state.routingSource === 'docked_host' ? 'Docked' : (state.routingSource === 'selected_primary' ? 'Selected Primary' : 'Auto');
+              el.settingsHostStatus.textContent = 'Voice → ' + state.activeHostLabel + ' (' + viaLabel + ')';
+            } else if (state.unavailableReason) {
+              el.settingsHostStatus.textContent = 'Target offline — switch tool';
+            } else {
+              el.settingsHostStatus.textContent = 'No ready AI tool';
+            }
           }
           state.geminiApiConfigured = Boolean(health.geminiApiConfigured);
           state.geminiApiQuotaBlocked = Boolean(health.geminiApiQuotaBlocked);
@@ -2543,7 +2567,8 @@ function classifyVoiceInput(raw, options = {}) {
   let text = String(raw || '').normalize('NFKC').trim();
   const wake = /^(?:hey\s+|okay\s+|ok\s+)?(?:di[\s-]*dive|di[\s-]*drive|ডি\s*(?:আই\s*)?(?:ডাইভ|ড্রাইভ))[\s,:.!।?-]*/iu;
   const addressed = wake.test(text);
-  if (addressed) text = text.replace(wake, '').trim();
+  const stripped = addressed ? text.replace(wake, '').trim() : text;
+  if (addressed && (!stripped || !/^(?:দিয়ে|দিয়ে|থেকে|ছাড়া|ছাড়া|এর|কে)(?:\s|$)/u.test(stripped))) text = stripped;
   const explicit = options.explicit === true;
   if (!explicit && !addressed) return {accepted:false, reason:'wake_required'};
   if (!text || text.length > 3000) return {accepted:false, reason:'empty_or_invalid'};
@@ -2606,7 +2631,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
               prompt: clean,
               commandId: qCmdId,
               correlationId: qCmdId,
-              host: state.preferredHost || 'auto',
+              host: (state.preferredHost && state.preferredHost !== 'auto') ? state.preferredHost : undefined,
               model: el.agentModelSelect ? el.agentModelSelect.value : 'flash',
               lang: 'auto',
               awaitCompletion: false,
@@ -2655,7 +2680,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
             prompt: clean,
             commandId,
             correlationId: commandId,
-            host: state.preferredHost || 'auto',
+            host: (state.preferredHost && state.preferredHost !== 'auto') ? state.preferredHost : undefined,
             model: el.agentModelSelect ? el.agentModelSelect.value : 'flash',
             lang: 'auto',
             queueIfBusy: true,
@@ -3159,7 +3184,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
                 voiceInput,
                 commandId,
                 correlationId: commandId,
-                host: state.preferredHost || 'auto',
+                host: (state.preferredHost && state.preferredHost !== 'auto') ? state.preferredHost : undefined,
                 clientCaptureTimings: { activationToStartMs, totalCaptureMs, device: trackLabel },
                 mimeType: blob.type || 'audio/webm',
                 model: el.agentModelSelect ? el.agentModelSelect.value : 'flash',
@@ -3232,7 +3257,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
           const commandId = 'nv_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
           const result=await apiFetch('/api/voice/native/command',{
             method:'POST',headers:{'Content-Type':'application/json'},signal:ctrl.signal,
-            body:JSON.stringify({voiceInput,commandId,correlationId:commandId,host:state.preferredHost||'auto',languageHint:state.speechHintLocale==='en-US'?'en':'auto',device:document.getElementById("nativeMicSelect").value,apiKey:sessionGeminiApiKey||undefined,model:el.agentModelSelect?.value})
+            body:JSON.stringify({voiceInput,commandId,correlationId:commandId,host:(state.preferredHost&&state.preferredHost!=='auto')?state.preferredHost:undefined,languageHint:state.speechHintLocale==='en-US'?'en':'auto',device:document.getElementById("nativeMicSelect").value,apiKey:sessionGeminiApiKey||undefined,model:el.agentModelSelect?.value})
           });
           if(ctrl.signal.aborted)return;
           if(result.voiceUnavailable){
@@ -3597,26 +3622,39 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
       });
 
       document.getElementById("nativeMicSelect").addEventListener("change",e=>{try{localStorage.setItem("diDiveMic",e.target.value);}catch{} if(state.warmBrowserStream){try{state.warmBrowserStream.getTracks().forEach(t=>t.stop());}catch(_e){} state.warmBrowserStream=null;} if(state.listening){stopActiveVoiceCapture(true);showAlert("Microphone changed. Tap Mic to begin.");}});
+      async function handleHostSelectionChange(nextHost) {
+        const chosen = nextHost || 'auto';
+        try {
+          const res = await apiFetch('/api/hosts/select', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ host: chosen })
+          });
+          state.preferredHost = res.preferredHost || chosen;
+          state.activeHost = res.activeHost || null;
+          state.activeHostLabel = res.activeHostLabel || '';
+          state.dockedHost = res.dockedHost || null;
+          state.routingSource = res.routingSource || 'none';
+          state.unavailableReason = res.unavailableReason || null;
+          state.zeroApiKeyReady = Boolean(res.zeroApiKeyReady);
+          state.supportsAudioInput = Boolean(res.supportsAudioInput);
+          if (res.hosts) state.hostsMap = res.hosts;
+          if (el.hostSelectorSelect) el.hostSelectorSelect.value = state.preferredHost;
+          if (el.settingsHostSelect) el.settingsHostSelect.value = state.preferredHost;
+          appendLivePill('AI Host: ' + (state.activeHostLabel || state.preferredHost) + (state.zeroApiKeyReady ? ' (Zero-Key Ready)' : ' (Offline)'));
+          pollHealthAndTelemetry();
+        } catch (err) {
+          showAlert('Host switch failed: ' + err.message);
+        }
+      }
       if (el.hostSelectorSelect) {
-        el.hostSelectorSelect.addEventListener('change', async function (ev) {
-          const nextHost = ev.target.value || 'auto';
-          try {
-            const res = await apiFetch('/api/hosts/select', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ host: nextHost })
-            });
-            state.preferredHost = res.preferredHost || nextHost;
-            state.activeHost = res.activeHost || null;
-            state.activeHostLabel = res.activeHostLabel || '';
-            state.zeroApiKeyReady = Boolean(res.zeroApiKeyReady);
-            state.supportsAudioInput = Boolean(res.supportsAudioInput);
-            if (res.hosts) state.hostsMap = res.hosts;
-            appendLivePill('AI Host: ' + (state.activeHostLabel || state.preferredHost) + (state.zeroApiKeyReady ? ' (Zero-Key Ready)' : ''));
-            pollHealthAndTelemetry();
-          } catch (err) {
-            showAlert('Host switch failed: ' + err.message);
-          }
+        el.hostSelectorSelect.addEventListener('change', function (ev) {
+          handleHostSelectionChange(ev.target.value);
+        });
+      }
+      if (el.settingsHostSelect) {
+        el.settingsHostSelect.addEventListener('change', function (ev) {
+          handleHostSelectionChange(ev.target.value);
         });
       }
       if (el.btnToggleVoiceEngine) {

@@ -22,7 +22,8 @@ function classifyVoiceInput(raw, options = {}) {
   let text = String(raw || '').normalize('NFKC').trim();
   const wake = /^(?:hey\s+|okay\s+|ok\s+)?(?:di[\s-]*dive|di[\s-]*drive|ডি\s*(?:আই\s*)?(?:ডাইভ|ড্রাইভ))[\s,:.!।?-]*/iu;
   const addressed = wake.test(text);
-  if (addressed) text = text.replace(wake, '').trim();
+  const stripped = addressed ? text.replace(wake, '').trim() : text;
+  if (addressed && (!stripped || !/^(?:দিয়ে|দিয়ে|থেকে|ছাড়া|ছাড়া|এর|কে)(?:\s|$)/u.test(stripped))) text = stripped;
   const explicit = options.explicit === true;
   if (!explicit && !addressed) return {accepted:false, reason:'wake_required'};
   if (!text || text.length > 3000) return {accepted:false, reason:'empty_or_invalid'};

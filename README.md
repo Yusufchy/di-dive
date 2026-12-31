@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0284c7.svg" alt="MIT License" /></a>
   <a href="package.json"><img src="https://img.shields.io/badge/Node.js-%3E%3D18%20%C2%B7%200%20Deps-16a34a.svg" alt="Node.js >= 18, Zero Dependencies" /></a>
   <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/MCP-2025--11--25-4f46e5.svg" alt="MCP 2025-11-25" /></a>
-  <a href="test/thousand-audit-matrix.test.js"><img src="https://img.shields.io/badge/Tests-1%2C300%20Node%20%2B%201%2C000%20Real--World-15803d.svg" alt="1,300 Automated Node Tests + 1,000 Real-World Modern Automation Scenarios Passing" /></a>
+  <a href="test/virtual-pointer-voice-context-1000.test.js"><img src="https://img.shields.io/badge/Tests-2%2C339%20Node%20%2B%201%2C000%20Real--World-15803d.svg" alt="2,339 Automated Node Tests + 1,000 Real-World Modern Automation Scenarios Passing" /></a>
   <a href="https://github.com/Yusufchy/di-dive/releases/latest"><img src="https://img.shields.io/badge/1--Click%20Installers-Windows%20%26%20macOS-0284c7.svg" alt="1-Click Installers for Windows and macOS" /></a>
 </p>
 
@@ -46,8 +46,8 @@ ChatGPT Skydive locks computer use inside ChatGPT Desktop and streams live scree
 | **Screen Privacy** | **`100%` local loopback (`127.0.0.1:17420`)** — `0 bytes` leave localhost for Tier-0 CDP and Tier-1 UIA tasks | Streams desktop frames to cloud infrastructure |
 | **Extra API Key Cost** | **`$0` extra API key cost** — routes through already signed-in local coding hosts and local STT; cloud vision is opt-in | Requires paid subscription tier |
 | **Safety & Kill Switch** | **`6`-layer fail-closed local safety** + OS hardware kill switch (`Ctrl+Alt+Shift+P` / Double-`Esc`), mouse-takeover abort (`> 80 px`), and `<<<UNTRUSTED_...>>>` Spotlighting | Cloud-managed policy guardrails |
-| **Open Source & Audit** | **`100%` MIT open-source**, `0` runtime npm dependencies, **`1,300` Node tests + `1,000` real-world automation scenarios** ([`test/realworld-1000-automation-audit.test.js`](test/realworld-1000-automation-audit.test.js), [`docs/REALWORLD_1000_AUDIT_AND_MEMORY_REPORT.md`](docs/REALWORLD_1000_AUDIT_AND_MEMORY_REPORT.md)) | Closed-source proprietary binary |
-| **Cognitive Memory & Prompt Compiler (`v0.5.0`)** | **3-Tier Persistent Cognitive Memory** (Semantic + Procedural/Reflexion Failure Lessons + Episodic receipts with **OWASP ASI06** taint/IPI/secret guards) + **Compile-Then-Execute Pre-Execution Meta-Prompt Compiler** (`src/memory-engine.js`, `src/prompt-compiler.js`) | Session-bound cloud prompt only |
+| **Open Source & Audit** | **`100%` MIT open-source**, `0` runtime npm dependencies, **`2,339` automated Node tests + `1,000` real-world automation scenarios (`3,339` verified checks)** ([`test/virtual-pointer-voice-context-1000.test.js`](test/virtual-pointer-voice-context-1000.test.js), [`test/realworld-1000-automation-audit.test.js`](test/realworld-1000-automation-audit.test.js), [`test/thousand-audit-matrix.test.js`](test/thousand-audit-matrix.test.js)) | Closed-source proprietary binary |
+| **Virtual Pointer, Voice-to-Context & Self-Review (`v0.6.0`)** | **Decoupled Virtual Pointer (`di-dive-vptr-1` + Windows `InjectTouchInput`, 0 px physical mouse takeover)** + **Multilingual Bengali/English Voice → Prompt → Context → Root-Cause Diagnosis** + **Self-Review Audit Loop & Safe Self-Recovery** + **3-Tier Cognitive Memory (OWASP ASI06)** (`src/prompt-compiler.js`, `src/diagnosis-workflow.js`, `src/workflow-continuity.js`, `src/memory-engine.js`) | Physical-cursor cloud video session only |
 
 ---
 
@@ -236,7 +236,7 @@ startup_timeout_sec = 30
 
 ---
 
-## 6-Layer Local Safety & 1,207-Test Audit
+## 6-Layer Local Safety & 3,339-Check Verification Audit
 
 1. **OS Hardware Kill Switch (`Ctrl+Alt+Shift+P` & Double-`Esc`):** Win32 `RegisterHotKey` inside `di-drive-native.exe` halts desktop and federated Chrome writes immediately across processes (`~/.di-drive/safety-state.json`).
 2. **Physical Mouse-Takeover Abort:** Moving the physical mouse `> 80 px` off an active trajectory aborts pointer motion and latches safety pause.
