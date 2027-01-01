@@ -5746,9 +5746,9 @@ describe('Pillar 5 — Command HUD, Companion Dock, Sidebar UI/UX & Open-Source 
     assert.match(nativeCs, /Invalidate\(/);
   });
 
-  test('P5.Sidebar.19: compiled Win64 binary di-drive-native.exe and SHA-256 stamp exist and are up to date', () => {
-    const exePath = path.join(REPO_ROOT, 'native', 'windows', 'bin', 'di-drive-native.exe');
-    const shaPath = path.join(REPO_ROOT, 'native', 'windows', 'bin', 'di-drive-native.sha256');
+  test('P5.Sidebar.19: compiled Win64 binary di-dive-native.exe and SHA-256 stamp exist and are up to date', () => {
+    const exePath = path.join(REPO_ROOT, 'native', 'windows', 'bin', 'di-dive-native.exe');
+    const shaPath = path.join(REPO_ROOT, 'native', 'windows', 'bin', 'di-dive-native.sha256');
     assert.equal(fs.existsSync(exePath), true);
     assert.ok(fs.statSync(exePath).size > 32768);
     assert.equal(fs.existsSync(shaPath), true);
