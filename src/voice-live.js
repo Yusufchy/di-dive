@@ -819,7 +819,9 @@ class GeminiLiveVoiceClient extends EventEmitter {
 
 function readLocalHubTokenFallback() {
   try {
-    const tokenPath = path.join(os.homedir(), '.di-drive', 'token');
+    const tokenPath = fs.existsSync(path.join(os.homedir(), '.di-dive', 'token'))
+      ? path.join(os.homedir(), '.di-dive', 'token')
+      : path.join(os.homedir(), '.di-drive', 'token');
     if (fs.existsSync(tokenPath)) {
       return fs.readFileSync(tokenPath, 'utf8').trim();
     }
@@ -851,7 +853,7 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 2500) {
 }
 
 /**
- * CLI helper for `di-drive voice`: checks local hub health, prints Gemini Live 1
+ * CLI helper for `di-dive voice`: checks local hub health, prints Gemini Live 1
  * status & HUD URL (`http://127.0.0.1:17420/hud`), and provides an interactive
  * text/voice-test loop when attached to a TTY.
  *
@@ -913,7 +915,7 @@ async function runVoiceCli(hubUrl = DEFAULT_HUB_URL, token) {
   console.log('============================================================');
 
   if (!hubOnline) {
-    console.log('Tip: Start the local hub & Command HUD first with: di-drive hud');
+    console.log('Tip: Start the local hub & Command HUD first with: di-dive hud');
   }
 
   const nonInteractive =
@@ -934,10 +936,10 @@ async function runVoiceCli(hubUrl = DEFAULT_HUB_URL, token) {
 
   const callHubTool = async (tool, params = {}) => {
     if (!hubOnline) {
-      throw new Error(`DI Drive hub is offline at ${baseUrl}. Start it with "di-drive hud".`);
+      throw new Error(`DI Dive hub is offline at ${baseUrl}. Start it with "di-dive hud".`);
     }
     if (!authToken) {
-      throw new Error('Hub Bearer token not found (~/.di-drive/token).');
+      throw new Error('Hub Bearer token not found (~/.di-dive/token).');
     }
     const res = await fetchJsonWithTimeout(
       `${baseUrl}/api/tool`,
@@ -964,7 +966,7 @@ async function runVoiceCli(hubUrl = DEFAULT_HUB_URL, token) {
   const rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,
-    prompt: 'di-drive-voice> ',
+    prompt: 'di-dive-voice> ',
   });
   rl.prompt();
 

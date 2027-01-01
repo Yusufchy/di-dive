@@ -83,8 +83,8 @@ describe('Antigravity MCP App Side-Pane, Skydive Host Dock & Universal Connector
       const resDsh = connectHostTarget('deepseek', { homeDir: home, env, platform: 'win32' });
       assert.equal(resDsh.errors.length, 0);
       assert.equal(resDsh.connected.length, 2);
-      assert.ok(fs.readFileSync(dsh1, 'utf8').includes('mcp-di-drive'));
-      assert.ok(fs.readFileSync(dsh2, 'utf8').includes('mcp-di-drive'));
+      assert.ok(fs.readFileSync(dsh1, 'utf8').includes('mcp-di-dive'));
+      assert.ok(fs.readFileSync(dsh2, 'utf8').includes('mcp-di-dive'));
 
       const resClaude = connectHostTarget('claude', { homeDir: home, env, platform: 'win32' });
       assert.equal(resClaude.errors.length, 0);

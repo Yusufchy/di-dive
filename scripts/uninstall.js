@@ -2,10 +2,11 @@
 /**
  * Universal All-Panel Uninstaller for DI Dive (Digital Intelligence Review / VionixAI).
  *
- * Safely removes `"di-drive"` MCP server entries (JSON `mcpServers`, VS Code `servers`,
- * Codex `config.toml` marker block, DeepSeek `cordis.patch.yml` marker-bounded YAML block)
- * and installed `di-drive-control` skill copies from detected hosts while creating
- * `.bak-di-drive-uninstall` backups and preserving every other MCP server and config.
+ * Safely removes BOTH `"di-dive"` AND legacy `"di-drive"` MCP server entries (JSON `mcpServers`,
+ * VS Code `servers`, Codex `config.toml` marker/section blocks + `.env` subtables, DeepSeek
+ * `cordis.patch.yml` marker-bounded YAML blocks) and BOTH `di-dive-control` and legacy
+ * `di-drive-control` skill copies from detected hosts while creating `.bak-di-dive-uninstall`
+ * backups and preserving every other MCP server and config.
  * Supports `--dry-run`. Zero external npm dependencies (Node.js >= 18).
  */
 
@@ -16,12 +17,17 @@ const os = require('node:os');
 const path = require('node:path');
 
 const {
+  SERVER_KEY,
+  LEGACY_SERVER_KEY,
   getHostTargets,
-  resolveBundledNodePath,
   TOML_START_MARKER,
   TOML_END_MARKER,
+  LEGACY_TOML_START_MARKER,
+  LEGACY_TOML_END_MARKER,
   YAML_START_MARKER,
-  YAML_END_MARKER
+  YAML_END_MARKER,
+  LEGACY_YAML_START_MARKER,
+  LEGACY_YAML_END_MARKER
 } = require('./install');
 const ROOT = path.resolve(__dirname, '..');
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -31,37 +37,61 @@ function escapeRegExp(str) {
 }
 
 function removeCodexTomlBlock(content) {
-  const markerRe = new RegExp(
-    `\\r?\\n?${escapeRegExp(TOML_START_MARKER)}[\\s\\S]*?${escapeRegExp(TOML_END_MARKER)}\\r?\\n?`,
-    'm'
-  );
-  if (markerRe.test(content)) {
-    const cleaned = content.replace(markerRe, '\n').replace(/\n{3,}/g, '\n\n').trimEnd();
-    return { changed: true, removed: true, content: cleaned ? `${cleaned}\n` : '' };
+  let next = String(content || '');
+  let removed = false;
+  const markerPairs = [
+    [TOML_START_MARKER, TOML_END_MARKER],
+    [LEGACY_TOML_START_MARKER, LEGACY_TOML_END_MARKER]
+  ];
+  for (const [startM, endM] of markerPairs) {
+    const markerRe = new RegExp(
+      `\\r?\\n?${escapeRegExp(startM)}[\\s\\S]*?${escapeRegExp(endM)}\\r?\\n?`,
+      'gm'
+    );
+    if (markerRe.test(next)) {
+      next = next.replace(markerRe, '\n');
+      removed = true;
+    }
   }
-  const sectionRe = /\r?\n?^\[mcp_servers\.(?:"di[-_]drive"|di[-_]drive)\][\s\S]*?(?=^\[|(?![\s\S]))/m;
-  if (sectionRe.test(content)) {
-    const cleaned = content.replace(sectionRe, '\n').replace(/\n{3,}/g, '\n\n').trimEnd();
-    return { changed: true, removed: true, content: cleaned ? `${cleaned}\n` : '' };
+  const sectionRe = /\r?\n?^\[mcp_servers\.(?:"di[-_]d(?:iv|riv)e"|di[-_]d(?:iv|riv)e)(?:\.env)?\][\s\S]*?(?=^\[|(?![\s\S]))/gim;
+  if (sectionRe.test(next)) {
+    next = next.replace(sectionRe, '\n');
+    removed = true;
   }
-  return { changed: false, removed: false, content };
+  if (!removed) {
+    return { changed: false, removed: false, content };
+  }
+  const cleaned = next.replace(/\n{3,}/g, '\n\n').trimEnd();
+  return { changed: true, removed: true, content: cleaned ? `${cleaned}\n` : '' };
 }
 
 function removeDeepSeekCordisYamlBlock(content) {
-  const markerRe = new RegExp(
-    `\\r?\\n?${escapeRegExp(YAML_START_MARKER)}[\\s\\S]*?${escapeRegExp(YAML_END_MARKER)}\\r?\\n?`,
-    'm'
-  );
-  if (markerRe.test(content)) {
-    const cleaned = content.replace(markerRe, '\n').replace(/\n{3,}/g, '\n\n').trimEnd();
-    return { changed: true, removed: true, content: cleaned ? `${cleaned}\n` : '' };
+  let next = String(content || '');
+  let removed = false;
+  const markerPairs = [
+    [YAML_START_MARKER, YAML_END_MARKER],
+    [LEGACY_YAML_START_MARKER, LEGACY_YAML_END_MARKER]
+  ];
+  for (const [startM, endM] of markerPairs) {
+    const markerRe = new RegExp(
+      `\\r?\\n?${escapeRegExp(startM)}[\\s\\S]*?${escapeRegExp(endM)}\\r?\\n?`,
+      'gm'
+    );
+    if (markerRe.test(next)) {
+      next = next.replace(markerRe, '\n');
+      removed = true;
+    }
   }
-  const unguardedBlockRe = /\r?\n?^- insert:\r?\n\s+- id:\s*mcp-di-drive\b[\s\S]*?(?=^- |\r?\n#|$)/m;
-  if (unguardedBlockRe.test(content)) {
-    const cleaned = content.replace(unguardedBlockRe, '\n').replace(/\n{3,}/g, '\n\n').trimEnd();
-    return { changed: true, removed: true, content: cleaned ? `${cleaned}\n` : '' };
+  const unguardedBlockRe = /\r?\n?^- insert:\r?\n\s+- id:\s*mcp-di-d(?:iv|riv)e\b[\s\S]*?(?=\r?\n(?:- |#)|(?![\s\S]))/gm;
+  if (unguardedBlockRe.test(next)) {
+    next = next.replace(unguardedBlockRe, '\n');
+    removed = true;
   }
-  return { changed: false, removed: false, content };
+  if (!removed) {
+    return { changed: false, removed: false, content };
+  }
+  const cleaned = next.replace(/\n{3,}/g, '\n\n').trimEnd();
+  return { changed: true, removed: true, content: cleaned ? `${cleaned}\n` : '' };
 }
 
 function removeJsonMcpEntry(configPath, { dryRun = false, rootKey = 'mcpServers' } = {}) {
@@ -74,21 +104,25 @@ function removeJsonMcpEntry(configPath, { dryRun = false, rootKey = 'mcpServers'
   }
   const data = JSON.parse(raw);
   const bucket = data && typeof data === 'object' ? data[rootKey] : null;
-  if (!bucket || typeof bucket !== 'object' || !Object.prototype.hasOwnProperty.call(bucket, 'di-drive')) {
-    return { changed: false, removed: false, action: 'noop', reason: 'di-drive not registered' };
+  const hasNew = Boolean(bucket && typeof bucket === 'object' && Object.prototype.hasOwnProperty.call(bucket, SERVER_KEY));
+  const hasLegacy = Boolean(bucket && typeof bucket === 'object' && Object.prototype.hasOwnProperty.call(bucket, LEGACY_SERVER_KEY));
+  if (!hasNew && !hasLegacy) {
+    return { changed: false, removed: false, action: 'noop', reason: 'di-dive/di-drive not registered' };
   }
 
   const nextServers = { ...bucket };
-  delete nextServers['di-drive'];
+  delete nextServers[SERVER_KEY];
+  delete nextServers[LEGACY_SERVER_KEY];
   const nextData = { ...data, [rootKey]: nextServers };
 
   if (!dryRun) {
-    fs.copyFileSync(configPath, `${configPath}.bak-di-drive-uninstall`);
+    fs.copyFileSync(configPath, `${configPath}.bak-di-dive-uninstall`);
     fs.writeFileSync(configPath, `${JSON.stringify(nextData, null, 2)}\n`, 'utf8');
   }
   return {
     changed: true,
     removed: true,
+    removedKeys: [...(hasNew ? [SERVER_KEY] : []), ...(hasLegacy ? [LEGACY_SERVER_KEY] : [])],
     action: 'remove',
     remainingServers: Object.keys(nextServers)
   };
@@ -120,7 +154,7 @@ function runUninstall(options = {}) {
 
   const targets = getHostTargets(homeDir, env, platform);
 
-  step('Removing MCP server "di-drive" from detected panel configs');
+  step('Removing MCP server "di-dive" (and legacy "di-drive") from detected panel configs');
   for (const host of targets.mcpConfigs) {
     try {
       if (host.format === 'json') {
@@ -129,8 +163,8 @@ function runUninstall(options = {}) {
           rootKey: host.rootKey || 'mcpServers'
         });
         if (res.changed) {
-          report.mcpRemoved.push({ id: host.id, path: host.configPath });
-          ok(`${prefix}${host.label}: removed "di-drive" from ${host.configPath} (preserved ${res.remainingServers.length} other server(s))`);
+          report.mcpRemoved.push({ id: host.id, path: host.configPath, removedKeys: res.removedKeys });
+          ok(`${prefix}${host.label}: removed ${res.removedKeys.join(', ')} from ${host.configPath} (preserved ${res.remainingServers.length} other server(s))`);
         } else {
           ok(`${host.label}: nothing to remove (${res.reason})`);
         }
@@ -140,20 +174,20 @@ function runUninstall(options = {}) {
           const res = removeCodexTomlBlock(current);
           if (res.changed) {
             if (!dryRun) {
-              fs.copyFileSync(host.tomlPath, `${host.tomlPath}.bak-di-drive-uninstall`);
+              fs.copyFileSync(host.tomlPath, `${host.tomlPath}.bak-di-dive-uninstall`);
               fs.writeFileSync(host.tomlPath, res.content, 'utf8');
             }
             report.mcpRemoved.push({ id: host.id, path: host.tomlPath });
-            ok(`${prefix}${host.label}: removed [mcp_servers.di-drive] from ${host.tomlPath}`);
+            ok(`${prefix}${host.label}: removed [mcp_servers.di-dive/di-drive] from ${host.tomlPath}`);
           } else {
-            ok(`${host.label}: [mcp_servers.di-drive] not present in ${host.tomlPath}`);
+            ok(`${host.label}: [mcp_servers.di-dive/di-drive] not present in ${host.tomlPath}`);
           }
         }
         if (fs.existsSync(host.jsonPath)) {
           const res = removeJsonMcpEntry(host.jsonPath, { dryRun, rootKey: 'mcpServers' });
           if (res.changed) {
-            report.mcpRemoved.push({ id: `${host.id}-json`, path: host.jsonPath });
-            ok(`${prefix}${host.label} (JSON): removed "di-drive" from ${host.jsonPath}`);
+            report.mcpRemoved.push({ id: `${host.id}-json`, path: host.jsonPath, removedKeys: res.removedKeys });
+            ok(`${prefix}${host.label} (JSON): removed ${res.removedKeys.join(', ')} from ${host.jsonPath}`);
           }
         }
       } else if (host.format === 'deepseek-yaml') {
@@ -169,13 +203,13 @@ function runUninstall(options = {}) {
           const res = removeDeepSeekCordisYamlBlock(current);
           if (res.changed) {
             if (!dryRun) {
-              fs.copyFileSync(cfgPath, `${cfgPath}.bak-di-drive-uninstall`);
+              fs.copyFileSync(cfgPath, `${cfgPath}.bak-di-dive-uninstall`);
               fs.writeFileSync(cfgPath, res.content, 'utf8');
             }
             report.mcpRemoved.push({ id: host.id, path: cfgPath });
-            ok(`${prefix}${host.label}: removed mcp-di-drive YAML block from ${cfgPath}`);
+            ok(`${prefix}${host.label}: removed mcp-di-dive/mcp-di-drive YAML block from ${cfgPath}`);
           } else {
-            ok(`${host.label}: mcp-di-drive not present in ${cfgPath}`);
+            ok(`${host.label}: mcp-di-dive/mcp-di-drive not present in ${cfgPath}`);
           }
         }
       }
@@ -185,21 +219,26 @@ function runUninstall(options = {}) {
     }
   }
 
-  step('Removing installed di-drive-control skill copies');
+  step('Removing installed di-dive-control (and legacy di-drive-control) skill copies');
   for (const target of targets.skillDirs) {
-    if (!fs.existsSync(target.destDir)) {
-      ok(`${target.label}: skill directory not present`);
-      continue;
-    }
-    try {
-      if (!dryRun) {
-        fs.rmSync(target.destDir, { recursive: true, force: true });
+    const dirsToRemove = [target.destDir, ...(target.legacyDir ? [target.legacyDir] : [])].filter((d, i, a) => d && a.indexOf(d) === i);
+    let anyRemoved = false;
+    for (const dir of dirsToRemove) {
+      if (!fs.existsSync(dir)) continue;
+      try {
+        if (!dryRun) {
+          fs.rmSync(dir, { recursive: true, force: true });
+        }
+        report.skillsRemoved.push({ id: target.id, path: dir });
+        ok(`${prefix}${target.label}: ${dryRun ? 'would remove' : 'removed'} ${dir}`);
+        anyRemoved = true;
+      } catch (err) {
+        report.errors.push(`${target.id}: ${err.message}`);
+        warn(`${target.label}: failed (${err.message})`);
       }
-      report.skillsRemoved.push({ id: target.id, path: target.destDir });
-      ok(`${prefix}${target.label}: ${dryRun ? 'would remove' : 'removed'} ${target.destDir}`);
-    } catch (err) {
-      report.errors.push(`${target.id}: ${err.message}`);
-      warn(`${target.label}: failed (${err.message})`);
+    }
+    if (!anyRemoved) {
+      ok(`${target.label}: skill directory not present`);
     }
   }
 
@@ -250,8 +289,7 @@ if (require.main === module) {
 
 module.exports = {
   runUninstall,
-  resolveBundledNodePath,
+  removeJsonMcpEntry,
   removeCodexTomlBlock,
-  removeDeepSeekCordisYamlBlock,
-  removeJsonMcpEntry
+  removeDeepSeekCordisYamlBlock
 };

@@ -1040,11 +1040,16 @@ private final class DiDriveDaemon {
     // MARK: State Persistence
 
     private func resolveStateDir() -> URL {
-        if let env = ProcessInfo.processInfo.environment["DI_DRIVE_STATE_DIR"],
+        if let env = ProcessInfo.processInfo.environment["DI_DIVE_STATE_DIR"] ?? ProcessInfo.processInfo.environment["DI_DRIVE_STATE_DIR"],
            !env.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return URL(fileURLWithPath: env, isDirectory: true)
         }
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".di-drive", isDirectory: true)
+        let primary = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".di-dive", isDirectory: true)
+        let legacy = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".di-drive", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: primary.path) && FileManager.default.fileExists(atPath: legacy.path) {
+            return legacy
+        }
+        return primary
     }
 
     private func safetyStateURL() -> URL {

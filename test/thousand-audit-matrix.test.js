@@ -640,7 +640,7 @@ describe('Pillar 1 — All 27 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Eng
       assert.equal(res.status, 200);
       assert.equal(res.json.result.protocolVersion, proto);
       assert.equal(res.json.result.capabilities.tools.listChanged, true);
-      assert.equal(res.json.result.serverInfo.name, 'di-drive');
+      assert.equal(res.json.result.serverInfo.name, 'di-dive');
       assert.ok(res.json.result.instructions.includes('27 native tools'));
     });
   }
@@ -876,7 +876,7 @@ describe('Pillar 1 — All 27 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Eng
       aliasIn: { probeChrome: false, title: 'Notepad' },
       aliasCheck: (n) => n.probeChrome === false && n.titleContains === 'Notepad',
       validArgs: { probeChrome: false },
-      verifyOk: (r) => r.service === 'di-drive' && r.toolCount === 27,
+      verifyOk: (r) => r.service === 'di-dive' && r.toolCount === 27,
       errorArgs: null
     },
     {
@@ -3680,7 +3680,7 @@ describe('Pillar 3 — 8 Local AI Host Connectors & Zero-API-Key Session Router'
         });
         assert.equal(report.errors.length, 0);
         const raw = fs.readFileSync(seeded.cfgPath, 'utf8');
-        assert.ok(raw.includes('di-drive') || raw.includes('di_drive'));
+        assert.ok(raw.includes('di-dive') || raw.includes('di_dive'));
       } finally {
         cleanTempDir(fx.root);
       }
@@ -3696,7 +3696,7 @@ describe('Pillar 3 — 8 Local AI Host Connectors & Zero-API-Key Session Router'
         if (seeded.format === 'json') {
           const parsed = JSON.parse(raw);
           assert.ok(parsed[seeded.rootKey][seeded.peerKey]);
-          assert.ok(parsed[seeded.rootKey]['di-drive']);
+          assert.ok(parsed[seeded.rootKey]['di-dive']);
         }
       } finally {
         cleanTempDir(fx.root);
@@ -3726,7 +3726,7 @@ describe('Pillar 3 — 8 Local AI Host Connectors & Zero-API-Key Session Router'
         runInstall({ homeDir: fx.homeDir, env: fx.env, platform: 'win32', skipBuild: true, skipShortcut: true, quiet: true });
         const afterSecond = fs.readFileSync(seeded.cfgPath, 'utf8');
         assert.equal(afterSecond, afterFirst);
-        assert.equal(fs.existsSync(`${seeded.cfgPath}.bak-di-drive`), true);
+        assert.equal(fs.existsSync(`${seeded.cfgPath}.bak-di-dive-migrate`), true);
       } finally {
         cleanTempDir(fx.root);
       }
@@ -3852,7 +3852,7 @@ describe('Pillar 3 — 8 Local AI Host Connectors & Zero-API-Key Session Router'
       fs.writeFileSync(legacyFile, JSON.stringify({ mcpServers: {} }), 'utf8');
       runInstall({ homeDir: fx.homeDir, env: fx.env, platform: 'win32', skipBuild: true, skipShortcut: true, quiet: true });
       const parsed = JSON.parse(fs.readFileSync(legacyFile, 'utf8'));
-      assert.ok(parsed.mcpServers['di-drive']);
+      assert.ok(parsed.mcpServers['di-dive']);
     } finally {
       cleanTempDir(fx.root);
     }
@@ -3879,7 +3879,7 @@ describe('Pillar 3 — 8 Local AI Host Connectors & Zero-API-Key Session Router'
   test('P3.Format.08: upsertCodexToml replaces existing marker block without duplicating sections', () => {
     const first = upsertCodexToml('model = "o3"\n', 'C:\\old\\mcp-server.js');
     const second = upsertCodexToml(first, 'C:\\new\\mcp-server.js');
-    assert.equal((second.match(/\[mcp_servers\.di-drive\]/g) || []).length, 1);
+    assert.equal((second.match(/\[mcp_servers\.di-dive\]/g) || []).length, 1);
     assert.equal(second.includes('old'), false);
     assert.equal(second.includes('new'), true);
   });
@@ -3936,7 +3936,7 @@ describe('Pillar 3 — 8 Local AI Host Connectors & Zero-API-Key Session Router'
       fs.writeFileSync(p, JSON.stringify({ mcpServers: { other: { command: 'node' } } }), 'utf8');
       const res = removeJsonMcpEntry(p);
       assert.equal(res.changed, false);
-      assert.equal(res.reason, 'di-drive not registered');
+      assert.equal(res.reason, 'di-dive/di-drive not registered');
     } finally {
       cleanTempDir(fx.root);
     }
@@ -4823,11 +4823,12 @@ describe('Pillar 4 — 6-Layer Security, Cross-Process Kill Switch & Prompt-Inje
     }
   });
 
-  // Human Mouse Takeover (`safety_paused` event) tests (9 tests)
-  test('P4.Takeover.01: native safety_paused event (human_mouse_takeover) latches hub.paused=true immediately', async () => {
+  // Human Mouse Takeover (`safety_paused` event) tests in physical_allowed mode (9 tests)
+  test('P4.Takeover.01: native safety_paused event (human_mouse_takeover) latches hub.paused=true immediately in physical_allowed mode', async () => {
     const d = makeTempStateDir('di-dive-takeover-');
     const b = createMockNativeBridge();
     const h = new DiDriveHub({ port: 0, stateDir: d, nativeBridge: b, antigravityHostEnabled: false });
+    h.noPhysicalMouseDefault = false;
     try {
       b.emit('safety_paused', { paused: true, killSwitchLatched: false, reason: 'human_mouse_takeover', detail: 'deviation=96' });
       assert.equal(h.paused, true);
@@ -4843,6 +4844,7 @@ describe('Pillar 4 — 6-Layer Security, Cross-Process Kill Switch & Prompt-Inje
     const d = makeTempStateDir('di-dive-takeover-disk-');
     const b = createMockNativeBridge();
     const h = new DiDriveHub({ port: 0, stateDir: d, nativeBridge: b, antigravityHostEnabled: false });
+    h.noPhysicalMouseDefault = false;
     try {
       b.emit('safety_paused', { paused: true, reason: 'human_mouse_takeover' });
       const saved = JSON.parse(fs.readFileSync(path.join(d, 'safety-state.json'), 'utf8'));
@@ -4858,6 +4860,7 @@ describe('Pillar 4 — 6-Layer Security, Cross-Process Kill Switch & Prompt-Inje
     const d = makeTempStateDir('di-dive-takeover-abort-');
     const b = createMockNativeBridge();
     const h = new DiDriveHub({ port: 0, stateDir: d, nativeBridge: b, antigravityHostEnabled: false });
+    h.noPhysicalMouseDefault = false;
     try {
       const ctrl = new AbortController();
       h._activeRunAbort = ctrl;
@@ -4880,6 +4883,7 @@ describe('Pillar 4 — 6-Layer Security, Cross-Process Kill Switch & Prompt-Inje
       const d = makeTempStateDir('di-dive-takeover-blk-');
       const b = createMockNativeBridge();
       const h = new DiDriveHub({ port: 0, stateDir: d, nativeBridge: b, antigravityHostEnabled: false });
+      h.noPhysicalMouseDefault = false;
       try {
         b.emit('safety_paused', { paused: true, reason: 'human_mouse_takeover' });
         await assert.rejects(h.executeTool(writeTool, writeArgs), /PAUSED.*human_mouse_takeover/);
@@ -4898,6 +4902,7 @@ describe('Pillar 4 — 6-Layer Security, Cross-Process Kill Switch & Prompt-Inje
     const d = makeTempStateDir('di-dive-takeover-ro-');
     const b = createMockNativeBridge();
     const h = new DiDriveHub({ port: 0, stateDir: d, nativeBridge: b, antigravityHostEnabled: false });
+    h.noPhysicalMouseDefault = false;
     try {
       b.emit('safety_paused', { paused: true, reason: 'human_mouse_takeover' });
       const list = await h.executeTool('desktop_list_windows', {});
@@ -4913,6 +4918,7 @@ describe('Pillar 4 — 6-Layer Security, Cross-Process Kill Switch & Prompt-Inje
     const d = makeTempStateDir('di-dive-takeover-res-');
     const b = createMockNativeBridge();
     const h = new DiDriveHub({ port: 0, stateDir: d, nativeBridge: b, antigravityHostEnabled: false });
+    h.noPhysicalMouseDefault = false;
     try {
       b.emit('safety_paused', { paused: true, reason: 'human_mouse_takeover' });
       await h.executeTool('desktop_safety', { action: 'resume' });
@@ -5009,7 +5015,7 @@ describe('Pillar 4 — 6-Layer Security, Cross-Process Kill Switch & Prompt-Inje
     }
   });
 
-  test('P4.SensitiveWin.HubBgHwnd: background HWND pointing to PayPal Checkout auto-pauses screenshot capture', async () => {
+  test('P4.SensitiveWin.HubBgHwnd: background HWND pointing to PayPal Checkout refuses screenshot capture without global pause', async () => {
     const d = makeTempStateDir('di-dive-sens-bg-');
     const b = createMockNativeBridge({
       windows: [
@@ -5021,16 +5027,16 @@ describe('Pillar 4 — 6-Layer Security, Cross-Process Kill Switch & Prompt-Inje
     try {
       await assert.rejects(
         h.executeTool('desktop_screenshot', { hwnd: 777 }),
-        /Sensitive Window Auto-Pause.*payment_checkout/
+        /Sensitive Window Blocked.*payment_checkout/
       );
-      assert.equal(h.paused, true);
+      assert.equal(h.paused, false);
     } finally {
       await h.stop();
       cleanTempDir(d);
     }
   });
 
-  test('P4.SensitiveWin.UiTreeReturn: desktop_ui_tree auto-pauses if native UIA returns a sensitive window descriptor', async () => {
+  test('P4.SensitiveWin.UiTreeReturn: desktop_ui_tree refuses if native UIA returns a banking/crypto wallet window descriptor without global pause', async () => {
     const d = makeTempStateDir('di-dive-sens-tree-');
     const b = createMockNativeBridge({
       onCall: async (m) => {
@@ -5042,8 +5048,8 @@ describe('Pillar 4 — 6-Layer Security, Cross-Process Kill Switch & Prompt-Inje
     });
     const h = new DiDriveHub({ port: 0, stateDir: d, nativeBridge: b, antigravityHostEnabled: false });
     try {
-      await assert.rejects(h.executeTool('desktop_ui_tree', {}), /Sensitive Window Auto-Pause.*crypto_wallet/);
-      assert.equal(h.paused, true);
+      await assert.rejects(h.executeTool('desktop_ui_tree', {}), /Sensitive Window Blocked.*crypto_wallet/);
+      assert.equal(h.paused, false);
     } finally {
       await h.stop();
       cleanTempDir(d);
@@ -6060,7 +6066,7 @@ describe('Pillar 5 — Command HUD, Companion Dock, Sidebar UI/UX & Open-Source 
 
   test('P5.Package.01: package.json has MIT license, zero runtime dependencies, and test:audit-1000 script wired', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-    assert.equal(pkg.name, 'di-drive');
+    assert.equal(pkg.name, 'di-dive');
     assert.equal(pkg.license, 'MIT');
     assert.equal(pkg.dependencies, undefined);
     assert.equal(pkg.scripts['test:audit-1000'], 'node --test test/thousand-audit-matrix.test.js');

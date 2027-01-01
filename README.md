@@ -28,9 +28,9 @@
 
 ---
 
-# DI Dive (`di-drive`) — Open-Source ChatGPT Skydive Alternative
+# DI Dive (`di-dive`) — Open-Source ChatGPT Skydive Alternative
 
-**DI Dive** (`di-drive`) is a local-first Windows 10/11 desktop, Chrome CDP, and voice automation MCP `2025-11-25` server published by **[Digital Intelligence Review](https://digitalintelligence.review)** and **developed by [Yusuf Chowdhury](https://digitalintelligence.review/about#yusuf-chowdury)** ([GitHub `@Yusufchy`](https://github.com/Yusufchy) · [LinkedIn](https://www.linkedin.com/in/yusufchy/)). Instead of streaming continuous desktop video to a single proprietary chat app, DI Dive connects **Claude Code**, **OpenAI Codex CLI**, **Google Antigravity IDE**, **Gemini CLI**, **DeepSeek Harness**, **Windsurf**, and **VS Code** directly to native Win64 UI Automation (UIA) trees and 4 federated Chrome bridges on `127.0.0.1`.
+**DI Dive** (`di-dive`) is a local-first Windows 10/11 desktop, Chrome CDP, and voice automation MCP `2025-11-25` server published by **[Digital Intelligence Review](https://digitalintelligence.review)** and **developed by [Yusuf Chowdury](https://digitalintelligence.review/about#yusuf-chowdury)** ([GitHub `@Yusufchy`](https://github.com/Yusufchy) · [LinkedIn](https://www.linkedin.com/in/yusufchy/)). Instead of streaming continuous desktop video to a single proprietary chat app, DI Dive connects **Claude Code**, **OpenAI Codex CLI**, **Google Antigravity IDE**, **Gemini CLI**, **DeepSeek Harness**, **Windsurf**, and **VS Code** directly to native Win64 UI Automation (UIA) trees and 4 federated Chrome bridges on `127.0.0.1`.
 
 ---
 
@@ -38,7 +38,7 @@
 
 ChatGPT Skydive locks computer use inside ChatGPT Desktop and streams live screen frames to external cloud servers. **DI Dive** executes directly against OS and browser object trees on localhost — cutting token burn by `~90%` across leading models tracked in **[DIR AI Model Pricing & Research (`digitalintelligence.review/ai-models`)](https://digitalintelligence.review/ai-models)**.
 
-| Engineering Dimension | **DI Dive (`di-drive`, MIT Open Source)** | **OpenAI ChatGPT Skydive** |
+| Engineering Dimension | **DI Dive (`di-dive`, MIT Open Source)** | **OpenAI ChatGPT Skydive** |
 | :--- | :--- | :--- |
 | **AI Host & Browser Support** | **All local coding agents** (Claude Code, OpenAI Codex, Antigravity, Gemini CLI, DeepSeek, Windsurf, VS Code) + **4 Chrome bridges (`:17380–:17410`)** simultaneously | Locked to ChatGPT Desktop |
 | **Speed & Determinism** | **`<5 ms` Chrome CDP** + **`10–35 ms` native Win64 UIA** (`InvokePattern`, `ValuePattern`, `TogglePattern`) with **zero cursor hijack** | Cloud video streaming + pixel-coordinate guessing |
@@ -73,9 +73,9 @@ flowchart TB
         T2["Tier 2: 8x8 FNV-1a Tile Delta Diff + Set-of-Marks + Opt-In Vision"]
     end
 
-    subgraph Native["Win64 Native Engine (di-drive-native.exe)"]
+    subgraph Native["Win64 Native Engine (di-dive-native.exe)"]
         T1["Tier 1: Windows UIA Semantic Tree + Invoke / Value / Toggle (10-35 ms)"]
-        T3["Tier 3: Click-Through Overlay + 60fps Dirty-Rect Cubic-Bezier Input"]
+        T3["Tier 3: Click-Through Overlay + Straight-Line Minimum-Jerk Input (Zero Trail)"]
         KIL["OS Hardware Kill Switch (Ctrl+Alt+Shift+P · Double-Esc) + Mouse-Takeover Abort"]
     end
 
@@ -106,7 +106,7 @@ Download directly from **[GitHub Releases](https://github.com/Yusufchy/di-dive/r
 ### Option B: Developer Source Install (60 Seconds)
 
 #### 1. Prerequisites
-- **Windows 10 or Windows 11 (x64)** (compiles `di-drive-native.exe` with built-in `.NET Framework 4.x csc.exe` — no Visual Studio or C++ SDK download) or **macOS 13+** (`swiftc`)
+- **Windows 10 or Windows 11 (x64)** (compiles `di-dive-native.exe` with built-in `.NET Framework 4.x csc.exe` — no Visual Studio or C++ SDK download) or **macOS 13+** (`swiftc`)
 - **Node.js `>= 18.0.0`** (`0` external runtime npm packages)
 
 ### 2. Clone, Build & Register Detected AI Hosts
@@ -122,18 +122,18 @@ npm run hud               # Open Dive Deck HUD & Companion at http://127.0.0.1:1
 npm run doctor            # Verify Win64 native binary, MCP server, safety gates & Chrome bridges
 npm run test:audit-1000   # Run the 1,107-test 5-pillar production audit matrix
 npm run test:unit         # Run full 1,207-test unit + audit suite (0 physical cursor movement)
-npm run uninstall-hosts   # Remove di-drive MCP entries cleanly (preserves all other servers)
+npm run uninstall-hosts   # Remove di-dive (and legacy di-drive) MCP entries cleanly (preserves all other servers)
 ```
 
 ### 4. Host Configuration Snippets
 
-`npm run install-hosts` writes `.bak-di-drive` backups and wires detected hosts automatically. Replace `<PATH_TO_DI_DIVE>` with your local clone path (for example `D:/di-dive`) if configuring manually. *(The CLI and MCP server key use `di-drive` for drop-in backward compatibility.)*
+`npm run install-hosts` writes backups, migrates any legacy `di-drive` entries atomically to `di-dive` without duplicating servers, and wires detected hosts automatically. Replace `<PATH_TO_DI_DIVE>` with your local clone path (for example `D:/di-dive`) if configuring manually. *(A legacy `di-drive` CLI alias and `DI_DRIVE_*` env fallback remain supported for two releases.)*
 
 #### Google Antigravity IDE (`~/.gemini/config/mcp_config.json`) & Gemini CLI (`~/.gemini/settings.json`)
 ```json
 {
   "mcpServers": {
-    "di-drive": {
+    "di-dive": {
       "command": "node",
       "args": ["<PATH_TO_DI_DIVE>/src/mcp-server.js"]
     }
@@ -145,7 +145,7 @@ npm run uninstall-hosts   # Remove di-drive MCP entries cleanly (preserves all o
 ```json
 {
   "mcpServers": {
-    "di-drive": {
+    "di-dive": {
       "type": "stdio",
       "command": "node",
       "args": ["<PATH_TO_DI_DIVE>/src/mcp-server.js"]
@@ -156,7 +156,7 @@ npm run uninstall-hosts   # Remove di-drive MCP entries cleanly (preserves all o
 
 #### OpenAI Codex CLI (`~/.codex/config.toml`)
 ```toml
-[mcp_servers.di-drive]
+[mcp_servers.di-dive]
 command = "node"
 args = ["<PATH_TO_DI_DIVE>/src/mcp-server.js"]
 startup_timeout_sec = 30
@@ -165,10 +165,10 @@ startup_timeout_sec = 30
 #### DeepSeek Harness (`~/.dsh/profiles/desktop/cordis.patch.yml`)
 ```yaml
 - insert:
-    - id: mcp-di-drive
+    - id: mcp-di-dive
       name: "@deepseek-ai/dsh-mcp-client"
       config:
-        serverName: di-drive
+        serverName: di-dive
         transport: stdio
         command: "node"
         args:
@@ -179,7 +179,7 @@ startup_timeout_sec = 30
 ```json
 {
   "mcpServers": {
-    "di-drive": {
+    "di-dive": {
       "command": "node",
       "args": ["<PATH_TO_DI_DIVE>/src/mcp-server.js"]
     }
@@ -191,7 +191,7 @@ startup_timeout_sec = 30
 ```json
 {
   "servers": {
-    "di-drive": {
+    "di-dive": {
       "type": "stdio",
       "command": "node",
       "args": ["<PATH_TO_DI_DIVE>/src/mcp-server.js"]
@@ -211,16 +211,16 @@ startup_timeout_sec = 30
 | 3 | `desktop_focus_window` | Tier 1 | Write | Focus, restore, maximize, minimize, snap (`left`/`right`/`center`), or close windows. |
 | 4 | `desktop_launch_app` | Tier 1 | Write | Launch applications or files with dangerous-binary and shell-injection screening. |
 | 5 | `desktop_ui_tree` | Tier 1 | Read | DPI-accurate Windows UIA tree (`u_1`, `u_2`, ...) with roles, values, and Spotlighting. |
-| 6 | `desktop_find_elements` | Tier 1 | Read | Query UIA controls by name, role/controlType, `automationId`, or substring. |
-| 7 | `desktop_invoke` | Tier 1 | Write | Zero-cursor-hijack UIA `InvokePattern`, `TogglePattern`, or `SelectionItemPattern`. |
-| 8 | `desktop_set_value` | Tier 1 | Write | Instant UIA `ValuePattern` text entry with Unicode `SendInput` fallback. |
-| 9 | `desktop_click` | Tier 1 | Write | Click by UIA `ref` or `(x, y)` with 60fps cubic-Bezier glide or instant mode. |
-| 10 | `desktop_move` | Tier 1 | Write | Smooth pointer motion with physical mouse-takeover abort (`> 80 px`). |
-| 11 | `desktop_drag` | Tier 1 | Write | Click-and-drag between UIA refs or screen coordinates. |
-| 12 | `desktop_type` | Tier 1 | Write | Unicode-safe Win32 `SendInput` typing with optional clear and Enter. |
-| 13 | `desktop_hotkey` | Tier 1 | Write | Multi-key shortcuts (`Ctrl+C`, `Ctrl+Shift+S`, `Alt+Tab`) with high-risk chord gating. |
-| 14 | `desktop_scroll` | Tier 1 | Write | Directional wheel scrolling at coordinates or a UIA ref. |
-| 15 | `desktop_screenshot` | Tier 2 | Read | Background-safe `PrintWindow` capture, 8×8 FNV-1a tile delta diff, and Set-of-Marks. |
+| 6 | `desktop_find_elements` | Tier 1 | Read | Query UIA controls by name, role/controlType (`role="Edit"` includes editable `ComboBox` & `ValuePattern` `Document` inputs), or `automationId`. |
+| 7 | `desktop_invoke` | Tier 1 | Write | Zero-cursor-hijack UIA `InvokePattern`, `TogglePattern`, `SelectionItemPattern`, or `SetFocus` with honest post-click verification. |
+| 8 | `desktop_set_value` | Tier 1 | Write | Instant UIA `ValuePattern` text entry with Win32 Edit support and read-back verification. |
+| 9 | `desktop_click` | Tier 1 | R/W | Pre-click hit-tested click by live UIA `ref`, `{captureId, x, y}`, or `(x, y)` with `expect` guard, read-only `dryRun: true` crosshair probe, straight-line minimum-jerk pointer (zero trail), and honest post-click verification. |
+| 10 | `desktop_move` | Tier 1 | Write | Straight-line minimum-jerk pointer glide (120–250 ms, zero trail) for virtual or opted-in physical cursor. |
+| 11 | `desktop_drag` | Tier 1 | Write | Click-and-drag between live re-resolved UIA refs, `{captureId}` pixels, or screen coordinates with occlusion & hit-test checks. |
+| 12 | `desktop_type` | Tier 1 | Write | Unicode-safe background-first text entry (`CDP` / `ValuePattern` / Win32 Edit) or `SendInput` with explicit `focus: true`. |
+| 13 | `desktop_hotkey` | Tier 1 | Write | Hardware-scancode multi-key shortcuts (`Ctrl+C`, `Enter`, `Alt+Tab`) with high-risk chord gating. |
+| 14 | `desktop_scroll` | Tier 1 | Write | Background-first wheel scrolling (`CDP` → `UIA ScrollPattern` → Win32 `WM_MOUSEWHEEL`) with `{captureId}` and occlusion checks. |
+| 15 | `desktop_screenshot` | Tier 2 | Read | `DWMWA_EXTENDED_FRAME_BOUNDS` window/screen capture returning a `captureId` for exact image-pixel clicks, 8×8 tile delta diff, and Set-of-Marks. |
 | 16 | `desktop_vision_locate` | Tier 2 | Read | Opt-in cropped dirty-rect vision grounding (`<= 1024 px`) for GPU/Canvas apps. |
 | 17 | `desktop_annotate` | Tier 3 | Visual | Click-through transparent overlay drawing target rings and labels without focus theft. |
 | 18 | `desktop_clipboard` | Tier 1 | R/W | Read/write clipboard text with Spotlighting and prompt-injection screening. |
@@ -238,14 +238,14 @@ startup_timeout_sec = 30
 
 ## 6-Layer Local Safety & 3,362-Check Verification Audit
 
-1. **OS Hardware Kill Switch (`Ctrl+Alt+Shift+P` & Double-`Esc`):** Win32 `RegisterHotKey` inside `di-drive-native.exe` halts desktop and federated Chrome writes immediately across processes (`~/.di-drive/safety-state.json`).
+1. **OS Hardware Kill Switch (`Ctrl+Alt+Shift+P` & Double-`Esc`):** Win32 `RegisterHotKey` inside `di-dive-native.exe` halts desktop and federated Chrome writes immediately across processes (`~/.di-dive/safety-state.json`).
 2. **Physical Mouse-Takeover Abort:** Moving the physical mouse `> 80 px` off an active trajectory aborts pointer motion and latches safety pause.
 3. **Sensitive-Window Auto-Pause:** Automatically blocks password managers (`1Password`, `Bitwarden`, `KeePass`, `LastPass`, `Dashlane`, `Proton Pass`), Windows UAC/Security (`consent.exe`, `CredentialUIBroker`), Lock Screen, and payment/crypto windows.
 4. **Autonomy Modes (`read_only` · `ask` · `auto`):** Zero writes in `read_only`, explicit approval per write in `ask`, and destructive-action gating in `auto`.
 5. **Spotlighting & Prompt-Injection Defense:** Wraps untrusted UIA, window, file, and clipboard text inside `<<<UNTRUSTED_...>>>` boundaries and flags instruction-override patterns.
-6. **Loopback Boundary & Redacted Audit Log:** Binds strictly to `127.0.0.1:17420` with per-user 256-bit Bearer ACL (`~/.di-drive/token`), `Host`/`Origin` guards, and secret-scrubbed `~/.di-drive/audit.jsonl`.
+6. **Loopback Boundary & Redacted Audit Log:** Binds strictly to `127.0.0.1:17420` with per-user 256-bit Bearer ACL (`~/.di-dive/token`), `Host`/`Origin` guards, and secret-scrubbed `~/.di-dive/audit.jsonl`.
 
-Audit specification & evidence: [`test/thousand-audit-matrix.test.js`](test/thousand-audit-matrix.test.js) · [`docs/THOUSAND_TEST_AUDIT_REPORT.md`](docs/THOUSAND_TEST_AUDIT_REPORT.md) · [`SECURITY.md`](SECURITY.md) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Audit specification & evidence: [`test/thousand-audit-matrix.test.js`](test/thousand-audit-matrix.test.js) · [`docs/THOUSAND_TEST_AUDIT_REPORT.md`](docs/THOUSAND_TEST_AUDIT_REPORT.md) · [`docs/FIX-REPORT-2027-01.md`](docs/FIX-REPORT-2027-01.md) · [`docs/FIX-REPORT-2027-01-B.md`](docs/FIX-REPORT-2027-01-B.md) · [`docs/FIX-REPORT-2027-01-C.md`](docs/FIX-REPORT-2027-01-C.md) · [`docs/ELECTRON-REMOTE-DEBUGGING.md`](docs/ELECTRON-REMOTE-DEBUGGING.md) · [`SECURITY.md`](SECURITY.md) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ---
 
@@ -254,7 +254,7 @@ Audit specification & evidence: [`test/thousand-audit-matrix.test.js`](test/thou
 <details>
 <summary><strong>DI Dive vs. ChatGPT Skydive: How does DI Dive avoid cloud screen streaming and cursor hijack?</strong></summary>
 <br />
-OpenAI ChatGPT Skydive streams desktop video frames to a proprietary cloud model and clicks estimated screen coordinates inside a single vendor app. <strong>DI Dive</strong> runs a compiled Win64 UI Automation engine (<code>di-drive-native.exe</code>) and 4 federated Chrome CDP bridges locally on <code>127.0.0.1</code>. Buttons, inputs, and browser tabs are actuated directly through semantic patterns (<code>InvokePattern</code>, <code>ValuePattern</code>, <code>TogglePattern</code>, and CDP) in <code>&lt;5–35 ms</code> without moving your physical mouse cursor or streaming screen video off your PC.
+OpenAI ChatGPT Skydive streams desktop video frames to a proprietary cloud model and clicks estimated screen coordinates inside a single vendor app. <strong>DI Dive</strong> runs a compiled Win64 UI Automation engine (<code>di-dive-native.exe</code>) and 4 federated Chrome CDP bridges locally on <code>127.0.0.1</code>. Buttons, inputs, and browser tabs are actuated directly through semantic patterns (<code>InvokePattern</code>, <code>ValuePattern</code>, <code>TogglePattern</code>, and CDP) in <code>&lt;5–35 ms</code> without moving your physical mouse cursor or streaming screen video off your PC.
 </details>
 
 <details>
@@ -266,13 +266,13 @@ No. All 27 MCP tools, Tier-0 Chrome CDP bridges, Tier-1 Windows UIA inspection/a
 <details>
 <summary><strong>Security &amp; Hardware Kill Switch: How do I pause automation instantly or protect password managers?</strong></summary>
 <br />
-Press <code>Ctrl+Alt+Shift+P</code>, tap <code>Esc</code> twice, or move your physical mouse more than <code>80 px</code> at any moment to trip the OS-level break-glass kill switch in <code>di-drive-native.exe</code> and persist a cross-process pause latch across both Windows UIA and all 4 Chrome bridges. Password managers (1Password, Bitwarden, KeePass, LastPass, Dashlane, Proton Pass), Windows UAC prompts, Lock Screen, and payment windows trigger automatic fail-closed pause with zero frame capture.
+Press <code>Ctrl+Alt+Shift+P</code>, tap <code>Esc</code> twice, or move your physical mouse more than <code>80 px</code> at any moment to trip the OS-level break-glass kill switch in <code>di-dive-native.exe</code> and persist a cross-process pause latch across both Windows UIA and all 4 Chrome bridges. Password managers (1Password, Bitwarden, KeePass, LastPass, Dashlane, Proton Pass), Windows UAC prompts, Lock Screen, and payment windows trigger automatic fail-closed pause with zero frame capture.
 </details>
 
 <details>
-<summary><strong>Why is the product named DI Dive while the CLI command is <code>di-drive</code>?</strong></summary>
+<summary><strong>What happened to the old <code>di-drive</code> name?</strong></summary>
 <br />
-<strong>DI Dive</strong> is the official product name under Digital Intelligence Review (<a href="https://digitalintelligence.review/didive">digitalintelligence.review/didive</a>). The npm package, CLI binary, and MCP server key remain <code>di-drive</code> so existing MCP host configurations, skills, and scripts keep 100% drop-in compatibility.
+<strong>DI Dive</strong> (<a href="https://digitalintelligence.review/didive">digitalintelligence.review/didive</a>) uses <code>di-dive</code> as its canonical package, CLI, MCP server key, and <code>DI_DIVE_*</code> environment prefix. Upgrading via <code>npm run install-hosts</code> automatically migrates existing <code>di-drive</code> MCP configs, permission rules, and <code>~/.di-drive</code> safety state once without losing settings; the legacy <code>di-drive</code> bin alias and <code>DI_DRIVE_*</code> env fallback remain supported for two releases.
 </details>
 
 ---
@@ -283,5 +283,5 @@ Press <code>Ctrl+Alt+Shift+P</code>, tap <code>Esc</code> twice, or move your ph
 - **Official Product Page & Live Simulator:** [**digitalintelligence.review/didive**](https://digitalintelligence.review/didive)
 - **Model Token & Pricing Research:** [**DIR AI Model Pricing & Research (`digitalintelligence.review/ai-models`)**](https://digitalintelligence.review/ai-models)
 - **Tier-0 Companion Chrome Bridge:** [**Gemini Antigravity in Chrome**](https://github.com/Yusufchy/gemini-antigravity-chrome)
-- **Developed by [Yusuf Chowdhury](https://digitalintelligence.review/about#yusuf-chowdury):** [Author Profile](https://digitalintelligence.review/about#yusuf-chowdury) · [GitHub `@Yusufchy`](https://github.com/Yusufchy) · [LinkedIn](https://www.linkedin.com/in/yusufchy/)
+- **Developed by [Yusuf Chowdury](https://digitalintelligence.review/about#yusuf-chowdury):** [Author Profile](https://digitalintelligence.review/about#yusuf-chowdury) · [GitHub `@Yusufchy`](https://github.com/Yusufchy) · [LinkedIn](https://www.linkedin.com/in/yusufchy/)
 - **License:** [MIT License](LICENSE)

@@ -1070,6 +1070,7 @@
             <button type="button" id="btnCaptureNow">Capture Now</button>
             <button type="button" id="btnToggleSom" aria-pressed="true">Set-of-Marks: ON</button>
             <button type="button" id="btnToggleDelta" aria-pressed="false">Delta Crop: OFF</button>
+            <button type="button" id="btnShowPointerRecordings" aria-pressed="false" title="Human-only switch: include DI Dive virtual pointer overlay in screen recordings">Show Pointer in Recordings: OFF</button>
             <button type="button" id="btnTestOverlay">Test Overlay</button>
             <button type="button" id="btnClearOverlay">Clear Overlay</button>
           </div>
@@ -1193,8 +1194,8 @@
             <div class="disclosure-box">
               <div class="disclosure-title">Kill Switches &amp; Log</div>
               <p class="disclosure-body" id="disclosureKillSwitches">Ctrl+Alt+Shift+P · Double-Esc · Mouse Takeover (&gt;80px)</p>
-              <span class="disclosure-code" id="disclosureAuditPath">~/.di-drive/audit.jsonl</span>
-              <span class="disclosure-code" id="disclosureUninstallCmd">npx -y di-drive uninstall</span>
+              <span class="disclosure-code" id="disclosureAuditPath">~/.di-dive/audit.jsonl</span>
+              <span class="disclosure-code" id="disclosureUninstallCmd">npx -y di-dive uninstall</span>
             </div>
           </div>
 
@@ -1223,6 +1224,61 @@
               </tbody>
             </table>
           </div>
+        </div>
+      </details>
+
+      <details class="settings-card" id="learningDigestPanel" style="margin-top: 12px;">
+        <summary>
+          <span class="summary-left">Daily Learning Digest &amp; Controls</span>
+          <span class="badge" id="learningSummaryBadge">0 learned · 0 needs human</span>
+        </summary>
+        <div style="padding-top: 10px;">
+          <div class="kpi-grid" style="margin-bottom: 10px;">
+            <div class="kpi-card">
+              <div class="kpi-label">Failures (24h)</div>
+              <div class="kpi-val" id="learnFailures24h">0</div>
+              <div class="kpi-sub" id="learnRecovered24h">Recovered: 0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Active Lessons</div>
+              <div class="kpi-val" id="learnActiveLessons">0</div>
+              <div class="kpi-sub" id="learnPrevented">Prevented: 0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Replay Skills</div>
+              <div class="kpi-val" id="learnSkillsCount">0</div>
+              <div class="kpi-sub">Verified step checks</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Needs Human</div>
+              <div class="kpi-val" id="learnNeedsHuman">0</div>
+              <div class="kpi-sub">Proposed issues only</div>
+            </div>
+          </div>
+          <div class="row-wrap" style="justify-content: flex-end; gap: 8px; margin-bottom: 8px;">
+            <button type="button" id="btnRefreshLearning">Refresh Digest</button>
+            <button type="button" id="btnResetLearning">Reset All Learning</button>
+          </div>
+          <div class="audit-table-wrap" role="region" aria-label="Learned recovery lessons and skills">
+            <table class="audit-table">
+              <thead>
+                <tr>
+                  <th scope="col">Scope / App</th>
+                  <th scope="col">Failure Class</th>
+                  <th scope="col">Fix Strategy</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Conf</th>
+                  <th scope="col">Controls</th>
+                </tr>
+              </thead>
+              <tbody id="learningTableBody">
+                <tr>
+                  <td colspan="6" style="color: var(--text-muted); font-family: var(--font-sans);">No learned rules yet.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div id="learningIssuesBox" class="transcript-box" style="margin-top: 8px;" aria-live="polite">No unresolved code issues needing human review.</div>
         </div>
       </details></div></section><section class="view-panel" role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden><div class="page-heading"><h2>Settings</h2><p>Set up your assistant and choose how it operates.</p></div><section class="glass-panel settings-card"><h3>Voice preferences</h3><p>Choose your microphone on the Assistant screen, then adjust the speech and reply settings below.</p><div class="utility-group">
           <button type="button" id="autoLangPill" class="subtle-btn" aria-live="polite" title="Switch speech recognition hint (Auto বাংলা+EN / English)">
@@ -1341,7 +1397,7 @@
     (function () {
       'use strict';
 
-      const DI_TOKEN = '{{DI_DRIVE_TOKEN}}';
+      const DI_TOKEN = '{{DI_DIVE_TOKEN}}';
       const EXPECTED_VOICE_REVISION = '2026-12-29-zero-key-v4';
       let sessionGeminiApiKey = '';
 
@@ -1464,6 +1520,7 @@
         btnCaptureNow: document.getElementById('btnCaptureNow'),
         btnToggleSom: document.getElementById('btnToggleSom'),
         btnToggleDelta: document.getElementById('btnToggleDelta'),
+        btnShowPointerRecordings: document.getElementById('btnShowPointerRecordings'),
         btnTestOverlay: document.getElementById('btnTestOverlay'),
         btnClearOverlay: document.getElementById('btnClearOverlay'),
         btnRefreshFederation: document.getElementById('btnRefreshFederation'),
@@ -1489,6 +1546,17 @@
         quickToolBtns: Array.from(document.querySelectorAll('.quick-tool-btn')),
         cloudCallsBadge: document.getElementById('cloudCallsBadge'),
         btnRefreshAudit: document.getElementById('btnRefreshAudit'),
+        learningSummaryBadge: document.getElementById('learningSummaryBadge'),
+        learnFailures24h: document.getElementById('learnFailures24h'),
+        learnRecovered24h: document.getElementById('learnRecovered24h'),
+        learnActiveLessons: document.getElementById('learnActiveLessons'),
+        learnPrevented: document.getElementById('learnPrevented'),
+        learnSkillsCount: document.getElementById('learnSkillsCount'),
+        learnNeedsHuman: document.getElementById('learnNeedsHuman'),
+        btnRefreshLearning: document.getElementById('btnRefreshLearning'),
+        btnResetLearning: document.getElementById('btnResetLearning'),
+        learningTableBody: document.getElementById('learningTableBody'),
+        learningIssuesBox: document.getElementById('learningIssuesBox'),
         disclosureCloudPolicy: document.getElementById('disclosureCloudPolicy'),
         disclosureKillSwitches: document.getElementById('disclosureKillSwitches'),
         disclosureAuditPath: document.getElementById('disclosureAuditPath'),
@@ -1823,6 +1891,12 @@
           showAlert('SAFETY PAUSED (' + ruleText + ')' + winText + '. Human only: click "OFF — Turn ON" to resume.');
         }
 
+        if (el.btnShowPointerRecordings) {
+          const showRec = Boolean(state.showPointerInRecordings);
+          el.btnShowPointerRecordings.setAttribute('aria-pressed', String(showRec));
+          el.btnShowPointerRecordings.textContent = 'Show Pointer in Recordings: ' + (showRec ? 'ON' : 'OFF');
+        }
+
         document.getElementById('modeSummary').textContent = ({auto: 'Auto', ask: 'Ask', read_only: 'Read-only'})[state.mode] || 'Permission mode';
         for (const btn of el.modeBtns) {
           btn.setAttribute('aria-pressed', String(btn.dataset.mode === state.mode));
@@ -1972,6 +2046,99 @@
         try {
           const audit = await apiFetch('/api/audit');
           renderAuditTable(audit);
+        } catch (_e) {}
+      }
+
+      function renderLearningDigest(payload) {
+        const dg = payload && payload.digest ? payload.digest : payload;
+        if (!dg || typeof dg !== 'object') return;
+        const nf = dg.newFailures || {};
+        const lr = dg.learned || {};
+        const nh = dg.needsHuman || {};
+        if (el.learnFailures24h) el.learnFailures24h.textContent = String(nf.total || 0);
+        if (el.learnRecovered24h) el.learnRecovered24h.textContent = 'Recovered: ' + String(nf.recovered || 0);
+        if (el.learnActiveLessons) el.learnActiveLessons.textContent = String(lr.activeLessons || 0);
+        if (el.learnPrevented) el.learnPrevented.textContent = 'Prevented: ' + String(lr.repeatFailuresPrevented || 0);
+        if (el.learnSkillsCount) el.learnSkillsCount.textContent = String(lr.activeSkills || 0);
+        if (el.learnNeedsHuman) el.learnNeedsHuman.textContent = String(nh.count || 0);
+        if (el.learningSummaryBadge) {
+          el.learningSummaryBadge.textContent = String(lr.activeLessons || 0) + ' learned · ' + String(nh.count || 0) + ' needs human';
+        }
+        if (el.learningTableBody) {
+          el.learningTableBody.textContent = '';
+          const rows = Array.isArray(lr.lessons) ? lr.lessons : [];
+          if (!rows.length) {
+            const tr = document.createElement('tr');
+            const td = document.createElement('td');
+            td.colSpan = 6;
+            td.textContent = 'No learned rules yet.';
+            tr.appendChild(td);
+            el.learningTableBody.appendChild(tr);
+          } else {
+            rows.forEach(function (item) {
+              const tr = document.createElement('tr');
+              const tdApp = document.createElement('td');
+              tdApp.textContent = String(item.appName || item.scope?.appName || 'unknown');
+              const tdCls = document.createElement('td');
+              tdCls.textContent = String(item.failureClass || '');
+              const tdFix = document.createElement('td');
+              tdFix.textContent = String(item.fix || item.strategy || '');
+              const tdStatus = document.createElement('td');
+              const pill = document.createElement('span');
+              pill.className = 'audit-pill ' + (item.disabled ? 'audit-pill-blocked' : (item.status === 'promoted' ? 'audit-pill-allowed' : 'audit-pill-local'));
+              pill.textContent = item.disabled ? 'disabled' : String(item.status || 'verified');
+              tdStatus.appendChild(pill);
+              const tdConf = document.createElement('td');
+              tdConf.textContent = Math.round((Number(item.confidence) || 0) * 100) + '%';
+              const tdCtrl = document.createElement('td');
+              const btnTog = document.createElement('button');
+              btnTog.type = 'button';
+              btnTog.textContent = item.disabled ? 'Enable' : 'Disable';
+              btnTog.addEventListener('click', function () {
+                apiFetch('/api/learning/lessons/disable', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ id: item.id, disabled: !item.disabled })
+                }).then(loadLearningDigest).catch(function () {});
+              });
+              const btnDel = document.createElement('button');
+              btnDel.type = 'button';
+              btnDel.textContent = 'Delete';
+              btnDel.style.marginLeft = '4px';
+              btnDel.addEventListener('click', function () {
+                apiFetch('/api/learning/lessons?id=' + encodeURIComponent(item.id), { method: 'DELETE' })
+                  .then(loadLearningDigest).catch(function () {});
+              });
+              tdCtrl.appendChild(btnTog);
+              tdCtrl.appendChild(btnDel);
+              tr.appendChild(tdApp);
+              tr.appendChild(tdCls);
+              tr.appendChild(tdFix);
+              tr.appendChild(tdStatus);
+              tr.appendChild(tdConf);
+              tr.appendChild(tdCtrl);
+              el.learningTableBody.appendChild(tr);
+            });
+          }
+        }
+        if (el.learningIssuesBox) {
+          const issues = Array.isArray(nh.proposedIssues) ? nh.proposedIssues : [];
+          if (!issues.length) {
+            el.learningIssuesBox.textContent = 'No unresolved code issues needing human review. (DI Dive never edits or ships its own code.)';
+          } else {
+            el.learningIssuesBox.textContent = issues
+              .map(function (iss) {
+                return '[Needs Human] ' + String(iss.symptom || '') + ' (' + String(iss.occurrences || 0) + 'x) — ' + String(iss.suggestedNextStep || '');
+              })
+              .join('\n');
+          }
+        }
+      }
+
+      async function loadLearningDigest() {
+        try {
+          const res = await apiFetch('/api/learning/digest');
+          renderLearningDigest(res);
         } catch (_e) {}
       }
 
@@ -2130,6 +2297,7 @@
           state.paused = Boolean(health.paused ?? (health.safety && health.safety.paused));
           state.pauseReason = String(health.pauseReason || (health.safety && health.safety.pauseReason) || '');
           state.pauseDetails = health.pauseDetails || (health.safety && health.safety.pauseDetails) || null;
+          state.showPointerInRecordings = Boolean(health.showPointerInRecordings ?? (health.safety && health.safety.showPointerInRecordings));
           state.killSwitch = Boolean(health.killSwitch ?? health.killSwitchLatched ?? (health.safety && health.safety.killSwitch));
           const modeVal = health.mode || health.autonomyMode || (health.safety && health.safety.mode);
           if (modeVal) state.mode = modeVal;
@@ -2169,6 +2337,7 @@
         } catch (_e) {}
 
         await loadAuditLog();
+        await loadLearningDigest();
       }
 
       async function loadVoiceConfig() {
@@ -3808,6 +3977,15 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
         el.btnToggleDelta.textContent = 'Delta Crop: ' + (state.deltaOnly ? 'ON' : 'OFF');
       });
 
+      if (el.btnShowPointerRecordings) {
+        el.btnShowPointerRecordings.addEventListener('click', function () {
+          const nextShow = !Boolean(state.showPointerInRecordings);
+          state.showPointerInRecordings = nextShow;
+          updateStatusUI();
+          postSafety({ action: 'set_recording_visibility', showPointerInRecordings: nextShow });
+        });
+      }
+
       el.btnCaptureNow.addEventListener('click', function () {
         callTool('desktop_screenshot', { annotateSom: state.setOfMarks, deltaOnly: state.deltaOnly });
       });
@@ -3869,6 +4047,12 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
       }
       el.btnClearConsole.addEventListener('click', function () { el.consoleOutput.textContent = 'Cleared.'; });
       el.btnRefreshAudit.addEventListener('click', loadAuditLog);
+      if (el.btnRefreshLearning) el.btnRefreshLearning.addEventListener('click', loadLearningDigest);
+      if (el.btnResetLearning) {
+        el.btnResetLearning.addEventListener('click', function () {
+          apiFetch('/api/learning/reset', { method: 'POST' }).then(loadLearningDigest).catch(function () {});
+        });
+      }
 
       const TOOL_PARAM_PRESETS = {
         desktop_status: { probeChrome: true },

@@ -263,7 +263,7 @@ function buildCapabilityManifest(runtime = {}) {
 function resolveSkillMemoryPath(stateDir) {
   const baseDir = typeof stateDir === 'string' && stateDir.trim()
     ? stateDir.trim()
-    : path.join(os.homedir(), '.di-drive');
+    : path.join(os.homedir(), '.di-dive');
   return path.join(baseDir, SKILL_MEMORY_FILENAME);
 }
 

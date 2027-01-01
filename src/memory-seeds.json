@@ -7,7 +7,7 @@
       "project": "di_dive",
       "domain": "dev_git_deploy",
       "title": "DI Dive Core Architecture & Branding",
-      "content": "DI Dive (npm package di-drive, landing page https://digitalintelligence.review/didive, GitHub Yusufchy/di-dive) uses 0 external runtime npm dependencies, 27 MCP tools, native Windows DI-Dive.exe GUI launcher + di-drive-native.exe UIA daemon, macOS Universal2 Swift helper, and bundled Node runtime. Always write DI Dive (not DI Drive) in user-facing copy.",
+      "content": "DI Dive (npm package di-dive, landing page https://digitalintelligence.review/didive, GitHub Yusufchy/di-dive) uses 0 external runtime npm dependencies, 27 MCP tools, native Windows DI-Dive.exe GUI launcher + di-dive-native.exe UIA daemon, macOS Universal2 Swift helper, and bundled Node runtime. Always write DI Dive (not DI Drive) in user-facing copy.",
       "tags": ["di-dive", "didive", "digitalintelligence.review/didive", "zero-deps", "DI-Dive.exe", "installer", "windows", "macos", "branding"]
     },
     {

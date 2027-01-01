@@ -73,7 +73,7 @@ STAGE_DMG_DIR="${OUT_DIR}/dmg-staging"
 DMG_PATH="${OUT_DIR}/${DMG_NAME}"
 APPCAST_PATH="${OUT_DIR}/appcast.xml"
 CHECKSUMS_PATH="${OUT_DIR}/SHA256SUMS.txt"
-NATIVE_SRC="${REPO_ROOT}/native/macos/bin/di-drive-macos"
+NATIVE_SRC="${REPO_ROOT}/native/macos/bin/di-dive-macos"
 INFO_PLIST_SRC="${SCRIPT_DIR}/Info.plist"
 ENTITLEMENTS_SRC="${SCRIPT_DIR}/entitlements.plist"
 APPCAST_TPL="${SCRIPT_DIR}/appcast.template.xml"
@@ -120,8 +120,8 @@ cp -R "${REPO_ROOT}/src" "${APP_DIR}/Contents/Resources/app/src"
 cp -R "${REPO_ROOT}/ui" "${APP_DIR}/Contents/Resources/app/ui"
 cp -R "${REPO_ROOT}/skills" "${APP_DIR}/Contents/Resources/app/skills"
 mkdir -p "${APP_DIR}/Contents/Resources/app/assets"
-if [[ -f "${REPO_ROOT}/assets/di-drive.ico" ]]; then
-  cp "${REPO_ROOT}/assets/di-drive.ico" "${APP_DIR}/Contents/Resources/app/assets/"
+if [[ -f "${REPO_ROOT}/assets/di-dive.ico" ]]; then
+  cp "${REPO_ROOT}/assets/di-dive.ico" "${APP_DIR}/Contents/Resources/app/assets/"
 fi
 mkdir -p "${APP_DIR}/Contents/Resources/app/scripts"
 for script_file in install.js uninstall.js create-desktop-shortcut.js install-voice-model.py; do
@@ -145,10 +145,10 @@ fi
 
 # Bundle Universal2 native macOS daemon if present
 if [[ -f "${NATIVE_SRC}" ]]; then
-  cp "${NATIVE_SRC}" "${APP_DIR}/Contents/Resources/bin/di-drive-macos"
-  chmod +x "${APP_DIR}/Contents/Resources/bin/di-drive-macos"
+  cp "${NATIVE_SRC}" "${APP_DIR}/Contents/Resources/bin/di-dive-macos"
+  chmod +x "${APP_DIR}/Contents/Resources/bin/di-dive-macos"
   if command -v lipo >/dev/null 2>&1; then
-    echo "[build-dmg] Native architectures: $(lipo -info "${APP_DIR}/Contents/Resources/bin/di-drive-macos" || true)"
+    echo "[build-dmg] Native architectures: $(lipo -info "${APP_DIR}/Contents/Resources/bin/di-dive-macos" || true)"
   fi
 elif [[ "${REQUIRE_NATIVE}" -eq 1 ]]; then
   echo "[build-dmg] ERROR: Missing native Universal2 binary at ${NATIVE_SRC}" >&2
@@ -183,14 +183,14 @@ APP_VERSION="${VERSION}" BUNDLED_NODE="${BUNDLED_NODE}" MANIFEST_OUT="${APP_DIR}
 # Generate placeholder or converted .icns icon when macOS icon tools are available
 if [[ -f "${REPO_ROOT}/assets/DIDive.icns" ]]; then
   cp "${REPO_ROOT}/assets/DIDive.icns" "${APP_DIR}/Contents/Resources/DIDive.icns"
-elif [[ -f "${REPO_ROOT}/assets/di-drive.png" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+elif [[ -f "${REPO_ROOT}/assets/di-dive.png" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
   ICONSET_DIR="${OUT_DIR}/DIDive.iconset"
   rm -rf "${ICONSET_DIR}"
   mkdir -p "${ICONSET_DIR}"
   for sz in 16 32 128 256 512; do
-    sips -z "${sz}" "${sz}" "${REPO_ROOT}/assets/di-drive.png" --out "${ICONSET_DIR}/icon_${sz}x${sz}.png" >/dev/null
+    sips -z "${sz}" "${sz}" "${REPO_ROOT}/assets/di-dive.png" --out "${ICONSET_DIR}/icon_${sz}x${sz}.png" >/dev/null
     sz2=$((sz * 2))
-    sips -z "${sz2}" "${sz2}" "${REPO_ROOT}/assets/di-drive.png" --out "${ICONSET_DIR}/icon_${sz}x${sz}@2x.png" >/dev/null
+    sips -z "${sz2}" "${sz2}" "${REPO_ROOT}/assets/di-dive.png" --out "${ICONSET_DIR}/icon_${sz}x${sz}@2x.png" >/dev/null
   done
   iconutil -c icns "${ICONSET_DIR}" -o "${APP_DIR}/Contents/Resources/DIDive.icns"
   rm -rf "${ICONSET_DIR}"
@@ -203,7 +203,7 @@ set -euo pipefail
 
 APP_ROOT="$(cd "$(dirname "$0")/../Resources/app" && pwd)"
 BIN_DIR="$(cd "$(dirname "$0")/../Resources/bin" && pwd)"
-STATE_DIR="${DI_DRIVE_STATE_DIR:-${HOME}/.di-drive}"
+STATE_DIR="${DI_DIVE_STATE_DIR:-${DI_DRIVE_STATE_DIR:-${HOME}/.di-dive}}"
 MARKER_FILE="${STATE_DIR}/.macos-hosts-initialized"
 
 export PATH="${BIN_DIR}:/opt/homebrew/bin:/usr/local/bin:${PATH}"
@@ -217,11 +217,11 @@ else
 fi
 
 mkdir -p "${STATE_DIR}"
-if [[ -x "${BIN_DIR}/di-drive-macos" ]]; then
-  export DI_DRIVE_NATIVE_MACOS="${BIN_DIR}/di-drive-macos"
+if [[ -x "${BIN_DIR}/di-dive-macos" ]]; then
+  export DI_DIVE_NATIVE_MACOS="${BIN_DIR}/di-dive-macos"
 fi
 
-# CLI passthrough when invoked from Terminal (e.g. `di-drive doctor` or MCP stdio)
+# CLI passthrough when invoked from Terminal (e.g. `di-dive doctor` or MCP stdio)
 if [[ $# -gt 0 ]]; then
   exec "${NODE_EXE}" "${APP_ROOT}/src/mcp-server.js" "$@"
 fi
@@ -251,11 +251,11 @@ chmod +x "${APP_DIR}/Contents/MacOS/DI Dive"
 # Code signing (Developer ID + Hardened Runtime + Timestamp)
 if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
   echo "[build-dmg] Signing nested binaries and ${APP_NAME}..."
-  if [[ -f "${APP_DIR}/Contents/Resources/bin/di-drive-macos" ]]; then
+  if [[ -f "${APP_DIR}/Contents/Resources/bin/di-dive-macos" ]]; then
     codesign --force --options runtime --timestamp \
       --entitlements "${ENTITLEMENTS_SRC}" \
       --sign "${APPLE_SIGN_IDENTITY}" \
-      "${APP_DIR}/Contents/Resources/bin/di-drive-macos"
+      "${APP_DIR}/Contents/Resources/bin/di-dive-macos"
   fi
   if [[ -f "${APP_DIR}/Contents/Resources/bin/node" ]]; then
     codesign --force --options runtime --timestamp \

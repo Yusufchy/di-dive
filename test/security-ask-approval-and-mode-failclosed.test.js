@@ -165,7 +165,7 @@ describe('Security Regression: Strict ASK-Mode Approval Integrity & Fail-Closed 
         capabilities: {},
         clientInfo: { name: 'strict-ask-client', version: '1.0' }
       });
-      assert.equal(init.result.serverInfo.name, 'di-drive');
+      assert.equal(init.result.serverInfo.name, 'di-dive');
 
       // A) Model self-asserts confirmHighRisk: true on write tool -> MUST BE BLOCKED (0 native type_text calls!)
       const selfAssertedWrite = await askClient.sendRpc('tools/call', {
@@ -341,21 +341,21 @@ describe('Security Regression: Strict ASK-Mode Approval Integrity & Fail-Closed 
       assert.equal(claudeAdapter.normalizeAutonomyMode(bad), 'read_only');
       assert.equal(deepseekAdapter.normalizeAutonomyMode(bad), 'read_only');
 
-      // Codex CLI args MUST fail closed to read-only sandbox + on-request approval + DI_DRIVE_AUTONOMY_MODE="read_only"
+      // Codex CLI args MUST fail closed to read-only sandbox + on-request approval + DI_DIVE_AUTONOMY_MODE="read_only"
       const codexArgs = codexAdapter.buildCodexExecArgs({ autonomyMode: bad, outMsgFile: 'out.md', hubPort: 17420 });
       assert.equal(codexArgs.includes('approval_policy="never"'), false, `Codex escalated on mode=${String(bad)}`);
       assert.equal(codexArgs.includes('--dangerously-bypass-approvals-and-sandbox'), false);
       assert.ok(codexArgs.includes('sandbox_mode="read-only"'));
       assert.ok(codexArgs.includes('approval_policy="on-request"'));
-      assert.ok(codexArgs.some((a) => a.includes('DI_DRIVE_AUTONOMY_MODE="read_only"')));
+      assert.ok(codexArgs.some((a) => a.includes('DI_DIVE_AUTONOMY_MODE="read_only"')));
 
-      // Claude CLI args MUST fail closed to --permission-mode plan + DI_DRIVE_AUTONOMY_MODE="read_only"
+      // Claude CLI args MUST fail closed to --permission-mode plan + DI_DIVE_AUTONOMY_MODE="read_only"
       const claudeArgs = claudeAdapter.buildClaudeExecArgs({ autonomyMode: bad, mcpCfgPath: 'mcp.json' });
       const pmIdx = claudeArgs.indexOf('--permission-mode');
       assert.equal(claudeArgs[pmIdx + 1], 'plan', `Claude escalated on mode=${String(bad)}`);
       assert.equal(claudeArgs.includes('--dangerously-skip-permissions'), false);
       const claudeMcp = claudeAdapter.buildMcpConfigObject({ autonomyMode: bad, hubPort: 17420, claudeChromeMcp: null });
-      assert.equal(claudeMcp.mcpServers['di-drive'].env.DI_DRIVE_AUTONOMY_MODE, 'read_only');
+      assert.equal(claudeMcp.mcpServers['di-dive'].env.DI_DIVE_AUTONOMY_MODE, 'read_only');
 
       // DeepSeek CLI args MUST fail closed to --approval-policy ask (NEVER 'never')
       const dshArgs = deepseekAdapter.buildDeepSeekExecArgs({ cliJs: 'cli.js', patchFile: 'p.yml', autonomyMode: bad });

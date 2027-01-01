@@ -7,8 +7,8 @@
  * Proves REAL stdio MCP handshake and tool execution (not just a UI "Connected" label) for
  * any configured AI client (Claude Code, Antigravity, DeepSeek, Codex, Gemini CLI, Claude Desktop,
  * Windsurf, VS Code) without touching live credentials, host registrations, or desktop input:
- *   - Uses a temporary isolated `DI_DRIVE_STATE_DIR` (NEVER modifies `~/.di-drive`).
- *   - Sets `DI_DRIVE_NO_AUTO_DAEMON=1`, `DI_DRIVE_DOCK=0`, and `DI_DRIVE_AUTONOMY_MODE=read_only`.
+ *   - Uses a temporary isolated `DI_DIVE_STATE_DIR` (NEVER modifies `~/.di-dive`).
+ *   - Sets `DI_DIVE_NO_AUTO_DAEMON=1`, `DI_DIVE_DOCK=0`, and `DI_DIVE_AUTONOMY_MODE=read_only`.
  *   - Verifies JSON-RPC 2.0 `initialize`, `notifications/initialized`, `tools/list` (27 tools),
  *     `resources/list`, `prompts/list`, read-only `desktop_safety(status)`, `desktop_browser_handoff(status)`,
  *     and confirms `read_only` mode actively blocks a mutating tool (`desktop_hotkey`).
@@ -62,7 +62,7 @@ function probeClientMcpConfig(spec, options = {}) {
     : fs.mkdtempSync(path.join(os.tmpdir(), `didive-mcp-probe-${String(spec.id).replace(/[^a-z0-9_-]/gi, '')}-`));
 
   if (!useCustomStateDir) {
-    // Pre-seed an isolated dummy token in temp dir only so ~/.di-drive is never touched
+    // Pre-seed an isolated dummy token in temp dir only so ~/.di-dive is never touched
     fs.writeFileSync(path.join(stateDir, 'token'), 'a'.repeat(64), { mode: 0o600 });
   }
 
@@ -72,12 +72,12 @@ function probeClientMcpConfig(spec, options = {}) {
     let settled = false;
     const env = {
       ...process.env,
-      DI_DRIVE_STATE_DIR: stateDir,
-      DI_DRIVE_NO_AUTO_DAEMON: '1',
-      DI_DRIVE_DOCK: '0',
-      DI_DRIVE_AUTONOMY_MODE: options.autonomyMode || 'read_only',
-      ...(standalone ? { DI_DRIVE_STANDALONE_STDIO: '1' } : { DI_DRIVE_STANDALONE_STDIO: '0' }),
-      ...(options.port ? { DI_DRIVE_PORT: String(options.port) } : {})
+      DI_DIVE_STATE_DIR: stateDir,
+      DI_DIVE_NO_AUTO_DAEMON: '1',
+      DI_DIVE_DOCK: '0',
+      DI_DIVE_AUTONOMY_MODE: options.autonomyMode || 'read_only',
+      ...(standalone ? { DI_DIVE_STANDALONE_STDIO: '1' } : { DI_DIVE_STANDALONE_STDIO: '0' }),
+      ...(options.port ? { DI_DIVE_PORT: String(options.port) } : {})
     };
 
     const child = spawn(spec.command, spec.args, {
@@ -209,13 +209,13 @@ function probeClientMcpConfig(spec, options = {}) {
       const browserCallOk = !checkBrowserHandoff || Boolean(browserData && typeof browserData.onlineCount === 'number');
 
       const allPassed =
-        serverName === 'di-drive' &&
+        (serverName === 'di-dive' || serverName === 'di-drive') &&
         toolCount >= 27 &&
         resourceCount >= 6 &&
         promptCount >= 5 &&
         safetyCallOk &&
         browserCallOk &&
-        (env.DI_DRIVE_AUTONOMY_MODE !== 'read_only' || readOnlyWriteBlocked);
+        (env.DI_DIVE_AUTONOMY_MODE !== 'read_only' || readOnlyWriteBlocked);
 
       finish({
         ok: allPassed,

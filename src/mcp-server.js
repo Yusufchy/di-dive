@@ -4,13 +4,13 @@
  * Zero external dependencies — pure Node.js (>= 18).
  *
  * Subcommands:
- *   di-drive install [--dry-run] [--skip-build]
- *   di-drive uninstall [--dry-run]
- *   di-drive doctor
- *   di-drive build-native [--force]
- *   di-drive hud [--port=17420]
- *   di-drive voice
- *   di-drive [--toolsets=all|core,uia,...]   (default: MCP 2025-11-25 stdio JSON-RPC server)
+ *   di-dive install [--dry-run] [--skip-build]
+ *   di-dive uninstall [--dry-run]
+ *   di-dive doctor
+ *   di-dive build-native [--force]
+ *   di-dive hud [--port=17420]
+ *   di-dive voice
+ *   di-dive [--toolsets=all|core,uia,...]   (default: MCP 2025-11-25 stdio JSON-RPC server)
  *
  * IMPORTANT: In default MCP stdio mode, stdout is strictly reserved for JSON-RPC 2.0 messages.
  */
@@ -24,13 +24,21 @@ const { execFileSync } = require('node:child_process');
 
 const subcmd = process.argv[2];
 
+// Legacy bin alias deprecation notice (kept for two releases)
+try {
+  const invokedBin = path.basename(String(process.argv[1] || '')).toLowerCase();
+  if (invokedBin === 'di-drive' || invokedBin === 'di-drive.cmd' || invokedBin === 'di-drive.ps1') {
+    process.stderr.write('[di-dive] DEPRECATION: The "di-drive" CLI alias is deprecated (kept for two releases); use "di-dive" instead.\n');
+  }
+} catch (_e) {}
+
 async function checkRunningHubCompatibility(targetPort, {
   host = null,
   expectedVersion = null,
   timeoutMs = 700,
   fetchImpl = globalThis.fetch
 } = {}) {
-  const { HUB_HOST, HUB_PORT, SERVICE_NAME, readPackageVersion } = require('./config');
+  const { HUB_HOST, HUB_PORT, SERVICE_NAME, isKnownServiceName, readPackageVersion } = require('./config');
   const resolvedHost = host || HUB_HOST;
   const resolvedPort = Number(targetPort) || HUB_PORT;
   const localVersion = String(expectedVersion || readPackageVersion()).trim();
@@ -56,7 +64,7 @@ async function checkRunningHubCompatibility(targetPort, {
       };
     }
     const data = await r.json();
-    if (!data || !data.ok || data.service !== SERVICE_NAME) {
+    if (!data || !data.ok || !isKnownServiceName(data.service)) {
       return {
         running: false,
         compatible: false,
@@ -66,8 +74,11 @@ async function checkRunningHubCompatibility(targetPort, {
         health: null
       };
     }
+    const runningService = String(data.service || '').trim();
+    const mixedServiceName = runningService !== SERVICE_NAME;
     const runningVersion = typeof data.version === 'string' && data.version.trim() ? data.version.trim() : null;
     const compatible = Boolean(
+      !mixedServiceName &&
       runningVersion &&
       runningVersion === localVersion &&
       data.runtimeCompatible !== false &&
@@ -76,6 +87,9 @@ async function checkRunningHubCompatibility(targetPort, {
     return {
       running: true,
       compatible,
+      mixedServiceName,
+      runningService,
+      expectedService: SERVICE_NAME,
       runningVersion,
       expectedVersion: localVersion,
       restartRequired: !compatible,
@@ -100,8 +114,8 @@ async function isHealthyHubRunning(targetPort, opts = {}) {
   if (!status.running) return null;
   if (!status.compatible) {
     process.stderr.write(
-      `[di-drive] WARNING: Running hub on port ${targetPort} is version v${status.runningVersion || 'unknown'}, ` +
-      `expected v${status.expectedVersion} (restartRequired=true). Restart the running hub before continuing.\n`
+      `[di-dive] WARNING: Running hub on port ${targetPort} is ${status.runningService || 'unknown'} v${status.runningVersion || 'unknown'}, ` +
+      `expected ${status.expectedService || 'di-dive'} v${status.expectedVersion} (restartRequired=true). Restart the running hub before continuing.\n`
     );
     return null;
   }
@@ -119,8 +133,8 @@ function listNativeDaemonsReadOnly({ hubNativePid = null } = {}) {
   try {
     if (process.platform === 'win32') {
       const psCmd =
-        "Get-CimInstance Win32_Process -Filter \"Name='di-drive-native.exe'\" | " +
-        "Select-Object ProcessId,ParentProcessId,@{N='StartedAt';E={$_.CreationDate.ToString('o')}} | ConvertTo-Json -Compress";
+        "Get-CimInstance Win32_Process -Filter \"Name='di-dive-native.exe' OR Name='di-drive-native.exe'\" | " +
+        "Select-Object ProcessId,ParentProcessId,Name,@{N='StartedAt';E={$_.CreationDate.ToString('o')}} | ConvertTo-Json -Compress";
       const raw = execFileSync(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-Command', psCmd],
@@ -132,16 +146,19 @@ function listNativeDaemonsReadOnly({ hubNativePid = null } = {}) {
         for (const r of rows) {
           if (!r || !Number.isFinite(Number(r.ProcessId))) continue;
           const pid = Number(r.ProcessId);
+          const procName = String(r.Name || 'di-dive-native.exe');
           result.daemons.push({
             pid,
             parentPid: Number(r.ParentProcessId) || null,
+            name: procName,
+            isLegacyBinary: procName.toLowerCase() === 'di-drive-native.exe',
             startedAt: r.StartedAt || null,
             isSharedHubNative: Boolean(result.hubNativePid && pid === result.hubNativePid)
           });
         }
       }
     } else if (process.platform === 'darwin') {
-      const raw = execFileSync('pgrep', ['-fl', 'di-drive-macos'], { encoding: 'utf8', timeout: 2500 }).trim();
+      const raw = execFileSync('pgrep', ['-fl', 'di-d(iv|riv)e-macos'], { encoding: 'utf8', timeout: 2500 }).trim();
       for (const line of raw.split(/\r?\n/)) {
         const m = line.trim().match(/^(\d+)\s+/);
         if (!m) continue;
@@ -149,6 +166,7 @@ function listNativeDaemonsReadOnly({ hubNativePid = null } = {}) {
         result.daemons.push({
           pid,
           parentPid: null,
+          isLegacyBinary: /di-drive-macos/i.test(line),
           startedAt: null,
           isSharedHubNative: Boolean(result.hubNativePid && pid === result.hubNativePid)
         });
@@ -336,7 +354,7 @@ if (subcmd === 'doctor') {
       process.exitCode = 0;
     })
     .catch((err) => {
-      console.error(`[di-drive doctor] Error: ${err?.message || err}`);
+      console.error(`[di-dive doctor] Error: ${err?.message || err}`);
       process.exitCode = 1;
     });
   return;
@@ -353,7 +371,7 @@ if (subcmd === 'probe-mcp') {
       process.exitCode = report.failedCount > 0 ? 1 : 0;
     })
     .catch((err) => {
-      console.error(`[di-drive probe-mcp] Error: ${err?.message || err}`);
+      console.error(`[di-dive probe-mcp] Error: ${err?.message || err}`);
       process.exitCode = 1;
     });
   return;
@@ -377,8 +395,8 @@ if (subcmd === 'hud') {
         process.exit(0);
       }
       console.error(
-        `[di-drive hud] WARNING: Incompatible hub v${compat.runningVersion || 'unknown'} is already running on port ${port} ` +
-        `(expected v${compat.expectedVersion}, restartRequired=true). Please stop the old hub before restarting.`
+        `[di-dive hud] WARNING: Incompatible hub (${compat.runningService || 'unknown'} v${compat.runningVersion || 'unknown'}) is already running on port ${port} ` +
+        `(expected ${compat.expectedService || 'di-dive'} v${compat.expectedVersion}, restartRequired=true). Please stop the old hub before restarting.`
       );
       process.exit(1);
     }
@@ -396,8 +414,8 @@ if (subcmd === 'hud') {
         }
         if (afterRace.running && !afterRace.compatible) {
           console.error(
-            `[di-drive hud] WARNING: Incompatible hub v${afterRace.runningVersion || 'unknown'} occupies port ${port} ` +
-            `(expected v${afterRace.expectedVersion}, restartRequired=true).`
+            `[di-dive hud] WARNING: Incompatible hub (${afterRace.runningService || 'unknown'} v${afterRace.runningVersion || 'unknown'}) occupies port ${port} ` +
+            `(expected ${afterRace.expectedService || 'di-dive'} v${afterRace.expectedVersion}, restartRequired=true).`
           );
           process.exit(1);
         }
@@ -418,7 +436,7 @@ if (subcmd === 'hud') {
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
   })().catch((err) => {
-    console.error(`[di-drive hud] Failed to start: ${err.message}`);
+    console.error(`[di-dive hud] Failed to start: ${err.message}`);
     process.exit(1);
   });
   return;
@@ -448,7 +466,7 @@ if (subcmd === 'prune-stale-native') {
     const report = pruneStaleNativeDaemons({ keepPids, dryRun });
     console.log(JSON.stringify({ hubRunning: compat.running, hubVersion: compat.runningVersion, ...report }, null, 2));
   })().catch((err) => {
-    console.error(`[di-drive prune-stale-native] Error: ${err.message}`);
+    console.error(`[di-dive prune-stale-native] Error: ${err.message}`);
     process.exit(1);
   });
   return;
@@ -466,7 +484,7 @@ if (subcmd === 'voice') {
     try {
       voiceMod = require('./voice-live');
     } catch (err) {
-      console.error(`[di-drive voice] Voice Live module unavailable: ${err.message}`);
+      console.error(`[di-dive voice] Voice Live module unavailable: ${err.message}`);
       process.exit(1);
     }
 
@@ -503,23 +521,23 @@ if (subcmd === 'voice') {
     }
     process.exitCode = 0;
   })().catch((err) => {
-    console.error(`[di-drive voice] Error: ${err.message}`);
+    console.error(`[di-dive voice] Error: ${err.message}`);
     process.exitCode = 1;
   });
   return;
 }
 
 // Default: MCP 2025-11-25 stdio JSON-RPC 2.0 server
-const { VERSION, HUB_HOST, HUB_PORT, STATE_DIR } = require('./config');
+const { SERVICE_NAME, DISPLAY_NAME, VERSION, HUB_HOST, HUB_PORT, STATE_DIR, getDiDiveEnv } = require('./config');
 const { DiDriveHub } = require('./hub');
 const { createSharedHubProxy } = require('./mcp-proxy');
 
-const toolsetProfile = parseArgValue('toolsets', process.env.DI_DRIVE_TOOLSETS || 'all');
-const enableHttp = process.argv.includes('--http') || process.env.DI_DRIVE_ENABLE_HTTP === '1';
-const standaloneStdio = process.argv.includes('--standalone') || process.env.DI_DRIVE_STANDALONE_STDIO === '1';
+const toolsetProfile = parseArgValue('toolsets', getDiDiveEnv('TOOLSETS', { fallback: 'all' }));
+const enableHttp = process.argv.includes('--http') || getDiDiveEnv('ENABLE_HTTP', { fallback: '' }) === '1';
+const standaloneStdio = process.argv.includes('--standalone') || getDiDiveEnv('STANDALONE_STDIO', { fallback: '' }) === '1';
 const httpPort = Number(parseArgValue('port', HUB_PORT)) || HUB_PORT;
 
-const log = (...args) => process.stderr.write(`[di-drive-mcp] ${args.join(' ')}\n`);
+const log = (...args) => process.stderr.write(`[di-dive-mcp] ${args.join(' ')}\n`);
 
 function send(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -530,7 +548,7 @@ const sharedProxy = createSharedHubProxy({
   port: httpPort,
   stateDir: STATE_DIR,
   expectedVersion: VERSION,
-  clientAutonomyMode: process.env.DI_DRIVE_AUTONOMY_MODE || null
+  clientAutonomyMode: getDiDiveEnv('AUTONOMY_MODE', { fallback: null })
 });
 
 const inFlightProxyRequests = new Map();
@@ -543,7 +561,7 @@ const hub = new DiDriveHub({
 
 // Wire progress notifications back onto stdout JSON-RPC
 hub.dispatcher = require('./mcp-protocol').createMcpDispatcher({
-  serverInfo: { name: 'di-drive', version: VERSION },
+  serverInfo: { name: SERVICE_NAME, displayName: DISPLAY_NAME, version: VERSION },
   instructions: require('./hub').DEFAULT_INSTRUCTIONS,
   toolsetProfile,
   executeTool: (name, params, timeoutMs, opts) => hub.executeTool(name, params, timeoutMs, opts),
@@ -594,7 +612,7 @@ async function cleanExit(code = 0) {
 let autoDaemonChecked = false;
 function ensureBackgroundSidebarDaemon(port) {
   if (autoDaemonChecked || process.platform !== 'win32') return Promise.resolve(false);
-  if (process.env.NODE_ENV === 'test' || process.env.DI_DRIVE_NO_AUTO_DAEMON === '1' || process.env.DI_DRIVE_DOCK === '0') return Promise.resolve(false);
+  if (process.env.NODE_ENV === 'test' || getDiDiveEnv('NO_AUTO_DAEMON', { fallback: '' }) === '1' || getDiDiveEnv('DOCK', { fallback: '' }) === '0') return Promise.resolve(false);
   // Skip inside unit/e2e test runners (`node --test`)
   if (process.execArgv && process.execArgv.some((a) => a === '--test' || a.startsWith('--test-'))) return Promise.resolve(false);
   autoDaemonChecked = true;
@@ -614,9 +632,9 @@ function ensureBackgroundSidebarDaemon(port) {
         const { spawn } = require('node:child_process');
         const daemonEnv = {
           ...process.env,
-          DI_DIVE_VIRTUAL_POINTER_TAP: process.env.DI_DIVE_VIRTUAL_POINTER_TAP ?? '1',
-          DI_DIVE_BACKGROUND_INPUT_ONLY: process.env.DI_DIVE_BACKGROUND_INPUT_ONLY ?? 'virtual_pointer',
-          DI_DIVE_REQUIRE_VIRTUAL_POINTER: process.env.DI_DIVE_REQUIRE_VIRTUAL_POINTER ?? '1'
+          DI_DIVE_NO_PHYSICAL_MOUSE: process.env.DI_DIVE_NO_PHYSICAL_MOUSE ?? '1',
+          DI_DIVE_BACKGROUND_INPUT_ONLY: process.env.DI_DIVE_BACKGROUND_INPUT_ONLY || 'virtual_pointer',
+          DI_DIVE_REQUIRE_VIRTUAL_POINTER: process.env.DI_DIVE_REQUIRE_VIRTUAL_POINTER || '1'
         };
         const child = spawn(process.execPath, [__filename, 'hud', `--port=${port}`], {
           cwd: path.resolve(__dirname, '..'),
@@ -648,7 +666,7 @@ async function handleStdioRequest(msg) {
             await stopLocalNativeIfAttached();
             return probe;
           }
-          // Single-hub enforcement: never eagerly spawn a duplicate local di-drive-native.exe during initialize!
+          // Single-hub enforcement: never eagerly spawn a duplicate local di-dive-native.exe during initialize!
           // Launch the shared background daemon once and poll briefly so concurrent clients converge on one hub.
           const spawned = await ensureBackgroundSidebarDaemon(httpPort);
           if (spawned) {
@@ -687,6 +705,23 @@ async function handleStdioRequest(msg) {
       if (retryProbe && retryProbe.eligible) {
         log(`shared-hub proxy attached -> ${retryProbe.url} (v${retryProbe.runningVersion}, avoiding duplicate native daemon)`);
         await stopLocalNativeIfAttached();
+      } else if (retryProbe && retryProbe.running && retryProbe.reason === 'version_mismatch') {
+        const runningVer = retryProbe.runningVersion || 'unknown';
+        const localVer = retryProbe.expectedVersion || VERSION;
+        log(`VERSION_SKEW: stdio v${localVer} cannot attach to live shared hub v${runningVer} on 127.0.0.1:${httpPort}; refusing stale local daemon fallback.`);
+        return {
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `[VERSION_SKEW] This MCP stdio server is running DI Dive v${localVer}, while the active shared hub on 127.0.0.1:${httpPort} is running v${runningVer}. Refusing to fall back to a stale local daemon with outdated state/rules. Reconnect or restart this MCP client (e.g. /mcp reconnect in Claude Code or reload your IDE) to attach to v${runningVer}.`
+              }
+            ]
+          }
+        };
       }
     }
     if (sharedProxy.isAttached()) {

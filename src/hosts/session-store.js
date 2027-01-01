@@ -51,11 +51,11 @@ function canonicalHostToDockHost(canonicalHost) {
 }
 
 function resolveCanonicalStateDir(stateDir) {
-  if (!stateDir) return path.join(HOME, '.di-drive');
+  if (!stateDir) return path.join(HOME, '.di-dive');
   const resolved = path.resolve(stateDir);
   const base = path.basename(resolved).toLowerCase();
-  if (base === '.di-drive' || base === 'di-drive-preview') {
-    return path.join(HOME, '.di-drive');
+  if (base === '.di-dive' || base === '.di-drive' || base === 'di-dive-preview' || base === 'di-drive-preview') {
+    return path.join(HOME, '.di-dive');
   }
   return resolved;
 }

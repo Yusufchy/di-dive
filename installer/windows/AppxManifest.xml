@@ -31,7 +31,7 @@
   <Applications>
     <Application
       Id="DIDive"
-      Executable="di-drive-core.exe"
+      Executable="di-dive-core.exe"
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         DisplayName="DI Dive"
@@ -53,7 +53,7 @@
             <uap:DisplayName>DI Dive URI Protocol</uap:DisplayName>
           </uap:Protocol>
         </uap:Extension>
-        <desktop:Extension Category="windows.startupTask" Executable="di-drive-core.exe" EntryPoint="Windows.FullTrustApplication">
+        <desktop:Extension Category="windows.startupTask" Executable="di-dive-core.exe" EntryPoint="Windows.FullTrustApplication">
           <desktop:StartupTask TaskId="DIDiveAutoStart" Enabled="false" DisplayName="DI Dive Command HUD" />
         </desktop:Extension>
       </Extensions>

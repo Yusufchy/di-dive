@@ -39,15 +39,24 @@ function scrubErrorText(raw) {
 
 function classifyError(errMsg = '') {
   const s = String(errMsg || '');
-  if (/Sensitive window detected/i.test(s)) return 'SENSITIVE_WINDOW_BLOCK';
-  if (/PAUSED|kill_switch|human mouse takeover/i.test(s)) return 'PAUSED_OR_KILL_SWITCH';
+  if (/Sensitive window|SENSITIVE_WINDOW/i.test(s)) return 'SENSITIVE_WINDOW_BLOCK';
+  if (/PAUSED|kill_switch|human mouse takeover|HARD KILL SWITCH/i.test(s)) return 'PAUSED_OR_KILL_SWITCH';
   if (/confirmHighRisk|read_only|Autonomy mode|Dangerous application|High-risk hotkey|Safety Block/i.test(s)) {
     return 'SAFETY_BLOCK';
   }
+  if (/\[VERSION_SKEW\]|version_mismatch/i.test(s)) return 'VERSION_SKEW';
+  if (/\[AMBIGUOUS_TARGET\]/i.test(s)) return 'AMBIGUOUS_TARGET';
+  if (/\[NON_IDEMPOTENT_UNCERTAIN\]/i.test(s)) return 'NON_IDEMPOTENT_UNCERTAIN';
+  if (/\[LOOP_BREAKER\]/i.test(s)) return 'LOOP_BREAKER';
+  if (/\[CAPTURE_STALE\]/i.test(s)) return 'CAPTURE_STALE';
+  if (/\[TARGET_MISMATCH\]|\[TARGET_OCCLUDED\]/i.test(s)) return 'TARGET_MISMATCH';
+  if (/\[TARGET_GONE\]|UIA ref not found|not found|No UIA element/i.test(s)) return 'TARGET_GONE';
+  if (/\[NO_BACKGROUND_PATH\]|\[PHYSICAL_MOUSE_REQUIRED\]/i.test(s)) return 'NO_BACKGROUND_PATH';
+  if (/POSTCONDITION_FAILED|PASTE_NOT_VERIFIED|NO_EFFECT/i.test(s)) return 'NO_EFFECT';
+  if (/Foreground verification failed|WRONG_WINDOW/i.test(s)) return 'WRONG_WINDOW';
   if (/GEMINI_API_KEY/i.test(s)) return 'MISSING_API_KEY';
   if (/timed out|timeout/i.test(s)) return 'TIMEOUT';
-  if (/UIA ref not found|not found|No UIA element/i.test(s)) return 'ELEMENT_NOT_FOUND';
-  if (/Native|spawn|exited/i.test(s)) return 'NATIVE_BRIDGE_ERROR';
+  if (/Native|spawn|exited|EPIPE/i.test(s)) return 'NATIVE_BRIDGE_ERROR';
   return 'RUNTIME_ERROR';
 }
 
@@ -58,7 +67,7 @@ function percentile(sortedNums, p) {
 }
 
 class LocalTelemetry {
-  constructor({ stateDir, serviceName = 'di-drive', version = '0.1.0' } = {}) {
+  constructor({ stateDir, serviceName = 'di-dive', version = '0.1.0' } = {}) {
     this.dir = path.join(stateDir, 'telemetry');
     this.logFile = path.join(this.dir, 'usage.jsonl');
     this.summaryFile = path.join(this.dir, 'summary.json');

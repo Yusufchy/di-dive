@@ -14,7 +14,7 @@ async function check(name,url,body,verify){
 }
 async function run(){
  const h=await (await fetch(api+'/health')).json();
- assert(h.service==='di-drive'&&h.ok&&!h.paused&&!h.killSwitchLatched&&!h.agentBusy);
+ assert((h.service==='di-dive'||h.service==='di-drive')&&h.ok&&!h.paused&&!h.killSwitchLatched&&!h.agentBusy);
  console.log('Hub',h.version,h.voicePipelineRevision||'legacy',h.autonomyMode);
  const items=['news.txt','budget.csv','settings.json','schedule.md','sample.html','report.xml','script.js','module.py','notes 01.txt','বাংলা.txt'];
  for(const [i,file] of items.entries()){

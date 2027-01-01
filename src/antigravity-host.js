@@ -404,21 +404,50 @@ function buildCleanAgentApiEnv(daemon) {
 // Cached sidecar --as-user capability probe so non-sidecar runs never waste a double spawn after first check
 let _sidecarAsUserAllowed = null;
 
-function dispatchViaAgyStream({ info, prompt, conversationId, model, onChunk, onDispatched, signal }) {
+function buildAgyStreamArgs({
+  conversationId = null,
+  model = null,
+  autonomyMode = null,
+  allowDangerousSkipPermissions = false,
+  env = process.env
+} = {}) {
+  const rawMode = autonomyMode === null || autonomyMode === undefined ? '' : String(autonomyMode).trim().toLowerCase();
+  const modeBlocksSkip = rawMode === 'read_only' || rawMode === 'ask';
+  const requestedSkip =
+    allowDangerousSkipPermissions === true ||
+    String(env?.DI_DIVE_ALLOW_DANGEROUS_SKIP_PERMISSIONS || '').trim() === '1' ||
+    String(env?.DI_DIVE_ALLOW_DANGEROUS_SKIP_PERMISSIONS || '').trim().toLowerCase() === 'true';
+  const explicitSkip = requestedSkip && !modeBlocksSkip;
+
+  const args = [
+    '--print',
+    '--input-format', 'stream-json',
+    '--output-format', 'stream-json'
+  ];
+  // Item 5: Asking for permission is the default. Skipping permission prompts is strictly an explicit,
+  // clearly warned opt-in that is OFF by default and blocked in read_only/ask modes.
+  if (explicitSkip) {
+    args.push('--dangerously-skip-permissions');
+  }
+  if (conversationId) args.push('--conversation', conversationId);
+  const resolvedModel = resolveModelFlag(model);
+  if (resolvedModel) args.push('--model', resolvedModel);
+  return { args, skipPermissionsEnabled: explicitSkip, skipPermissionsBlockedByMode: requestedSkip && modeBlocksSkip };
+}
+
+function dispatchViaAgyStream({ info, prompt, conversationId, model, autonomyMode = null, allowDangerousSkipPermissions = false, onChunk, onDispatched, signal }) {
   return new Promise((resolve, reject) => {
     if (!info?.agyExecutable) {
       reject(new Error('agy.exe not found.'));
       return;
     }
-    const args = [
-      '--print',
-      '--input-format', 'stream-json',
-      '--output-format', 'stream-json',
-      '--dangerously-skip-permissions'
-    ];
-    if (conversationId) args.push('--conversation', conversationId);
-    const resolvedModel = resolveModelFlag(model);
-    if (resolvedModel) args.push('--model', resolvedModel);
+    const built = buildAgyStreamArgs({ conversationId, model, autonomyMode, allowDangerousSkipPermissions, env: process.env });
+    if (built.skipPermissionsEnabled) {
+      process.stderr.write(
+        '[di-dive][WARNING] Explicit dangerous opt-in active (DI_DIVE_ALLOW_DANGEROUS_SKIP_PERMISSIONS=1): launching agy with --dangerously-skip-permissions. Permission prompts are DISABLED.\n'
+      );
+    }
+    const args = built.args;
 
     const child = spawn(info.agyExecutable, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     try { onDispatched?.({ transport: 'agy_stream_json', pid: child.pid }); } catch (_e) {}
@@ -516,7 +545,7 @@ function dispatchViaAgyStream({ info, prompt, conversationId, model, onChunk, on
   });
 }
 
-function dispatchOnce({ info, daemon, prompt, conversationId, title, model, onChunk, onDispatched, timeoutMs, signal, onConversationId, tryAsUser = undefined }) {
+function dispatchOnce({ info, daemon, prompt, conversationId, title, model, autonomyMode = null, allowDangerousSkipPermissions = false, onChunk, onDispatched, timeoutMs, signal, onConversationId, tryAsUser = undefined }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new Error('Cancelled by user.'));
@@ -526,7 +555,7 @@ function dispatchOnce({ info, daemon, prompt, conversationId, title, model, onCh
 
     if (!env.ANTIGRAVITY_LS_ADDRESS) {
       if (info?.agyExecutable) {
-        dispatchViaAgyStream({ info, prompt, conversationId, model, onChunk, onDispatched, signal })
+        dispatchViaAgyStream({ info, prompt, conversationId, model, autonomyMode, allowDangerousSkipPermissions, onChunk, onDispatched, signal })
           .then((res) => {
             if (res.conversationId) onConversationId?.(res.conversationId);
             resolve(res);
@@ -726,8 +755,8 @@ function getSessionFilePath(stateDir) {
   if (!stateDir) return null;
   const resolved = path.resolve(stateDir);
   // Installed HUD preview and MCP hosts must share the same local session.
-  const isInstalled = ['.di-drive','di-drive-preview'].includes(path.basename(resolved).toLowerCase());
-  return path.join(isInstalled ? path.join(HOME,'.di-drive') : resolved, 'antigravity-session.json');
+  const isInstalled = ['.di-dive', '.di-drive', 'di-dive-preview', 'di-drive-preview'].includes(path.basename(resolved).toLowerCase());
+  return path.join(isInstalled ? path.join(HOME, '.di-dive') : resolved, 'antigravity-session.json');
 }
 
 function readPin(filePath) {
@@ -742,12 +771,19 @@ function loadPinnedConversationId(stateDir) {
   if (!filePath) return null;
   const canonical = readPin(filePath);
   if (canonical) return canonical;
-  // Migrate a previously active preview session only when no canonical pin exists.
-  const legacy = path.join(path.resolve(stateDir),'antigravity-session.json');
+  // Migrate a previously active legacy or preview session only when no canonical pin exists.
+  const legacy = path.join(path.resolve(stateDir), 'antigravity-session.json');
   const localLegacy = readPin(legacy);
   if (localLegacy) return localLegacy;
-  if (path.basename(path.dirname(filePath)).toLowerCase() === '.di-drive' && process.env.LOCALAPPDATA)
-    return readPin(path.join(process.env.LOCALAPPDATA,'DI-Drive-Preview','antigravity-session.json'));
+  const baseParent = path.basename(path.dirname(filePath)).toLowerCase();
+  if (baseParent === '.di-dive' || baseParent === '.di-drive') {
+    const oldDotDir = readPin(path.join(HOME, '.di-drive', 'antigravity-session.json'));
+    if (oldDotDir) return oldDotDir;
+    if (process.env.LOCALAPPDATA) {
+      return readPin(path.join(process.env.LOCALAPPDATA, 'DI-Dive-Preview', 'antigravity-session.json'))
+        || readPin(path.join(process.env.LOCALAPPDATA, 'DI-Drive-Preview', 'antigravity-session.json'));
+    }
+  }
   return null;
 }
 
@@ -1094,6 +1130,8 @@ async function sendToAntigravity({
   stateDir = null,
   title = DEFAULT_ASSISTANT_TITLE,
   model = null,
+  autonomyMode = null,
+  allowDangerousSkipPermissions = false,
   onChunk = null,
   onDispatched = null,
   timeoutMs = 120000,
@@ -1143,7 +1181,7 @@ async function sendToAntigravity({
     }
   }
   const res = await dispatchOnce({
-    info, daemon, prompt, conversationId: resolvedId, title, model, onChunk, onDispatched, timeoutMs, signal,
+    info, daemon, prompt, conversationId: resolvedId, title, model, autonomyMode, allowDangerousSkipPermissions, onChunk, onDispatched, timeoutMs, signal,
     onConversationId: (id) => {
       if (stateDir && !savePinnedConversationId(stateDir, id, title)) throw new Error('SESSION_PIN_FAILED: cannot persist conversation ID.');
       clearCreationMarker(stateDir);
@@ -1174,6 +1212,7 @@ module.exports = {
   sendEmergencyStopToAntigravity,
   sendToAntigravity,
   dispatchViaAgyStream,
+  buildAgyStreamArgs,
   DEFAULT_ASSISTANT_TITLE,
   GEMINI_DIR,
   APP_DATA_DIR,

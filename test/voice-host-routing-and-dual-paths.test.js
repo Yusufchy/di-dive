@@ -523,41 +523,53 @@ describe('DI Dive Dual-Path Verification: (Path 1) Voice -> Docked/Selected Prim
     assert.equal(canonicalHostToDockHost('codex'), 'codex-cli');
     assert.equal(canonicalHostToDockHost('claude'), 'claude-code');
 
-    // Codex args across read_only / ask / auto — NEVER uses --dangerously-bypass-approvals-and-sandbox
+    // Codex args across read_only / ask / auto — asking ('on-request') is default even in auto; NEVER uses --dangerously-bypass-approvals-and-sandbox
     for (const mode of ['read_only', 'ask', 'auto']) {
       const args = codexAdapter.buildCodexExecArgs({
         autonomyMode: mode,
         outMsgFile: 'out.md',
         hubPort: 17420,
-        stateDir: 'C:\\tmp\\didive'
+        stateDir: 'C:\\tmp\\didive',
+        env: {}
       });
       assert.equal(args.includes('--dangerously-bypass-approvals-and-sandbox'), false);
-      assert.ok(args.some((a) => a.includes(`DI_DRIVE_AUTONOMY_MODE="${mode}"`)));
-      assert.ok(args.some((a) => a.includes('DI_DRIVE_PORT="17420"')));
+      assert.ok(args.some((a) => a.includes(`DI_DIVE_AUTONOMY_MODE="${mode}"`)));
+      assert.ok(args.some((a) => a.includes('DI_DIVE_PORT="17420"')));
+      assert.ok(args.includes('approval_policy="on-request"'), `Codex must ask by default in mode=${mode}`);
+      assert.equal(args.includes('approval_policy="never"'), false);
       if (mode === 'read_only') {
         assert.ok(args.includes('sandbox_mode="read-only"'));
-        assert.ok(args.includes('approval_policy="on-request"'));
-      } else if (mode === 'ask') {
+      } else {
         assert.ok(args.includes('sandbox_mode="workspace-write"'));
-        assert.ok(args.includes('approval_policy="on-request"'));
       }
     }
+    assert.ok(
+      codexAdapter.buildCodexExecArgs({ autonomyMode: 'auto', allowDangerousSkipPermissions: true, outMsgFile: 'out.md', env: {} })
+        .includes('approval_policy="never"')
+    );
 
-    // Claude args across read_only / ask / auto — NEVER uses --dangerously-skip-permissions
-    for (const [mode, expectedPerm] of [['read_only', 'plan'], ['ask', 'manual'], ['auto', 'auto']]) {
-      const args = claudeAdapter.buildClaudeExecArgs({ autonomyMode: mode, mcpCfgPath: 'mcp.json' });
+    // Claude args across read_only / ask / auto — asking ('plan'/'manual') is default; NEVER uses --dangerously-skip-permissions
+    for (const [mode, expectedPerm] of [['read_only', 'plan'], ['ask', 'manual'], ['auto', 'manual']]) {
+      const args = claudeAdapter.buildClaudeExecArgs({ autonomyMode: mode, mcpCfgPath: 'mcp.json', env: {} });
       assert.equal(args.includes('--dangerously-skip-permissions'), false);
       const pmIdx = args.indexOf('--permission-mode');
-      assert.ok(pmIdx !== -1 && args[pmIdx + 1] === expectedPerm);
+      assert.ok(pmIdx !== -1 && args[pmIdx + 1] === expectedPerm, `Expected ${expectedPerm} for mode=${mode}`);
       const cfgObj = claudeAdapter.buildMcpConfigObject({ autonomyMode: mode, hubPort: 17420, claudeChromeMcp: null });
-      assert.equal(cfgObj.mcpServers['di-drive'].env.DI_DRIVE_AUTONOMY_MODE, mode);
-      assert.equal(cfgObj.mcpServers['di-drive'].env.DI_DRIVE_PORT, '17420');
+      assert.equal(cfgObj.mcpServers['di-dive'].env.DI_DIVE_AUTONOMY_MODE, mode);
+      assert.equal(cfgObj.mcpServers['di-dive'].env.DI_DIVE_PORT, '17420');
+    }
+    {
+      const optInArgs = claudeAdapter.buildClaudeExecArgs({ autonomyMode: 'auto', allowDangerousSkipPermissions: true, mcpCfgPath: 'mcp.json', env: {} });
+      assert.equal(optInArgs.includes('--dangerously-skip-permissions'), false);
+      assert.equal(optInArgs[optInArgs.indexOf('--permission-mode') + 1], 'auto');
     }
 
-    // DeepSeek args across read_only / ask / auto
-    assert.ok(deepseekAdapter.buildDeepSeekExecArgs({ cliJs: 'cli.js', patchFile: 'p.yml', autonomyMode: 'read_only' }).includes('ask'));
-    assert.ok(deepseekAdapter.buildDeepSeekExecArgs({ cliJs: 'cli.js', patchFile: 'p.yml', autonomyMode: 'ask' }).includes('ask'));
-    assert.ok(deepseekAdapter.buildDeepSeekExecArgs({ cliJs: 'cli.js', patchFile: 'p.yml', autonomyMode: 'auto' }).includes('never'));
+    // DeepSeek args across read_only / ask / auto — asking ('ask') is default even in auto; 'never' requires explicit opt-in
+    assert.ok(deepseekAdapter.buildDeepSeekExecArgs({ cliJs: 'cli.js', patchFile: 'p.yml', autonomyMode: 'read_only', env: {} }).includes('ask'));
+    assert.ok(deepseekAdapter.buildDeepSeekExecArgs({ cliJs: 'cli.js', patchFile: 'p.yml', autonomyMode: 'ask', env: {} }).includes('ask'));
+    assert.ok(deepseekAdapter.buildDeepSeekExecArgs({ cliJs: 'cli.js', patchFile: 'p.yml', autonomyMode: 'auto', env: {} }).includes('ask'));
+    assert.equal(deepseekAdapter.buildDeepSeekExecArgs({ cliJs: 'cli.js', patchFile: 'p.yml', autonomyMode: 'auto', env: {} }).includes('never'), false);
+    assert.ok(deepseekAdapter.buildDeepSeekExecArgs({ cliJs: 'cli.js', patchFile: 'p.yml', autonomyMode: 'auto', allowDangerousSkipPermissions: true, env: {} }).includes('never'));
 
     // Verify both HUD and Companion HTML inline scripts parse with zero syntax errors
     for (const rel of ['ui/hud.html', 'ui/companion-app.html']) {
@@ -612,7 +624,7 @@ describe('DI Dive Dual-Path Verification: (Path 1) Voice -> Docked/Selected Prim
           capabilities: {},
           clientInfo: { name: entry.name, version: '1.0' }
         });
-        assert.equal(init.result.serverInfo.name, 'di-drive');
+        assert.equal(init.result.serverInfo.name, 'di-dive');
         entry.client.sendNotification('notifications/initialized', {});
 
         const listed = await entry.client.sendRpc('tools/list', {});

@@ -410,24 +410,24 @@ describe('Cross-Platform NativeBridge & macOS DiDriveMac.swift Contract', () => 
   it('resolves win32 and darwin builders cleanly and rejects unsupported platforms', () => {
     const winBuilder = resolveNativePlatformBuilder('win32');
     assert.equal(winBuilder.platform, 'win32');
-    assert.equal(winBuilder.binaryName, 'di-drive-native.exe');
-    assert.equal(winBuilder.hashFileName, 'di-drive-native.sha256');
+    assert.equal(winBuilder.binaryName, 'di-dive-native.exe');
+    assert.equal(winBuilder.hashFileName, 'di-dive-native.sha256');
     assert.equal(typeof winBuilder.ensureBuilt, 'function');
 
     const macBuilder = resolveNativePlatformBuilder('darwin');
     assert.equal(macBuilder.platform, 'darwin');
-    assert.equal(macBuilder.binaryName, 'di-drive-macos');
-    assert.equal(macBuilder.hashFileName, 'di-drive-macos.sha256');
+    assert.equal(macBuilder.binaryName, 'di-dive-macos');
+    assert.equal(macBuilder.hashFileName, 'di-dive-macos.sha256');
     assert.equal(typeof macBuilder.ensureBuilt, 'function');
 
     assert.throws(() => resolveNativePlatformBuilder('linux'), /Unsupported native desktop platform "linux"/);
 
     const winBridge = new NativeBridge({ platform: 'win32', autoHotReload: false });
     const macBridge = new NativeBridge({ platform: 'darwin', autoHotReload: false });
-    assert.equal(winBridge._getBinaryName(), 'di-drive-native.exe');
-    assert.equal(winBridge._getHashFileName(), 'di-drive-native.sha256');
-    assert.equal(macBridge._getBinaryName(), 'di-drive-macos');
-    assert.equal(macBridge._getHashFileName(), 'di-drive-macos.sha256');
+    assert.equal(winBridge._getBinaryName(), 'di-dive-native.exe');
+    assert.equal(winBridge._getHashFileName(), 'di-dive-native.sha256');
+    assert.equal(macBridge._getBinaryName(), 'di-dive-macos');
+    assert.equal(macBridge._getHashFileName(), 'di-dive-macos.sha256');
 
     if (process.platform !== 'darwin') {
       assert.throws(() => ensureMacNativeBuilt(), /requires macOS \(darwin\)/i);

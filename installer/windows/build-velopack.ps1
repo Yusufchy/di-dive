@@ -29,7 +29,7 @@ $RepoRoot = Resolve-Path (Join-Path $ScriptDir '..\..')
 
 if (-not $StageDir) { $StageDir = Join-Path $RepoRoot 'dist\windows\DI-Dive' }
 if (-not $OutputDir) { $OutputDir = Join-Path $RepoRoot 'dist\windows\velopack' }
-if (-not $IconPath) { $IconPath = Join-Path $RepoRoot 'assets\di-drive.ico' }
+if (-not $IconPath) { $IconPath = Join-Path $RepoRoot 'assets\di-dive.ico' }
 
 if (-not $Version) {
   $pkgPath = Join-Path $RepoRoot 'package.json'
@@ -109,20 +109,20 @@ if (-not $SkipStage) {
 
 if (-not $MainExe) {
   $guiLauncherExe = Join-Path $StageDir 'DI-Dive.exe'
-  $seaExe = Join-Path $StageDir 'di-drive-core.exe'
-  $nativeExe = Join-Path $StageDir 'native\windows\bin\di-drive-native.exe'
+  $seaExe = Join-Path $StageDir 'di-dive-core.exe'
+  $nativeExe = Join-Path $StageDir 'native\windows\bin\di-dive-native.exe'
   if (Test-Path $guiLauncherExe) {
     $MainExe = 'DI-Dive.exe'
   } elseif (Test-Path $seaExe) {
-    $MainExe = 'di-drive-core.exe'
+    $MainExe = 'di-dive-core.exe'
   } elseif ($AllowDaemonFallback -and (Test-Path $nativeExe)) {
-    $MainExe = 'native\windows\bin\di-drive-native.exe'
-    Write-Warning 'DI-Dive.exe and di-drive-core.exe not found; using native\windows\bin\di-drive-native.exe because -AllowDaemonFallback was explicitly specified.'
+    $MainExe = 'native\windows\bin\di-dive-native.exe'
+    Write-Warning 'DI-Dive.exe and di-dive-core.exe not found; using native\windows\bin\di-dive-native.exe because -AllowDaemonFallback was explicitly specified.'
   } elseif ($DryRun) {
     $MainExe = 'DI-Dive.exe'
     Write-Warning "Dry-run: DI-Dive.exe not yet staged in $StageDir; previewing vpk pack with --mainExe DI-Dive.exe."
   } else {
-    throw "Missing GUI/SEA launcher executable in $StageDir (expected DI-Dive.exe or di-drive-core.exe). Run npm run build:native and scripts/build-sea.js --stage --bundle-node first, or pass -AllowDaemonFallback explicitly."
+    throw "Missing GUI/SEA launcher executable in $StageDir (expected DI-Dive.exe or di-dive-core.exe). Run npm run build:native and scripts/build-sea.js --stage --bundle-node first, or pass -AllowDaemonFallback explicitly."
   }
 }
 
@@ -170,8 +170,8 @@ if ($DryRun) {
 if ($SignAzure) {
   $preSignTargets = @(
     (Join-Path $StageDir 'DI-Dive.exe'),
-    (Join-Path $StageDir 'di-drive-core.exe'),
-    (Join-Path $StageDir 'native\windows\bin\di-drive-native.exe')
+    (Join-Path $StageDir 'di-dive-core.exe'),
+    (Join-Path $StageDir 'native\windows\bin\di-dive-native.exe')
   )
   Invoke-AzureTrustedSign -TargetFiles $preSignTargets
 }

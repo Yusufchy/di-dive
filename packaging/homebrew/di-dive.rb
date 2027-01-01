@@ -18,11 +18,13 @@ cask "di-dive" do
   depends_on macos: ">= :ventura"
 
   app "DI Dive.app"
+  binary "#{appdir}/DI Dive.app/Contents/MacOS/DI Dive", target: "di-dive"
   binary "#{appdir}/DI Dive.app/Contents/MacOS/DI Dive", target: "di-drive"
 
   uninstall quit: "review.digitalintelligence.didive"
 
   zap trash: [
+    "~/.di-dive",
     "~/.di-drive",
     "~/Library/Application Support/DI Dive",
     "~/Library/Caches/review.digitalintelligence.didive",

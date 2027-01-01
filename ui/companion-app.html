@@ -409,6 +409,7 @@
         <button type="button" id="btnDockLeft">Dock Left</button>
         <button type="button" id="btnDockHide">Hide Dock</button>
         <button type="button" id="btnCursorDemo">Test Animated Mouse</button>
+        <button type="button" id="btnShowPointerRecordings" aria-pressed="false" title="Human-only switch: show DI Dive virtual pointer overlay in screen recordings">Show Pointer in Recordings: OFF</button>
       </div>
     </section>
 
@@ -462,7 +463,7 @@
     (function () {
       'use strict';
 
-      const DI_TOKEN = '{{DI_DRIVE_TOKEN}}';
+      const DI_TOKEN = '{{DI_DIVE_TOKEN}}';
       const isEmbeddedMcpApp = window.parent && window.parent !== window;
       let rpcSeq = 1;
       const pendingRpc = new Map();
@@ -614,6 +615,13 @@
           el.dockStateBadge.textContent = d.visible
             ? ('Dock: ' + String(d.side || 'right').toUpperCase() + ' · ' + String(d.host || 'auto'))
             : 'Dock: Hidden';
+        }
+
+        if (el.btnShowPointerRecordings) {
+          const showRec = Boolean(s.showPointerInRecordings);
+          el.btnShowPointerRecordings.textContent = 'Show Pointer in Recordings: ' + (showRec ? 'ON' : 'OFF');
+          el.btnShowPointerRecordings.setAttribute('aria-pressed', String(showRec));
+          el.btnShowPointerRecordings.classList.toggle('btn-accent', showRec);
         }
 
         const hubs = Array.isArray(s.chromeHubs) ? s.chromeHubs : [];
@@ -792,6 +800,35 @@
             await refreshStatus();
           } catch (err) {
             setBanner('Mode switch failed: ' + err.message, 'danger');
+          }
+        });
+      }
+
+      const btnShowPointerRecordings = document.getElementById('btnShowPointerRecordings');
+      if (btnShowPointerRecordings) {
+        el.btnShowPointerRecordings = btnShowPointerRecordings;
+        btnShowPointerRecordings.addEventListener('click', async () => {
+          const nextShow = !(latestState && latestState.showPointerInRecordings);
+          try {
+            const resp = await fetch('/api/safety', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-DI-Dive-Human-UI': '1',
+                ...(DI_TOKEN && DI_TOKEN.indexOf('{{') === -1 ? { Authorization: 'Bearer ' + DI_TOKEN } : {})
+              },
+              body: JSON.stringify({
+                action: 'set_recording_visibility',
+                showPointerInRecordings: nextShow,
+                humanInitiated: true
+              })
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + resp.status));
+            setBanner('Show pointer in recordings: ' + (nextShow ? 'ON (visible in screen videos)' : 'OFF (excluded from captures)'), 'ok');
+            await refreshStatus();
+          } catch (err) {
+            setBanner('Recording pointer switch failed: ' + err.message, 'danger');
           }
         });
       }

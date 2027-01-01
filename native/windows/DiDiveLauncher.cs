@@ -1,6 +1,6 @@
 // DI Dive Native Windows GUI Launcher (DI-Dive.exe)
 // Compiled with Windows built-in .NET Framework 4.x csc.exe (C# 5 compatible, zero external deps).
-// Target: /target:winexe /win32icon:assets\di-drive.ico
+// Target: /target:winexe /win32icon:assets\di-dive.ico
 //
 // Supported arguments:
 //   --hud (default when no args)  Ensure local hub on :17420 is running & open Command HUD
@@ -178,7 +178,7 @@ namespace DiDiveLauncher
 
         private static bool ShouldShowDialogs(string mode)
         {
-            string noUi = Environment.GetEnvironmentVariable("DI_DRIVE_NO_UI");
+            string noUi = Environment.GetEnvironmentVariable("DI_DIVE_NO_UI") ?? Environment.GetEnvironmentVariable("DI_DRIVE_NO_UI");
             if (noUi == "1" || string.Equals(noUi, "true", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
@@ -225,9 +225,11 @@ namespace DiDiveLauncher
 
         private static RuntimeInfo ResolveRuntime(string appRoot)
         {
-            // 1) Bundled SEA runtime: <appRoot>\runtime\di-drive-core.exe or <appRoot>\di-drive-core.exe
+            // 1) Bundled SEA runtime: <appRoot>\runtime\di-dive-core.exe or <appRoot>\di-dive-core.exe (plus legacy di-drive-core.exe fallback)
             string[] seaCandidates = new string[]
             {
+                Path.Combine(appRoot, "runtime", "di-dive-core.exe"),
+                Path.Combine(appRoot, "di-dive-core.exe"),
                 Path.Combine(appRoot, "runtime", "di-drive-core.exe"),
                 Path.Combine(appRoot, "di-drive-core.exe")
             };
@@ -365,7 +367,7 @@ namespace DiDiveLauncher
 
                             res.Service = svc;
                             res.Version = ver;
-                            res.Healthy = okVal && (string.IsNullOrEmpty(svc) || string.Equals(svc, "di-drive", StringComparison.OrdinalIgnoreCase));
+                            res.Healthy = okVal && (string.IsNullOrEmpty(svc) || string.Equals(svc, "di-dive", StringComparison.OrdinalIgnoreCase) || string.Equals(svc, "di-drive", StringComparison.OrdinalIgnoreCase));
                             return res;
                         }
                     }
@@ -647,7 +649,7 @@ namespace DiDiveLauncher
             }
 
             string pkgVer = ReadExpectedPackageVersion(appRoot);
-            Console.Out.WriteLine(string.IsNullOrEmpty(pkgVer) ? "di-drive" : ("di-drive v" + pkgVer));
+            Console.Out.WriteLine(string.IsNullOrEmpty(pkgVer) ? "di-dive" : ("di-dive v" + pkgVer));
             Console.Out.Flush();
             return 0;
         }

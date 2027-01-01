@@ -3,11 +3,11 @@
  * DI Dive — Custom App Icon Generator, Silent App-Mode Launcher & Windows Desktop Shortcut Installer.
  *
  * Generates:
- *   1. `assets/di-drive.ico` (multi-size 256x256, 64x64, 32x32 dark-slate & neon-cyan "DI" emblem
+ *   1. `assets/di-dive.ico` (multi-size 256x256, 64x64, 32x32 dark-slate & neon-cyan "DI" emblem
  *      using Windows built-in .NET `System.Drawing` — ZERO npm dependencies).
- *   2. `scripts/launch-di-drive.ps1` — ensures local hub (`127.0.0.1:17420`) is up, then opens
+ *   2. `scripts/launch-di-dive.ps1` — ensures local hub (`127.0.0.1:17420`) is up, then opens
  *      `http://127.0.0.1:17420/hud` in Chrome App Mode (or Edge App Mode / default browser fallback).
- *   3. `scripts/launch-di-drive.vbs` — windowless VBS wrapper so double-clicking shows ZERO cmd console.
+ *   3. `scripts/launch-di-dive.vbs` — windowless VBS wrapper so double-clicking shows ZERO cmd console.
  *   4. Desktop shortcut `DI Dive.lnk` + Start Menu Programs shortcut `DI Dive.lnk`.
  *
  * Supports `--dry-run` and `--remove`. Zero external npm dependencies (Node.js >= 18).
@@ -22,11 +22,11 @@ const { execFileSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const ASSETS_DIR = path.join(ROOT, 'assets');
-const ICON_PATH = path.join(ASSETS_DIR, 'di-drive.ico');
-const LAUNCHER_PS1_PATH = path.join(ROOT, 'scripts', 'launch-di-drive.ps1');
-const LAUNCHER_VBS_PATH = path.join(ROOT, 'scripts', 'launch-di-drive.vbs');
+const ICON_PATH = path.join(ASSETS_DIR, 'di-dive.ico');
+const LAUNCHER_PS1_PATH = path.join(ROOT, 'scripts', 'launch-di-dive.ps1');
+const LAUNCHER_VBS_PATH = path.join(ROOT, 'scripts', 'launch-di-dive.vbs');
 const MCP_SERVER_PATH = path.join(ROOT, 'src', 'mcp-server.js');
-const DEFAULT_PORT = Number(process.env.DI_DRIVE_PORT) || 17420;
+const DEFAULT_PORT = Number(process.env.DI_DIVE_PORT || process.env.DI_DRIVE_PORT) || 17420;
 const VERSION = require('../package.json').version;
 
 function escapePsSingle(str) {
@@ -95,7 +95,7 @@ function Get-DiDiveHealth {
     $data = $reader.ReadToEnd() | ConvertFrom-Json
     $reader.Close()
     $resp.Close()
-    if ($code -eq 200 -and $data.ok -and $data.service -eq 'di-drive') { return $data }
+    if ($code -eq 200 -and $data.ok -and ($data.service -eq 'di-dive' -or $data.service -eq 'di-drive')) { return $data }
     return $null
   } catch {
     return $null

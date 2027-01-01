@@ -117,12 +117,12 @@ function buildMcpConfigObject({
     ].filter(Boolean);
     resolvedChromeMcp = claudeChromeCandidates.find((p) => fs.existsSync(p)) || null;
   }
-  const diEnv = { DI_DRIVE_AUTONOMY_MODE: mode };
-  if (Number(hubPort) > 0) diEnv.DI_DRIVE_PORT = String(Number(hubPort));
-  if (stateDir) diEnv.DI_DRIVE_STATE_DIR = resolveCanonicalStateDir(stateDir);
+  const diEnv = { DI_DIVE_AUTONOMY_MODE: mode };
+  if (Number(hubPort) > 0) diEnv.DI_DIVE_PORT = String(Number(hubPort));
+  if (stateDir) diEnv.DI_DIVE_STATE_DIR = resolveCanonicalStateDir(stateDir);
 
   const mcpServers = {
-    'di-drive': {
+    'di-dive': {
       command: process.execPath,
       args: [diDiveMcp],
       env: diEnv
@@ -150,11 +150,20 @@ function buildClaudeExecArgs({
   pinned = null,
   autonomyMode,
   mcpCfgPath,
-  model = null
+  model = null,
+  allowDangerousSkipPermissions = false,
+  env = process.env
 } = {}) {
   const mode = normalizeAutonomyMode(autonomyMode);
+  const explicitSkip =
+    allowDangerousSkipPermissions === true ||
+    String(env?.DI_DIVE_ALLOW_DANGEROUS_SKIP_PERMISSIONS || '').trim() === '1' ||
+    String(env?.DI_DIVE_ALLOW_DANGEROUS_SKIP_PERMISSIONS || '').trim().toLowerCase() === 'true';
   // Preserve Claude Code permission model (NEVER emit --dangerously-skip-permissions).
-  const permissionMode = mode === 'read_only' ? 'plan' : (mode === 'ask' ? 'manual' : 'auto');
+  // Asking for permission ('manual' / 'plan') is the default; 'auto' requires explicit opt-in.
+  const permissionMode = mode === 'read_only'
+    ? 'plan'
+    : (mode === 'auto' && explicitSkip ? 'auto' : 'manual');
   const args = [
     '-p',
     '--input-format', 'stream-json',
@@ -173,6 +182,7 @@ function dispatch({
   stateDir = null,
   conversationId = null,
   autonomyMode,
+  allowDangerousSkipPermissions = false,
   hubPort = null,
   model = null,
   onChunk = null,
@@ -192,7 +202,12 @@ function dispatch({
     }
     const pinned = conversationId || (stateDir ? loadPinnedHostSessionId(stateDir, HOST_ID) : null);
     const mcpCfgPath = buildMcpConfigFile(stateDir, { autonomyMode, hubPort });
-    const args = buildClaudeExecArgs({ pinned, autonomyMode, mcpCfgPath, model });
+    const args = buildClaudeExecArgs({ pinned, autonomyMode, mcpCfgPath, model, allowDangerousSkipPermissions });
+    if (args.includes('auto') && args[args.indexOf('--permission-mode') + 1] === 'auto') {
+      process.stderr.write(
+        '[di-dive][WARNING] Explicit dangerous opt-in active (DI_DIVE_ALLOW_DANGEROUS_SKIP_PERMISSIONS=1): launching Claude Code with --permission-mode auto.\n'
+      );
+    }
 
     const env = { ...process.env };
     delete env.ANTHROPIC_API_KEY; // Force zero-key local Claude subscription OAuth (~/.claude)

@@ -3,7 +3,7 @@
 
 /**
  * Compiles `native/macos/DiDriveMac.swift` into a Universal2 (arm64 + x86_64) macOS native binary
- * (`native/macos/bin/di-drive-macos`) using Apple's built-in `swiftc` + `lipo`.
+ * (`native/macos/bin/di-dive-macos`) using Apple's built-in `swiftc` + `lipo`.
  * Safe to `require()` on Windows/Linux (never throws at module load time).
  */
 
@@ -15,8 +15,8 @@ const { execFileSync } = require('node:child_process');
 const NATIVE_DIR = __dirname;
 const MAC_SOURCE_PATH = path.join(NATIVE_DIR, 'DiDriveMac.swift');
 const BIN_DIR = path.join(NATIVE_DIR, 'bin');
-const MAC_BINARY_PATH = path.join(BIN_DIR, 'di-drive-macos');
-const MAC_HASH_PATH = path.join(BIN_DIR, 'di-drive-macos.sha256');
+const MAC_BINARY_PATH = path.join(BIN_DIR, 'di-dive-macos');
+const MAC_HASH_PATH = path.join(BIN_DIR, 'di-dive-macos.sha256');
 
 const BASE_FRAMEWORKS = [
   '-framework', 'Foundation',
@@ -125,9 +125,9 @@ function ensureMacNativeBuilt({ force = false, quiet = false, requireUniversal =
   fs.mkdirSync(BIN_DIR, { recursive: true });
   const swiftc = resolveSwiftc();
   const sdkPath = resolveMacSdkPath();
-  const armOut = path.join(BIN_DIR, `di-drive-macos.arm64.tmp.${process.pid}`);
-  const x64Out = path.join(BIN_DIR, `di-drive-macos.x64.tmp.${process.pid}`);
-  const tmpOut = path.join(BIN_DIR, `di-drive-macos.tmp.${process.pid}`);
+  const armOut = path.join(BIN_DIR, `di-dive-macos.arm64.tmp.${process.pid}`);
+  const x64Out = path.join(BIN_DIR, `di-dive-macos.x64.tmp.${process.pid}`);
+  const tmpOut = path.join(BIN_DIR, `di-dive-macos.tmp.${process.pid}`);
 
   let builtArch = 'universal2';
   try {

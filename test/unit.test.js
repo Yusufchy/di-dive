@@ -235,7 +235,7 @@ function makeMockNativeBridge(overrides = {}) {
 // ============================================================================
 describe('Package & 27-Tool MCP 2025-11-25 Catalog', () => {
   it('package.json enforces zero runtime dependencies and valid metadata', () => {
-    assert.equal(PKG.name, 'di-drive');
+    assert.equal(PKG.name, 'di-dive');
     assert.equal(PKG.dependencies, undefined, 'DI Drive must have zero external npm dependencies');
     assert.equal(PKG.bin['di-drive'], './src/mcp-server.js');
     assert.ok(PKG.engines && PKG.engines.node && PKG.engines.node.includes('18'));
@@ -996,17 +996,17 @@ describe('Hub HTTP Security & HUD Serving', () => {
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.ok, true);
-    assert.equal(body.service, 'di-drive');
+    assert.equal(body.service, 'di-dive');
     assert.equal(body.toolCount, 27);
     assert.ok(body.securityTransparency, '/health must expose securityTransparency disclosure');
     assert.equal(body.securityTransparency.bindAddress, '127.0.0.1');
-    assert.equal(body.securityTransparency.defaultModeEnv, 'DI_DRIVE_AUTONOMY_MODE');
+    assert.equal(body.securityTransparency.defaultModeEnv, 'DI_DIVE_AUTONOMY_MODE');
     assert.equal(body.securityTransparency.sensitiveWindowAutoPause, true);
     assert.ok(Array.isArray(body.securityTransparency.killSwitches));
     assert.ok(body.securityTransparency.killSwitches.includes('Ctrl+Alt+Shift+P'));
     assert.ok(body.securityTransparency.killSwitches.includes('Double-Esc'));
     assert.ok(body.securityTransparency.killSwitches.includes('Human Mouse Takeover (>80px)'));
-    assert.equal(body.securityTransparency.uninstallCommand, 'npx -y di-drive uninstall');
+    assert.equal(body.securityTransparency.uninstallCommand, 'npx -y di-dive uninstall');
     assert.ok(body.securityTransparency.auditLogPath.endsWith('audit.jsonl'));
     assert.ok(!JSON.stringify(body).includes(hub.token), '/health must never leak Bearer token');
   });
@@ -1252,7 +1252,7 @@ describe('Hub HTTP Security & HUD Serving', () => {
     });
     assert.equal(authTel.status, 200);
     const telJson = await authTel.json();
-    assert.equal(telJson.serviceName, 'di-drive');
+    assert.equal(telJson.serviceName, 'di-dive');
   });
 });
 
@@ -1394,8 +1394,8 @@ describe('Chrome Federation & 4-Host Installer Verification', () => {
     const stdout = execFileSync(process.execPath, [installScript, '--dry-run'], { encoding: 'utf8' });
     assert.ok(stdout.includes('DRY RUN'), 'Dry-run output should clearly indicate DRY RUN');
     assert.ok(stdout.includes('Security & Privacy Transparency Notice'), 'Installer must print Security & Privacy Transparency Notice');
-    assert.ok(stdout.includes('DI_DRIVE_AUTONOMY_MODE'), 'Notice must explain DI_DRIVE_AUTONOMY_MODE');
-    assert.ok(stdout.includes('npx -y di-drive uninstall'), 'Notice must include uninstall command');
+    assert.ok(stdout.includes('DI_DIVE_AUTONOMY_MODE'), 'Notice must explain DI_DIVE_AUTONOMY_MODE');
+    assert.ok(stdout.includes('npx -y di-dive uninstall'), 'Notice must include uninstall command');
 
     if (beforePrimary !== null) {
       assert.equal(fs.readFileSync(agyPrimary, 'utf8'), beforePrimary, '--dry-run MUST NOT modify live Antigravity config');
@@ -1488,43 +1488,43 @@ describe('Chrome Federation & 4-Host Installer Verification', () => {
       // Verify Antigravity primary updated, backup created, and legacy duplicate NOT created
       const agyAfterInstall = JSON.parse(fs.readFileSync(agyCfgPath, 'utf8'));
       assert.ok(agyAfterInstall.mcpServers['wpconnect-ai'], 'Must preserve existing wpconnect-ai');
-      assert.ok(agyAfterInstall.mcpServers['di-drive'], 'Must register di-drive in ~/.gemini/config/mcp_config.json');
-      assert.equal(fs.existsSync(`${agyCfgPath}.bak-di-drive`), true, 'Must create .bak-di-drive backup');
+      assert.ok(agyAfterInstall.mcpServers['di-dive'], 'Must register di-dive in ~/.gemini/config/mcp_config.json');
+      assert.equal(fs.existsSync(`${agyCfgPath}.bak-di-dive-migrate`), true, 'Must create .bak-di-dive-migrate backup');
       assert.equal(fs.existsSync(agyLegacyPath), false, 'Must NOT create unused duplicate ~/.gemini/antigravity/mcp_config.json');
 
       // Verify Gemini CLI
       const geminiSettings = JSON.parse(fs.readFileSync(path.join(fakeHome, '.gemini', 'settings.json'), 'utf8'));
-      assert.ok(geminiSettings.mcpServers['di-drive']);
+      assert.ok(geminiSettings.mcpServers['di-dive']);
 
       // Verify Claude Code preserves wpconnect-ai and uses type: stdio
       const claudeAfter = JSON.parse(fs.readFileSync(claudeCfgPath, 'utf8'));
       assert.ok(claudeAfter.mcpServers['wpconnect-ai']);
-      assert.equal(claudeAfter.mcpServers['di-drive'].type, 'stdio');
+      assert.equal(claudeAfter.mcpServers['di-dive'].type, 'stdio');
 
       // Verify Codex TOML
       const tomlAfterInstall = fs.readFileSync(codexTomlPath, 'utf8');
       assert.ok(tomlAfterInstall.includes('[mcp_servers.codex_chrome]'));
-      assert.ok(tomlAfterInstall.includes('[mcp_servers.di-drive]'));
+      assert.ok(tomlAfterInstall.includes('[mcp_servers.di-dive]'));
 
       // Verify DeepSeek cordis.patch.yml preserves mcp-deepseek-chrome & adds marker-bounded mcp-di-drive
       const cordisAfterInstall = fs.readFileSync(dshCordisPath, 'utf8');
       assert.ok(cordisAfterInstall.includes('id: mcp-deepseek-chrome'), 'Must preserve mcp-deepseek-chrome');
-      assert.ok(cordisAfterInstall.includes('# >>> di-drive mcp start >>>'));
-      assert.ok(cordisAfterInstall.includes('id: mcp-di-drive'));
-      assert.ok(cordisAfterInstall.includes('serverName: di-drive'));
-      assert.ok(cordisAfterInstall.includes('# <<< di-drive mcp end <<<'));
-      assert.equal(fs.existsSync(`${dshCordisPath}.bak-di-drive`), true);
+      assert.ok(cordisAfterInstall.includes('# >>> di-dive mcp start >>>'));
+      assert.ok(cordisAfterInstall.includes('id: mcp-di-dive'));
+      assert.ok(cordisAfterInstall.includes('serverName: di-dive'));
+      assert.ok(cordisAfterInstall.includes('# <<< di-dive mcp end <<<'));
+      assert.equal(fs.existsSync(`${dshCordisPath}.bak-di-dive-migrate`), true);
 
       // Verify Windsurf
       const windsurfAfter = JSON.parse(fs.readFileSync(path.join(windsurfDir, 'mcp_config.json'), 'utf8'));
-      assert.ok(windsurfAfter.mcpServers['di-drive']);
+      assert.ok(windsurfAfter.mcpServers['di-dive']);
 
       // Verify VS Code uses "servers" schema (not mcpServers) and preserves existing server
       const vscodeAfter = JSON.parse(fs.readFileSync(vscodeMcpPath, 'utf8'));
       assert.equal(vscodeAfter.mcpServers, undefined, 'VS Code mcp.json must use "servers" root key');
       assert.ok(vscodeAfter.servers['existing-vscode-mcp'], 'Must preserve existing VS Code server');
-      assert.equal(vscodeAfter.servers['di-drive'].type, 'stdio');
-      assert.equal(vscodeAfter.servers['di-drive'].command, 'node');
+      assert.equal(vscodeAfter.servers['di-dive'].type, 'stdio');
+      assert.equal(vscodeAfter.servers['di-dive'].command, 'node');
 
       // Run uninstall round-trip and verify clean removal + preservation across every panel
       const uninstReport = runUninstall({
@@ -1538,25 +1538,25 @@ describe('Chrome Federation & 4-Host Installer Verification', () => {
 
       const agyAfterUninstall = JSON.parse(fs.readFileSync(agyCfgPath, 'utf8'));
       assert.ok(agyAfterUninstall.mcpServers['wpconnect-ai']);
-      assert.equal(agyAfterUninstall.mcpServers['di-drive'], undefined);
+      assert.equal(agyAfterUninstall.mcpServers['di-dive'], undefined);
 
       const claudeAfterUninstall = JSON.parse(fs.readFileSync(claudeCfgPath, 'utf8'));
       assert.ok(claudeAfterUninstall.mcpServers['wpconnect-ai']);
-      assert.equal(claudeAfterUninstall.mcpServers['di-drive'], undefined);
+      assert.equal(claudeAfterUninstall.mcpServers['di-dive'], undefined);
 
       const tomlAfterUninstall = fs.readFileSync(codexTomlPath, 'utf8');
       assert.ok(tomlAfterUninstall.includes('[mcp_servers.codex_chrome]'));
-      assert.ok(!tomlAfterUninstall.includes('[mcp_servers.di-drive]'));
+      assert.ok(!tomlAfterUninstall.includes('[mcp_servers.di-dive]'));
 
       const cordisAfterUninstall = fs.readFileSync(dshCordisPath, 'utf8');
       assert.ok(cordisAfterUninstall.includes('id: mcp-deepseek-chrome'), 'Uninstall must preserve mcp-deepseek-chrome');
       assert.ok(cordisAfterUninstall.includes('id: ui-theme'), 'Uninstall must preserve existing DeepSeek YAML');
-      assert.ok(!cordisAfterUninstall.includes('id: mcp-di-drive'), 'Uninstall must remove mcp-di-drive');
-      assert.ok(!cordisAfterUninstall.includes('# >>> di-drive mcp start >>>'));
+      assert.ok(!cordisAfterUninstall.includes('id: mcp-di-dive'), 'Uninstall must remove mcp-di-dive');
+      assert.ok(!cordisAfterUninstall.includes('# >>> di-dive mcp start >>>'));
 
       const vscodeAfterUninstall = JSON.parse(fs.readFileSync(vscodeMcpPath, 'utf8'));
       assert.ok(vscodeAfterUninstall.servers['existing-vscode-mcp']);
-      assert.equal(vscodeAfterUninstall.servers['di-drive'], undefined);
+      assert.equal(vscodeAfterUninstall.servers['di-dive'], undefined);
     } finally {
       fs.rmSync(fakeHome, { recursive: true, force: true });
     }
@@ -1889,9 +1889,9 @@ describe('Hybrid PC Agent Runner, Guided Demo & Desktop Shortcut', () => {
 
     const out = execFileSync(process.execPath, [shortcutScript, '--dry-run'], { encoding: 'utf8' });
     assert.ok(out.includes('[dry-run]'));
-    assert.ok(out.includes('di-drive.ico'));
+    assert.ok(out.includes('di-dive.ico'));
     assert.ok(out.includes('DI Dive.lnk'));
-    assert.ok(out.includes('launch-di-drive.vbs'));
+    assert.ok(out.includes('launch-di-dive.vbs'));
 
     const ps1 = buildLauncherPs1({ port: 17420 });
     assert.ok(ps1.includes('http://127.0.0.1:17420/health'));

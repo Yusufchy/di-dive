@@ -97,7 +97,7 @@ jobs:
         run: |
           npm run build:native
           if ($LASTEXITCODE -ne 0) { throw "npm run build:native failed with exit code $LASTEXITCODE" }
-          foreach ($bin in @('native/windows/bin/di-drive-native.exe', 'native/windows/bin/DI-Dive.exe')) {
+          foreach ($bin in @('native/windows/bin/di-dive-native.exe', 'native/windows/bin/DI-Dive.exe')) {
             if (-not (Test-Path $bin)) {
               throw "Expected compiled Win64 binary not found after npm run build:native: $bin"
             }
@@ -389,7 +389,7 @@ jobs:
           chmod 600 "${KEY_PATH}"
           echo "NOTARY_KEY_PATH=${KEY_PATH}" >> "${GITHUB_ENV}"
 
-      - name: Build Universal2 di-drive-macos native daemon (arm64 + x86_64)
+      - name: Build Universal2 di-dive-macos native daemon (arm64 + x86_64)
         shell: bash
         run: |
           node native/macos/build.js --require-universal
@@ -407,7 +407,7 @@ jobs:
         run: |
           chmod +x installer/macos/build-dmg.sh
           NODE_BIN_PATH="$(command -v node)" ./installer/macos/build-dmg.sh --version "${RELEASE_VERSION}" --require-native
-          lipo "dist/macos/DI Dive.app/Contents/Resources/bin/di-drive-macos" -verify_arch arm64 x86_64
+          lipo "dist/macos/DI Dive.app/Contents/Resources/bin/di-dive-macos" -verify_arch arm64 x86_64
 
           rm -rf dist/macos/release-assets
           mkdir -p dist/macos/release-assets

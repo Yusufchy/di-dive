@@ -58,8 +58,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputDirPath}
 OutputBaseFilename=DI-Dive-Setup-x64-{#MyAppVersion}
-SetupIconFile=..\..\assets\di-drive.ico
-UninstallDisplayIcon={app}\assets\di-drive.ico
+SetupIconFile=..\..\assets\di-dive.ico
+UninstallDisplayIcon={app}\assets\di-dive.ico
 UninstallDisplayName={#MyAppName}
 LicenseFile=..\..\LICENSE
 Compression=lzma2/ultra64
@@ -87,11 +87,11 @@ Name: "autostart"; Description: "Launch DI Dive automatically when I sign in to 
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\DI-Dive.exe"; Parameters: "--hud"; WorkingDir: "{app}"; IconFilename: "{app}\assets\di-drive.ico"; Comment: "Launch DI Dive Command HUD & Floating Sidebar"; Tasks: desktopicon; Check: HasGuiLauncher
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\DI-Dive-Bootstrap.ps1"" -Mode hud -Quiet"; WorkingDir: "{app}"; IconFilename: "{app}\assets\di-drive.ico"; Comment: "Launch DI Dive Command HUD & Floating Sidebar"; Tasks: desktopicon; Check: not HasGuiLauncher
-Name: "{userprograms}\{#MyAppName}\{#MyAppName}"; Filename: "{app}\DI-Dive.exe"; Parameters: "--hud"; WorkingDir: "{app}"; IconFilename: "{app}\assets\di-drive.ico"; Comment: "Launch DI Dive Command HUD & Floating Sidebar"; Tasks: startmenuicon; Check: HasGuiLauncher
-Name: "{userprograms}\{#MyAppName}\{#MyAppName}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\DI-Dive-Bootstrap.ps1"" -Mode hud -Quiet"; WorkingDir: "{app}"; IconFilename: "{app}\assets\di-drive.ico"; Comment: "Launch DI Dive Command HUD & Floating Sidebar"; Tasks: startmenuicon; Check: not HasGuiLauncher
-Name: "{userprograms}\{#MyAppName}\DI Dive Doctor"; Filename: "{app}\di-dive-launcher.cmd"; Parameters: "doctor"; WorkingDir: "{app}"; IconFilename: "{app}\assets\di-drive.ico"; Comment: "Inspect DI Dive health & connected hubs"; Tasks: startmenuicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\DI-Dive.exe"; Parameters: "--hud"; WorkingDir: "{app}"; IconFilename: "{app}\assets\di-dive.ico"; Comment: "Launch DI Dive Command HUD & Floating Sidebar"; Tasks: desktopicon; Check: HasGuiLauncher
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\DI-Dive-Bootstrap.ps1"" -Mode hud -Quiet"; WorkingDir: "{app}"; IconFilename: "{app}\assets\di-dive.ico"; Comment: "Launch DI Dive Command HUD & Floating Sidebar"; Tasks: desktopicon; Check: not HasGuiLauncher
+Name: "{userprograms}\{#MyAppName}\{#MyAppName}"; Filename: "{app}\DI-Dive.exe"; Parameters: "--hud"; WorkingDir: "{app}"; IconFilename: "{app}\assets\di-dive.ico"; Comment: "Launch DI Dive Command HUD & Floating Sidebar"; Tasks: startmenuicon; Check: HasGuiLauncher
+Name: "{userprograms}\{#MyAppName}\{#MyAppName}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\DI-Dive-Bootstrap.ps1"" -Mode hud -Quiet"; WorkingDir: "{app}"; IconFilename: "{app}\assets\di-dive.ico"; Comment: "Launch DI Dive Command HUD & Floating Sidebar"; Tasks: startmenuicon; Check: not HasGuiLauncher
+Name: "{userprograms}\{#MyAppName}\DI Dive Doctor"; Filename: "{app}\di-dive-launcher.cmd"; Parameters: "doctor"; WorkingDir: "{app}"; IconFilename: "{app}\assets\di-dive.ico"; Comment: "Inspect DI Dive health & connected hubs"; Tasks: startmenuicon
 Name: "{userprograms}\{#MyAppName}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"; Tasks: startmenuicon
 
 [Registry]
@@ -107,7 +107,7 @@ Filename: "{app}\DI-Dive.exe"; Parameters: "--hud"; WorkingDir: "{app}"; Descrip
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\DI-Dive-Bootstrap.ps1"" -Mode hud -Quiet"; WorkingDir: "{app}"; Description: "Launch DI Dive Command HUD && Floating Sidebar"; Flags: nowait postinstall skipifsilent; Check: not HasGuiLauncher
 
 [UninstallRun]
-; Cleanly remove di-drive MCP registrations from AI hosts while preserving all other servers
+; Cleanly remove di-dive and legacy di-drive MCP registrations from AI hosts while preserving all other servers
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\DI-Dive-Bootstrap.ps1"" -Mode uninstall-hosts -Quiet"; WorkingDir: "{app}"; RunOnceId: "DIDiveUninstallHosts"; Flags: runhidden waituntilterminated skipifdoesntexist
 
 [UninstallDelete]

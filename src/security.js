@@ -82,6 +82,19 @@ const BATCH_STEP_TOOL_MAP = Object.freeze({
   wait_for: 'desktop_wait_for'
 });
 
+const GLOBAL_PAUSE_SENSITIVE_CATEGORIES = Object.freeze(new Set([
+  'password_manager',
+  'windows_security'
+]));
+
+const CALL_SCOPED_SENSITIVE_CATEGORIES = Object.freeze(new Set([
+  'banking_payment'
+]));
+
+function isGlobalPauseCategory(category) {
+  return GLOBAL_PAUSE_SENSITIVE_CATEGORIES.has(String(category || '').trim().toLowerCase());
+}
+
 const SENSITIVE_WINDOW_PATTERNS = Object.freeze([
   // Password managers
   { id: '1password', category: 'password_manager', re: /\b1password\b/i },
@@ -125,7 +138,7 @@ const SENSITIVE_PATH_PATTERNS = Object.freeze([
   /(^|[\\/])\.git-credentials$/i,
   /(^|[\\/])\.env(\.[a-z0-9_-]+)?$/i,
   /(^|[\\/])id_(rsa|ed25519|ecdsa|dsa)(\.pub)?$/i,
-  /(^|[\\/])\.di-drive[\\/]token$/i,
+  /(^|[\\/])\.di-d(?:iv|riv)e[\\/]token$/i,
   /(^|[\\/])(antigravity|deepseek|codex|claude)-chrome-bridge[\\/]token$/i,
   /(^|[\\/])Login Data(?:-journal)?$/i,
   /(^|[\\/])Cookies(?:-journal)?$/i,
@@ -228,6 +241,8 @@ function checkWindowSafety(winInfo) {
     return {
       safe: true,
       blocked: false,
+      globalPause: false,
+      enforcement: 'allow',
       category: null,
       matchedPattern: null,
       reason: null,
@@ -243,12 +258,17 @@ function checkWindowSafety(winInfo) {
     const matchedProc = rawProc && (pat.re.test(rawProc) || pat.re.test(procBase));
     const matchedTitle = !pat.processOnly && title && pat.re.test(title);
     if (matchedProc || matchedTitle) {
+      const globalPause = isGlobalPauseCategory(pat.category);
       return {
         safe: false,
         blocked: true,
+        globalPause,
+        enforcement: globalPause ? 'global_pause' : 'call_refusal',
         category: pat.category,
         matchedPattern: pat.id,
-        reason: `Sensitive window detected (${pat.category}: ${pat.id}) — automation auto-paused to protect user credentials and payments.`,
+        reason: globalPause
+          ? `Sensitive window detected (${pat.category}: ${pat.id}) — automation auto-paused to protect user credentials and security prompts.`
+          : `Sensitive payment/banking window detected (${pat.category}: ${pat.id}) — this call was refused to protect payments without pausing DI Dive globally.`,
         window: {
           title,
           processName: rawProc
@@ -260,6 +280,8 @@ function checkWindowSafety(winInfo) {
   return {
     safe: true,
     blocked: false,
+    globalPause: false,
+    enforcement: 'allow',
     category: null,
     matchedPattern: null,
     reason: null,
@@ -326,6 +348,9 @@ function mapBatchStep(step, parentConfirmHighRisk = false) {
 }
 
 function isWriteTool(toolName, params = {}) {
+  if (toolName === 'desktop_click' && params && params.dryRun === true) {
+    return false;
+  }
   if (toolName === 'desktop_smart_paste' || toolName === 'desktop_select_file') {
     return true;
   }
@@ -355,7 +380,7 @@ function classifyActionTierInternal(toolName, params = {}, depth = 0) {
   if (p.filePath && isSensitivePath(p.filePath)) {
     return RISK_TIERS.TIER_C;
   }
-  if (toolName === 'desktop_safety') {
+  if (toolName === 'desktop_safety' || (toolName === 'desktop_click' && p.dryRun === true)) {
     return RISK_TIERS.TIER_A;
   }
   if (toolName === 'desktop_focus_window') {
@@ -828,6 +853,9 @@ module.exports = {
   normalizeAutonomyModeFailClosed,
   RISK_TIERS,
   PROVENANCE,
+  GLOBAL_PAUSE_SENSITIVE_CATEGORIES,
+  CALL_SCOPED_SENSITIVE_CATEGORIES,
+  isGlobalPauseCategory,
   SENSITIVE_WINDOW_PATTERNS,
   SENSITIVE_PATH_PATTERNS,
   HIGH_RISK_HOTKEY_PATTERNS,

@@ -13,8 +13,67 @@
 const http = require('node:http');
 const net = require('node:net');
 const crypto = require('node:crypto');
+const { execFile } = require('node:child_process');
 
 const DEFAULT_TIMEOUT_MS = 3500;
+const _cdpPortCache = new Map();
+const CDP_DISCOVERY_TTL_MS = 8000;
+
+function extractDebugPortFromCmdline(cmd) {
+  const m = String(cmd || '').match(/--remote-debugging-port(?:=|\s+)(\d{2,5})\b/i);
+  if (!m) return null;
+  const p = Number(m[1]);
+  return Number.isInteger(p) && p >= 1024 && p <= 65535 ? p : null;
+}
+
+function readProcessCommandLineWin32(pid, timeoutMs = 2500) {
+  return new Promise((resolve) => {
+    const numPid = Number(pid);
+    if (process.platform !== 'win32' || !Number.isInteger(numPid) || numPid <= 0) {
+      resolve('');
+      return;
+    }
+    execFile(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `(Get-CimInstance Win32_Process -Filter "ProcessId=${numPid}" -ErrorAction SilentlyContinue).CommandLine`
+      ],
+      { windowsHide: true, timeout: Math.max(1500, timeoutMs) },
+      (err, stdout) => {
+        if (err) return resolve('');
+        resolve(String(stdout || '').trim());
+      }
+    );
+  });
+}
+
+async function discoverCdpPortForProcess({ pid, processName = '', timeoutMs = 2500 } = {}) {
+  const numPid = Number(pid);
+  if (!Number.isInteger(numPid) || numPid <= 0) return null;
+  const procLow = String(processName || '').toLowerCase();
+  if (procLow && !/(?:antigravity|claude|chatgpt|code|cursor|windsurf|electron|chrome|msedge|brave|vivaldi|opera|slack|discord|teams|notion|obsidian)/i.test(procLow)) {
+    return null;
+  }
+  const now = Date.now();
+  const cached = _cdpPortCache.get(numPid);
+  if (cached && now - cached.ts < CDP_DISCOVERY_TTL_MS) {
+    return cached.port;
+  }
+  const cmd = await readProcessCommandLineWin32(numPid, Math.max(2200, timeoutMs));
+  const candidatePort = extractDebugPortFromCmdline(cmd);
+  let verifiedPort = null;
+  if (candidatePort) {
+    const targets = await listCdpTargets({ port: candidatePort, timeoutMs: 600 });
+    if (Array.isArray(targets) && targets.length > 0) {
+      verifiedPort = candidatePort;
+    }
+  }
+  _cdpPortCache.set(numPid, { ts: now, port: verifiedPort });
+  return verifiedPort;
+}
 
 function httpGetJson(urlStr, timeoutMs = DEFAULT_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
@@ -794,14 +853,27 @@ async function cdpDispatchKey({
       modifiers,
       key: mapped.key,
       code: mapped.code,
-      windowsVirtualKeyCode: mapped.vk
+      windowsVirtualKeyCode: mapped.vk,
+      nativeVirtualKeyCode: mapped.vk
     });
+    if (mapped.key === 'Enter' && modifiers === 0) {
+      await session.send('Input.dispatchKeyEvent', {
+        type: 'char',
+        modifiers: 0,
+        key: 'Enter',
+        code: 'Enter',
+        text: '\r',
+        unmodifiedText: '\r',
+        windowsVirtualKeyCode: 13
+      });
+    }
     await session.send('Input.dispatchKeyEvent', {
       type: 'keyUp',
       modifiers,
       key: mapped.key,
       code: mapped.code,
-      windowsVirtualKeyCode: mapped.vk
+      windowsVirtualKeyCode: mapped.vk,
+      nativeVirtualKeyCode: mapped.vk
     });
     return {
       matched: true,
@@ -819,6 +891,8 @@ async function cdpDispatchKey({
 module.exports = {
   listCdpTargets,
   selectCdpPageTarget,
+  extractDebugPortFromCmdline,
+  discoverCdpPortForProcess,
   cdpClick,
   cdpScroll,
   cdpDrag,

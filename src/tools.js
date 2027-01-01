@@ -9,6 +9,66 @@
 
 'use strict';
 
+const POSTCONDITION_SCHEMA = Object.freeze({
+  type: 'object',
+  description: 'Optional closed-loop postcondition verified after write action; verified:false is never reported as success.',
+  properties: {
+    valueEquals: { type: 'string', description: 'Assert control read-back value equals this string.' },
+    valueContains: { type: 'string', description: 'Assert control read-back value contains this substring.' },
+    elementAppears: {
+      type: 'object',
+      description: 'Assert a matching UIA element appears after the action.',
+      properties: {
+        query: { type: 'string' },
+        role: { type: 'string' },
+        automationId: { type: 'string' }
+      },
+      additionalProperties: false
+    },
+    elementGone: {
+      type: 'object',
+      description: 'Assert a matching UIA element disappears after the action.',
+      properties: {
+        query: { type: 'string' },
+        role: { type: 'string' },
+        automationId: { type: 'string' }
+      },
+      additionalProperties: false
+    },
+    windowOpens: {
+      type: 'object',
+      description: 'Assert a window matching title or processName opens.',
+      properties: {
+        title: { type: 'string' },
+        processName: { type: 'string' }
+      },
+      additionalProperties: false
+    }
+  },
+  additionalProperties: false
+});
+
+const HEALING_SCHEMA = Object.freeze({
+  type: 'object',
+  description: 'Bounded runtime self-healing options (never heals past sensitive windows, pause, kill switch, or hit-test guards).',
+  properties: {
+    enabled: { type: 'boolean', description: 'Enable bounded runtime self-healing (default true).' },
+    maxAttempts: { type: 'integer', minimum: 1, maximum: 4, description: 'Maximum bounded attempts (default 3).' },
+    maxHealingMs: { type: 'integer', minimum: 1000, maximum: 20000, description: 'Total recovery time budget in ms (default 6000).' },
+    allowDismissPopups: { type: 'boolean', description: 'Explicit opt-in to dismiss known harmless popups covering the target (default false).' },
+    allowedPopupLabels: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Optional allow-list of harmless popup button labels when allowDismissPopups is true.'
+    },
+    allowRelaunch: { type: 'boolean', description: 'Explicit opt-in to relaunch a crashed target app (default false).' },
+    relaunchTarget: { type: 'string', description: 'Executable or path to relaunch when allowRelaunch is true.' },
+    idempotent: { type: 'boolean', description: 'Set false to explicitly mark an action non-idempotent (zero duplicate retries on uncertain effect).' },
+    fingerprint: { type: 'object', description: 'Optional 8-attribute element fingerprint for recovery if ref becomes stale.' }
+  },
+  additionalProperties: false
+});
+
 const TOOLS = Object.freeze([
   {
     name: 'desktop_status',
@@ -142,7 +202,7 @@ const TOOLS = Object.freeze([
   {
     name: 'desktop_find_elements',
     description:
-      'Fast semantic search across the Windows UIA tree by element name/value substring, controlType/role, or automationId.',
+      'Fast semantic search across the Windows UIA tree by element name/value substring, controlType/role (role="Edit" also includes editable ComboBox and Document inputs supporting ValuePattern), or automationId.',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -184,7 +244,9 @@ const TOOLS = Object.freeze([
         noPhysicalMouse: { type: 'boolean', description: 'Forbid physical mouse fallback; fail with PHYSICAL_MOUSE_REQUIRED instead of touching the cursor.' },
         backgroundOnly: { type: 'boolean', description: 'Alias for noPhysicalMouse=true (background UIA pattern invocation only).' },
         requireVirtualPointer: { type: 'boolean', description: 'Fail with VIRTUAL_POINTER_REQUIRED if DI Dive identified virtual pointer overlay (di-dive-vptr-1) is unavailable.' },
-        smooth: { type: 'boolean', description: 'Use smooth cubic-Bezier motion if falling back to click (default true).' },
+        smooth: { type: 'boolean', description: 'Use straight-line minimum-jerk motion if falling back to click (default true).' },
+        postcondition: POSTCONDITION_SCHEMA,
+        healing: HEALING_SCHEMA,
         confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
       },
       additionalProperties: false
@@ -212,6 +274,8 @@ const TOOLS = Object.freeze([
         backgroundOnly: { type: 'boolean', description: 'Alias for noPhysicalMouse=true.' },
         requireVirtualPointer: { type: 'boolean', description: 'Fail with VIRTUAL_POINTER_REQUIRED if DI Dive identified virtual pointer overlay (di-dive-vptr-1) is unavailable.' },
         submit: { type: 'boolean', description: 'Press Enter after setting the value (default false).' },
+        postcondition: POSTCONDITION_SCHEMA,
+        healing: HEALING_SCHEMA,
         confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
       },
       additionalProperties: false
@@ -220,7 +284,7 @@ const TOOLS = Object.freeze([
   {
     name: 'desktop_click',
     description:
-      'Click a UIA ref, element name, or exact physical (x, y) screen coordinate with smooth cubic-Bezier cursor motion, human mouse-takeover guard, optional visual click ring, and left/right/middle or multi-click support.',
+      'Verify and click a UIA ref, element name, {captureId, x, y} screenshot pixel, or physical (x, y) coordinate. Re-resolves UIA bounds live, hit-tests via TryGetClickablePoint + 3x3 grid before input, enforces optional expect:{name,role,hwnd}, supports read-only dryRun:true probe with crosshair crop, moves in a straight minimum-jerk line with no trail, and reports honest post-click verification.',
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -230,8 +294,20 @@ const TOOLS = Object.freeze([
     inputSchema: {
       type: 'object',
       properties: {
-        ref: { type: 'string', description: 'Cached UIA ref to click at its center.' },
-        name: { type: 'string', description: 'UIA element name substring to click.' },
+        ref: { type: 'string', description: 'Cached UIA ref to re-resolve live, hit-test, and click.' },
+        name: { type: 'string', description: 'UIA element name substring to re-resolve live, hit-test, and click.' },
+        captureId: { type: 'string', description: 'Screenshot captureId returned by desktop_screenshot; x and y are interpreted in image pixels and checked for window move/resize or pixel staleness.' },
+        expect: {
+          type: 'object',
+          description: 'Pre-click target expectation enforced before input; refuses with TARGET_MISMATCH if element or window at the point does not match.',
+          properties: {
+            name: { type: 'string', description: 'Expected element name/automationId substring.' },
+            role: { type: 'string', description: 'Expected UIA ControlType/role (e.g. "Button", "Edit", "ComboBox").' },
+            hwnd: { type: 'number', description: 'Expected root window HWND.' }
+          },
+          additionalProperties: false
+        },
+        dryRun: { type: 'boolean', description: 'Read-only probe: run hit-test and expectation check without moving cursor or sending input, returning element, window, wouldClick, and a crosshair PNG crop.' },
         hwnd: { type: 'number', description: 'Target window HWND; refuses with TARGET_OCCLUDED if another window covers (x, y).' },
         titleContains: { type: 'string', description: 'Target window title substring for occlusion & routing verification.' },
         title: { type: 'string', description: 'Alias for titleContains.' },
@@ -239,19 +315,21 @@ const TOOLS = Object.freeze([
         cdpPort: { type: 'integer', description: 'Optional local Chromium/Electron remote debugging port for direct CDP Input.dispatchMouseEvent.' },
         targetUrlContains: { type: 'string', description: 'Optional URL substring when selecting a direct CDP page target.' },
         selector: { type: 'string', description: 'Optional CSS selector for Tier-0 Chrome CDP click.' },
-        x: { type: 'integer', description: 'Physical X screen pixel coordinate.' },
-        y: { type: 'integer', description: 'Physical Y screen pixel coordinate.' },
+        x: { type: 'integer', description: 'Physical X screen pixel coordinate (or image X when captureId is set).' },
+        y: { type: 'integer', description: 'Physical Y screen pixel coordinate (or image Y when captureId is set).' },
         button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'Mouse button (default "left").' },
         clicks: { type: 'integer', minimum: 1, maximum: 3, description: 'Number of clicks: 1, 2 (double), or 3 (triple).' },
         doubleClick: { type: 'boolean', description: 'Shorthand for clicks=2.' },
-        smooth: { type: 'boolean', description: 'Smooth cubic-Bezier glide (default true).' },
-        durationMs: { type: 'integer', minimum: 0, maximum: 2000, description: 'Glide duration in milliseconds (default 120).' },
+        smooth: { type: 'boolean', description: 'Straight-line minimum-jerk glide (default true).' },
+        durationMs: { type: 'integer', minimum: 0, maximum: 2000, description: 'Glide duration in milliseconds (120-250ms default).' },
         takeoverGuard: { type: 'boolean', description: 'Abort and pause if human moves mouse during click (default true).' },
         physicalMouse: { type: 'boolean', description: 'Explicit owner-authorized physical mouse opt-in (default false; DI Dive never moves the physical mouse by default).' },
         noPhysicalMouse: { type: 'boolean', description: 'Forbid physical mouse; fail with NO_BACKGROUND_PATH / PHYSICAL_MOUSE_REQUIRED if no background path exists.' },
         backgroundOnly: { type: 'boolean', description: 'Alias for noPhysicalMouse=true.' },
         requireVirtualPointer: { type: 'boolean', description: 'Fail with VIRTUAL_POINTER_REQUIRED if DI Dive identified virtual pointer overlay (di-dive-vptr-1) is unavailable.' },
         visualHint: { type: 'boolean', description: 'Flash click-through Skydive ring at target (default true).' },
+        postcondition: POSTCONDITION_SCHEMA,
+        healing: HEALING_SCHEMA,
         confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
       },
       additionalProperties: false
@@ -260,7 +338,7 @@ const TOOLS = Object.freeze([
   {
     name: 'desktop_move',
     description:
-      'Move the mouse pointer smoothly along a cubic-Bezier trajectory to a UIA ref or physical (x, y) coordinate with physical human mouse-takeover abort detection.',
+      'Move the virtual or physical mouse pointer in a straight minimum-jerk line (no tail, 120-250ms) to a UIA ref, {captureId, x, y}, or physical (x, y) coordinate.',
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -272,14 +350,15 @@ const TOOLS = Object.freeze([
       properties: {
         ref: { type: 'string', description: 'Cached UIA ref target.' },
         name: { type: 'string', description: 'UIA element name substring.' },
+        captureId: { type: 'string', description: 'Screenshot captureId returned by desktop_screenshot; x and y are interpreted in capture image pixels.' },
         hwnd: { type: 'number', description: 'Optional target window HWND.' },
         titleContains: { type: 'string', description: 'Optional target window title substring.' },
         title: { type: 'string', description: 'Alias for titleContains.' },
         processName: { type: 'string', description: 'Optional target processName substring.' },
-        x: { type: 'integer', description: 'Physical X pixel coordinate.' },
-        y: { type: 'integer', description: 'Physical Y pixel coordinate.' },
-        smooth: { type: 'boolean', description: 'Use cubic-Bezier glide (default true).' },
-        durationMs: { type: 'integer', minimum: 0, maximum: 2000, description: 'Glide duration ms (default 140).' },
+        x: { type: 'integer', description: 'Physical X pixel coordinate (or image X when captureId is set).' },
+        y: { type: 'integer', description: 'Physical Y pixel coordinate (or image Y when captureId is set).' },
+        smooth: { type: 'boolean', description: 'Use straight-line minimum-jerk glide (default true).' },
+        durationMs: { type: 'integer', minimum: 0, maximum: 2000, description: 'Glide duration ms (120-250ms default).' },
         takeoverGuard: { type: 'boolean', description: 'Abort and pause if human moves mouse >80px (default true).' },
         virtualOnly: { type: 'boolean', description: 'Glide only DI Dive identified virtual pointer overlay (di-dive-vptr-1) without touching the physical mouse.' },
         physicalMouse: { type: 'boolean', description: 'Explicit owner-authorized physical mouse opt-in (default false).' },
@@ -294,7 +373,7 @@ const TOOLS = Object.freeze([
   {
     name: 'desktop_drag',
     description:
-      'Smooth click-and-drag between physical (fromX, fromY) and (toX, toY) coordinates or cached UIA refs (fromRef, toRef).',
+      'Straight-line click-and-drag between physical or {captureId} (fromX, fromY) and (toX, toY) coordinates or live re-resolved UIA refs (fromRef, toRef), with pre-drag hit-testing.',
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -304,18 +383,49 @@ const TOOLS = Object.freeze([
     inputSchema: {
       type: 'object',
       properties: {
-        fromRef: { type: 'string', description: 'Optional source UIA ref.' },
-        toRef: { type: 'string', description: 'Optional destination UIA ref.' },
+        fromRef: { type: 'string', description: 'Optional source UIA ref (re-resolved live and hit-tested).' },
+        toRef: { type: 'string', description: 'Optional destination UIA ref (re-resolved live and hit-tested).' },
+        captureId: { type: 'string', description: 'Screenshot captureId returned by desktop_screenshot; fromX/fromY/toX/toY are interpreted in image pixels.' },
+        expect: {
+          type: 'object',
+          description: 'Optional pre-drag expectation enforced at start coordinate.',
+          properties: {
+            name: { type: 'string' },
+            role: { type: 'string' },
+            hwnd: { type: 'number' }
+          },
+          additionalProperties: false
+        },
+        fromExpect: {
+          type: 'object',
+          description: 'Optional pre-drag expectation enforced at start coordinate.',
+          properties: {
+            name: { type: 'string' },
+            role: { type: 'string' },
+            hwnd: { type: 'number' }
+          },
+          additionalProperties: false
+        },
+        toExpect: {
+          type: 'object',
+          description: 'Optional pre-drag expectation enforced at destination coordinate.',
+          properties: {
+            name: { type: 'string' },
+            role: { type: 'string' },
+            hwnd: { type: 'number' }
+          },
+          additionalProperties: false
+        },
         hwnd: { type: 'number', description: 'Target window HWND; refuses with TARGET_OCCLUDED if covered at drag coordinates.' },
         titleContains: { type: 'string', description: 'Target window title substring.' },
         title: { type: 'string', description: 'Alias for titleContains.' },
         processName: { type: 'string', description: 'Optional target processName substring.' },
         cdpPort: { type: 'integer', description: 'Optional local Chromium/Electron CDP debug port for background drag.' },
         targetUrlContains: { type: 'string', description: 'Optional URL substring when selecting direct CDP target.' },
-        fromX: { type: 'integer', description: 'Start physical X pixel.' },
-        fromY: { type: 'integer', description: 'Start physical Y pixel.' },
-        toX: { type: 'integer', description: 'End physical X pixel.' },
-        toY: { type: 'integer', description: 'End physical Y pixel.' },
+        fromX: { type: 'integer', description: 'Start physical X pixel (or image X when captureId is set).' },
+        fromY: { type: 'integer', description: 'Start physical Y pixel (or image Y when captureId is set).' },
+        toX: { type: 'integer', description: 'End physical X pixel (or image X when captureId is set).' },
+        toY: { type: 'integer', description: 'End physical Y pixel (or image Y when captureId is set).' },
         durationMs: { type: 'integer', minimum: 20, maximum: 3000, description: 'Drag glide duration ms (default 220).' },
         physicalMouse: { type: 'boolean', description: 'Explicit owner-authorized physical mouse opt-in (default false).' },
         noPhysicalMouse: { type: 'boolean', description: 'Fail with NO_BACKGROUND_PATH / PHYSICAL_MOUSE_REQUIRED instead of moving physical mouse.' },
@@ -349,6 +459,8 @@ const TOOLS = Object.freeze([
         focus: { type: 'boolean', description: 'Allow focusing the target window if no background text path exists (default false).' },
         clearFirst: { type: 'boolean', description: 'Clear existing value before inserting text (default false).' },
         pressEnter: { type: 'boolean', description: 'Press Enter after typing (default false).' },
+        postcondition: POSTCONDITION_SCHEMA,
+        healing: HEALING_SCHEMA,
         confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
       },
       additionalProperties: false
@@ -376,6 +488,8 @@ const TOOLS = Object.freeze([
         cdpPort: { type: 'integer', description: 'Optional local Chromium/Electron CDP debug port.' },
         targetUrlContains: { type: 'string', description: 'Optional URL substring when selecting direct CDP target.' },
         focus: { type: 'boolean', description: 'Explicitly allow focusing target window when chord cannot be dispatched in background (default false).' },
+        postcondition: POSTCONDITION_SCHEMA,
+        healing: HEALING_SCHEMA,
         confirmHighRisk: {
           type: 'boolean',
           description: 'Required for destructive chords (Shift+Delete, Alt+F4, Win+R) or in "ask" mode.'
@@ -399,6 +513,17 @@ const TOOLS = Object.freeze([
       properties: {
         amount: { type: 'integer', description: 'Wheel delta (negative scrolls down, positive scrolls up; default -360).' },
         horizontal: { type: 'boolean', description: 'Horizontal scroll wheel instead of vertical (default false).' },
+        captureId: { type: 'string', description: 'Screenshot captureId returned by desktop_screenshot; x and y are interpreted in image pixels.' },
+        expect: {
+          type: 'object',
+          description: 'Optional pre-scroll target expectation enforced at (x, y).',
+          properties: {
+            name: { type: 'string' },
+            role: { type: 'string' },
+            hwnd: { type: 'number' }
+          },
+          additionalProperties: false
+        },
         hwnd: { type: 'number', description: 'Optional target window HWND; routes via Tier B.1 CDP -> B.2 UIA ScrollPattern -> B.3 Win32 WM_MOUSEWHEEL and refuses on occlusion.' },
         titleContains: { type: 'string', description: 'Optional target window title substring.' },
         title: { type: 'string', description: 'Alias for titleContains.' },
@@ -419,7 +544,7 @@ const TOOLS = Object.freeze([
   {
     name: 'desktop_screenshot',
     description:
-      'DPI-aware desktop, window, or region screenshot with 8x8 tile FNV-1a delta diff metadata, optional Set-of-Marks (SoM) numbered badges, and deltaOnly dirty-rect cropping.',
+      'DPI-aware desktop, window (DWMWA_EXTENDED_FRAME_BOUNDS), or region screenshot returning a captureId for exact image-pixel clicks, 8x8 tile FNV-1a delta diff metadata, optional Set-of-Marks (SoM) badges, and deltaOnly dirty-rect cropping.',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -637,6 +762,7 @@ const TOOLS = Object.freeze([
             'resume',
             'set_mode',
             'set_input_mode',
+            'set_recording_visibility',
             'clear_kill_switch',
             'dock_show',
             'dock_hide',
@@ -659,8 +785,12 @@ const TOOLS = Object.freeze([
         },
         inputMode: {
           type: 'string',
-          enum: ['virtual_pointer', 'background_only', 'physical_allowed'],
-          description: 'Input path mode for action="set_input_mode". "virtual_pointer" requires DI Dive identified virtual mouse pointer (di-dive-vptr-1), forbids physical mouse takeover, and returns VIRTUAL_POINTER_REQUIRED or PHYSICAL_MOUSE_REQUIRED on missing capability.'
+          enum: ['no_physical_mouse', 'virtual_pointer', 'background_only', 'physical_allowed'],
+          description: 'Input path mode for action="set_input_mode". "no_physical_mouse" / "virtual_pointer" forbids physical mouse takeover.'
+        },
+        showPointerInRecordings: {
+          type: 'boolean',
+          description: 'Human-only UI toggle for action="set_recording_visibility": include DI Dive virtual pointer overlay in screen recordings (WDA_NONE vs default WDA_EXCLUDEFROMCAPTURE). Agents cannot toggle this.'
         },
         requireVirtualPointer: {
           type: 'boolean',
@@ -733,16 +863,32 @@ const TOOLS = Object.freeze([
       required: ['text'],
       properties: {
         text: { type: 'string', description: 'Unicode text (including Bengali/emoji/multi-line content) to paste atomically.' },
-        ref: { type: 'string', description: 'Optional cached UIA element ref to click/focus before pasting.' },
-        x: { type: 'integer', description: 'Optional physical X screen pixel coordinate to click before pasting.' },
-        y: { type: 'integer', description: 'Optional physical Y screen pixel coordinate to click before pasting.' },
+        ref: { type: 'string', description: 'Optional cached UIA element ref to re-resolve live, hit-test, and focus before pasting.' },
+        captureId: { type: 'string', description: 'Optional screenshot captureId; x and y are interpreted in capture image pixels and checked for staleness.' },
+        expect: {
+          type: 'object',
+          description: 'Optional pre-paste target expectation enforced at (x, y) before clicking/pasting.',
+          properties: {
+            name: { type: 'string' },
+            role: { type: 'string' },
+            hwnd: { type: 'number' }
+          },
+          additionalProperties: false
+        },
+        x: { type: 'integer', description: 'Optional physical X screen pixel coordinate (or image X when captureId is set) to click before pasting.' },
+        y: { type: 'integer', description: 'Optional physical Y screen pixel coordinate (or image Y when captureId is set) to click before pasting.' },
         hwnd: { type: 'number', description: 'Optional target window HWND to focus before pasting.' },
         titleContains: { type: 'string', description: 'Optional target window title substring to focus before pasting.' },
+        title: { type: 'string', description: 'Alias for titleContains.' },
         processName: { type: 'string', description: 'Optional target window processName substring to focus before pasting.' },
+        cdpPort: { type: 'integer', minimum: 1024, maximum: 65535, description: 'Optional direct loopback Chromium/Electron CDP port for zero-focus background insertion.' },
+        targetUrlContains: { type: 'string', description: 'Optional page URL filter when using cdpPort.' },
         clearFirst: { type: 'boolean', description: 'Send Ctrl+A then Backspace before pasting (default false).' },
         submit: { type: 'boolean', description: 'Send Enter after pasting (default false; only enable when explicitly authorized).' },
         restoreClipboard: { type: 'boolean', description: 'Backup and restore the previous Windows clipboard contents after paste (default true).' },
         allowClipboardLoss: { type: 'boolean', description: 'Allow pasting even if backing up the previous clipboard failed (default false).' },
+        postcondition: POSTCONDITION_SCHEMA,
+        healing: HEALING_SCHEMA,
         confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
       },
       additionalProperties: false
@@ -751,7 +897,7 @@ const TOOLS = Object.freeze([
   {
     name: 'desktop_select_file',
     description:
-      'Automate Win32 #32770 Open/Save common file dialogs by setting the full local file path (UIA AutomationId 1148) and optionally clicking Open/Save (AutomationId 1). Strictly screened against sensitive local paths (.ssh, .aws, .env, browser/DI Drive tokens, SAM/SYSTEM).',
+      'Automate Win32 #32770 Open/Save common file dialogs by setting the full local file path (UIA AutomationId 1148) and optionally clicking Open/Save (AutomationId 1). Strictly screened against sensitive local paths (.ssh, .aws, .env, browser/DI Dive tokens, SAM/SYSTEM).',
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -765,6 +911,8 @@ const TOOLS = Object.freeze([
         filePath: { type: 'string', description: 'Absolute path to an existing local non-sensitive file to enter into the #32770 dialog.' },
         dialogTitleContains: { type: 'string', description: 'Optional case-insensitive substring matching the #32770 dialog title (e.g. "Open", "Save As").' },
         confirm: { type: 'boolean', description: 'Click the primary Open/Save button after setting the file path (default true).' },
+        postcondition: POSTCONDITION_SCHEMA,
+        healing: HEALING_SCHEMA,
         confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
       },
       additionalProperties: false

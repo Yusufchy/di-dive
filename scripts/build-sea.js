@@ -28,6 +28,7 @@ const REQUIRED_SOURCE_PATHS = [
   'src/mcp-probe.js',
   'src/config.js',
   'src/hub.js',
+  'src/capture-coords.js',
   'src/cdp-direct.js',
   'src/child-session.js',
   'src/native-bridge.js',
@@ -36,19 +37,20 @@ const REQUIRED_SOURCE_PATHS = [
   'src/prompt-compiler.js',
   'src/diagnosis-workflow.js',
   'src/workflow-continuity.js',
+  'src/self-healing.js',
   'ui',
   'ui/hud.html',
-  'assets/di-drive.ico',
+  'assets/di-dive.ico',
   'native/windows/build.js',
   'native/windows/DiDriveNative.cs',
   'scripts/install.js',
   'scripts/uninstall.js',
   'scripts/create-desktop-shortcut.js',
-  'skills/di-drive-control/SKILL.md'
+  'skills/di-dive-control/SKILL.md'
 ];
 
-const NATIVE_WIN_EXE_REL = 'native/windows/bin/di-drive-native.exe';
-const NATIVE_WIN_HASH_REL = 'native/windows/bin/di-drive-native.sha256';
+const NATIVE_WIN_EXE_REL = 'native/windows/bin/di-dive-native.exe';
+const NATIVE_WIN_HASH_REL = 'native/windows/bin/di-dive-native.sha256';
 const LAUNCHER_WIN_EXE_REL = 'native/windows/bin/DI-Dive.exe';
 
 const REQUIRED_PACKAGING_MANIFESTS = [
@@ -70,8 +72,8 @@ const STAGE_SCRIPTS = [
   'scripts/install.js',
   'scripts/uninstall.js',
   'scripts/create-desktop-shortcut.js',
-  'scripts/launch-di-drive.ps1',
-  'scripts/launch-di-drive.vbs',
+  'scripts/launch-di-dive.ps1',
+  'scripts/launch-di-dive.vbs',
   'scripts/install-voice-model.py'
 ];
 
@@ -200,7 +202,7 @@ function buildSeaEntryJs(version) {
  * Version: ${version}
  *
  * Resolves the staged application bundle beside the compiled executable
- * (\`di-drive-core.exe\` -> \`src/mcp-server.js\`, \`scripts/install.js\`, etc.)
+ * (\`di-dive-core.exe\` -> \`src/mcp-server.js\`, \`scripts/install.js\`, etc.)
  * and delegates using Node's native \`module.createRequire\`.
  */
 'use strict';
@@ -229,7 +231,7 @@ if (!fs.existsSync(targetScript)) {
   process.exit(1);
 }
 
-process.env.DI_DRIVE_APP_DIR = appDir;
+process.env.DI_DIVE_APP_DIR = appDir;
 process.argv = [process.execPath, targetScript, ...forwardedArgs];
 
 const diskRequire = createRequire(targetScript);
@@ -246,7 +248,7 @@ if "%APP_DIR:~-1%"=="\\" set "APP_DIR=%APP_DIR:~0,-1%"
 set "ACTION=%~1"
 if "%ACTION%"=="" set "ACTION=hud"
 
-set "CORE_EXE=%APP_DIR%\\di-drive-core.exe"
+set "CORE_EXE=%APP_DIR%\\di-dive-core.exe"
 set "BUNDLED_RUNTIME_NODE=%APP_DIR%\\runtime\\node.exe"
 set "BUNDLED_NODE=%APP_DIR%\\node.exe"
 set "NODE_EXE="
@@ -322,7 +324,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$CoreExe = Join-Path $AppDir 'di-drive-core.exe'
+$CoreExe = Join-Path $AppDir 'di-dive-core.exe'
 $BundledRuntimeNode = Join-Path $AppDir 'runtime\\node.exe'
 $BundledNode = Join-Path $AppDir 'node.exe'
 $McpServer = Join-Path $AppDir 'src\\mcp-server.js'
@@ -331,7 +333,7 @@ $UninstallScript = Join-Path $AppDir 'scripts\\uninstall.js'
 $ShortcutScript = Join-Path $AppDir 'scripts\\create-desktop-shortcut.js'
 $HealthUrl = "http://127.0.0.1:$Port/health"
 $HudUrl = "http://127.0.0.1:$Port/hud"
-$LogDir = Join-Path $env:USERPROFILE '.di-drive\\logs'
+$LogDir = Join-Path $env:USERPROFILE '.di-dive\\logs'
 if (-not (Test-Path $LogDir)) {
   New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 }
@@ -358,13 +360,13 @@ function Resolve-Runtime {
   if ($null -ne $cmd) {
     return @{ Kind = 'node'; Exe = $cmd.Source }
   }
-  throw 'DI Dive runtime not found (expected di-drive-core.exe, bundled runtime\\node.exe, or Node.js >= 18 on PATH).'
+  throw 'DI Dive runtime not found (expected di-dive-core.exe, bundled runtime\\node.exe, or Node.js >= 18 on PATH).'
 }
 
 function Test-HubHealth {
   try {
     $resp = Invoke-RestMethod -Uri $HealthUrl -Method Get -TimeoutSec 2 -ErrorAction Stop
-    return ($null -ne $resp -and $resp.ok -eq $true -and $resp.service -eq 'di-drive')
+    return ($null -ne $resp -and $resp.ok -eq $true -and ($resp.service -eq 'di-dive' -or $resp.service -eq 'di-drive'))
   } catch {
     return $false
   }
@@ -587,11 +589,11 @@ function stageWindowsBundle({
   fs.copyFileSync(path.join(rootDir, 'native', 'windows', 'build.js'), path.join(winNativeDest, 'build.js'));
   const nativeExeSrc = path.join(rootDir, NATIVE_WIN_EXE_REL);
   if (fs.existsSync(nativeExeSrc)) {
-    fs.copyFileSync(nativeExeSrc, path.join(winNativeDest, 'bin', 'di-drive-native.exe'));
+    fs.copyFileSync(nativeExeSrc, path.join(winNativeDest, 'bin', 'di-dive-native.exe'));
   }
   const nativeHashSrc = path.join(rootDir, NATIVE_WIN_HASH_REL);
   if (fs.existsSync(nativeHashSrc)) {
-    fs.copyFileSync(nativeHashSrc, path.join(winNativeDest, 'bin', 'di-drive-native.sha256'));
+    fs.copyFileSync(nativeHashSrc, path.join(winNativeDest, 'bin', 'di-dive-native.sha256'));
   }
 
   // Copy native GUI launcher DI-Dive.exe (when present) to stage root
@@ -666,7 +668,7 @@ function stageWindowsBundle({
 
   const launcherExe =
     stagedLauncherExe ||
-    (seaCompileResult.compiled ? (process.platform === 'win32' ? 'di-drive-core.exe' : 'di-drive-core') : 'di-dive-launcher.cmd');
+    (seaCompileResult.compiled ? (process.platform === 'win32' ? 'di-dive-core.exe' : 'di-dive-core') : 'di-dive-launcher.cmd');
 
   const releaseManifest = {
     product: 'DI Dive',
@@ -686,12 +688,12 @@ function stageWindowsBundle({
   const checksums = {};
   for (const rel of [
     'src/mcp-server.js',
-    'native/windows/bin/di-drive-native.exe',
+    'native/windows/bin/di-dive-native.exe',
     'DI-Dive.exe',
     'runtime/node.exe',
     'runtime/node',
     'release-manifest.json',
-    'assets/di-drive.ico',
+    'assets/di-dive.ico',
     'sea-config.json',
     'sea-entry.js',
     'di-dive-launcher.cmd',
@@ -792,7 +794,7 @@ function verifyStagedBundle({ stageDir = DEFAULT_STAGE_DIR, allowMissingNative =
 
   // 2. Verify launcher presence (DI-Dive.exe preferred, or SEA / script launcher)
   const guiLauncherAbs = path.join(stageDir, 'DI-Dive.exe');
-  const seaExeAbs = path.join(stageDir, 'di-drive-core.exe');
+  const seaExeAbs = path.join(stageDir, 'di-dive-core.exe');
   const cmdLauncherAbs = path.join(stageDir, 'di-dive-launcher.cmd');
   const psLauncherAbs = path.join(stageDir, 'DI-Dive-Bootstrap.ps1');
   const declaredLauncherAbs = releaseManifest && releaseManifest.launcherExe
@@ -810,7 +812,7 @@ function verifyStagedBundle({ stageDir = DEFAULT_STAGE_DIR, allowMissingNative =
     errors.push(`Declared launcherExe "${releaseManifest.launcherExe}" not found in staged directory`);
   }
   if (!hasGuiLauncher && !hasFallbackLauncher) {
-    errors.push('Missing staged launcher (expected DI-Dive.exe, di-drive-core.exe, or di-dive-launcher.cmd + DI-Dive-Bootstrap.ps1)');
+    errors.push('Missing staged launcher (expected DI-Dive.exe, di-dive-core.exe, or di-dive-launcher.cmd + DI-Dive-Bootstrap.ps1)');
   } else if (!hasGuiLauncher) {
     warnings.push('DI-Dive.exe GUI launcher not present in staged bundle; using script/SEA launcher fallback.');
   }
@@ -840,7 +842,7 @@ function verifyStagedBundle({ stageDir = DEFAULT_STAGE_DIR, allowMissingNative =
   }
 
   // 4. Verify core staged files exist
-  for (const rel of ['package.json', 'src/mcp-server.js', 'src/tools.js', 'ui/hud.html', 'assets/di-drive.ico']) {
+  for (const rel of ['package.json', 'src/mcp-server.js', 'src/tools.js', 'ui/hud.html', 'assets/di-dive.ico']) {
     if (!fs.existsSync(path.join(stageDir, rel))) {
       errors.push(`Missing core staged runtime file: ${rel}`);
     }
@@ -895,7 +897,7 @@ function verifyStagedBundle({ stageDir = DEFAULT_STAGE_DIR, allowMissingNative =
 function compileNodeSea(stageDir) {
   const seaConfigPath = path.join(stageDir, 'sea-config.json');
   const blobPath = path.join(stageDir, 'sea-prep.blob');
-  const outExe = path.join(stageDir, process.platform === 'win32' ? 'di-drive-core.exe' : 'di-drive-core');
+  const outExe = path.join(stageDir, process.platform === 'win32' ? 'di-dive-core.exe' : 'di-dive-core');
   try {
     execFileSync(process.execPath, ['--experimental-sea-config', seaConfigPath], {
       cwd: stageDir,

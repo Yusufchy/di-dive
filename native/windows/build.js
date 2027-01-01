@@ -3,7 +3,7 @@
 
 /**
  * Compiles:
- *   1. `native/windows/DiDriveNative.cs` -> `native/windows/bin/di-drive-native.exe` (Win64 UIA/Win32 daemon)
+ *   1. `native/windows/DiDriveNative.cs` -> `native/windows/bin/di-dive-native.exe` (Win64 UIA/Win32 daemon)
  *   2. `native/windows/DiDiveLauncher.cs` -> `native/windows/bin/DI-Dive.exe` (Win64 GUI launcher, /target:winexe)
  * using Windows built-in .NET Framework 4.x `csc.exe`. Zero external SDK downloads required on Windows 10 / 11!
  */
@@ -17,12 +17,12 @@ const NATIVE_DIR = __dirname;
 const SRC_FILE = path.join(NATIVE_DIR, 'DiDriveNative.cs');
 const LAUNCHER_SRC_FILE = path.join(NATIVE_DIR, 'DiDiveLauncher.cs');
 const BIN_DIR = path.join(NATIVE_DIR, 'bin');
-const OUT_EXE = path.join(BIN_DIR, 'di-drive-native.exe');
+const OUT_EXE = path.join(BIN_DIR, 'di-dive-native.exe');
 const EXE_FILE = OUT_EXE;
-const HASH_FILE = path.join(BIN_DIR, 'di-drive-native.sha256');
+const HASH_FILE = path.join(BIN_DIR, 'di-dive-native.sha256');
 const LAUNCHER_EXE = path.join(BIN_DIR, 'DI-Dive.exe');
 const LAUNCHER_HASH_FILE = path.join(BIN_DIR, 'DI-Dive.sha256');
-const ICON_FILE = path.resolve(NATIVE_DIR, '..', '..', 'assets', 'di-drive.ico');
+const ICON_FILE = path.resolve(NATIVE_DIR, '..', '..', 'assets', 'di-dive.ico');
 
 const NET4_ROOT = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319';
 const CSC_PATH = path.join(NET4_ROOT, 'csc.exe');
@@ -92,8 +92,8 @@ function ensureNativeBuilt({ force = false, quiet = false } = {}) {
   }
 
   fs.mkdirSync(BIN_DIR, { recursive: true });
-  const TMP_EXE = path.join(BIN_DIR, `di-drive-native.tmp.${process.pid}.exe`);
-  const PREV_EXE = path.join(BIN_DIR, 'di-drive-native.prev.exe');
+  const TMP_EXE = path.join(BIN_DIR, `di-dive-native.tmp.${process.pid}.exe`);
+  const PREV_EXE = path.join(BIN_DIR, 'di-dive-native.prev.exe');
   const args = [
     '/nologo',
     '/optimize+',
@@ -116,13 +116,13 @@ function ensureNativeBuilt({ force = false, quiet = false } = {}) {
     tmpExe: TMP_EXE,
     outExe: EXE_FILE,
     prevExe: PREV_EXE,
-    prevBaseName: 'di-drive-native',
+    prevBaseName: 'di-dive-native',
     quiet
   });
 
   fs.writeFileSync(HASH_FILE, `${srcHash}\n`, 'utf8');
   const sizeKb = Math.round(fs.statSync(EXE_FILE).size / 1024);
-  if (!quiet) console.log(`✔ Compiled DI Drive Win64 Native Engine: ${EXE_FILE} (${sizeKb} KB)`);
+  if (!quiet) console.log(`✔ Compiled DI Dive Win64 Native Engine: ${EXE_FILE} (${sizeKb} KB)`);
   return EXE_FILE;
 }
 

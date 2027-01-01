@@ -477,8 +477,9 @@ describe('Pillar A (300): Virtual Pointer (di-dive-vptr-1) & Zero-Physical-Mouse
       mockNative.setActiveWindow({ hwnd: 9900 + idx, title: sw.title, processName: sw.proc, pid: 9900 + idx, isForeground: true });
       await assert.rejects(
         () => hub.executeTool('desktop_click', { x: 400, y: 300 }),
-        /Sensitive Window Auto-Pause/i
+        check.globalPause ? /Sensitive Window Auto-Pause/i : /Sensitive Window Blocked/i
       );
+      assert.equal(hub.paused, check.globalPause);
       await hub.executeTool('desktop_safety', { action: 'resume' });
       mockNative.setActiveWindow({ hwnd: 101, title: 'Workspace - Antigravity', processName: 'Antigravity', pid: 4200, isForeground: true });
     });

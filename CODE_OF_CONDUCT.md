@@ -13,4 +13,4 @@ We pledge to make participation in the **DI Dive** open-source community a haras
 
 ## Enforcement
 
-Project maintainers — **[Yusuf Chowdhury](https://digitalintelligence.review/about#yusuf-chowdury)** and **[Digital Intelligence Review](https://digitalintelligence.review/didive)** — may review, edit, or remove comments, issues, commits, or pull requests that violate this Code of Conduct.
+Project maintainers — **[Yusuf Chowdury](https://digitalintelligence.review/about#yusuf-chowdury)** and **[Digital Intelligence Review](https://digitalintelligence.review/didive)** — may review, edit, or remove comments, issues, commits, or pull requests that violate this Code of Conduct.

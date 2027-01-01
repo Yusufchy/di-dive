@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a bug or reliability issue in DI Dive (di-drive)
+description: Report a bug or reliability issue in DI Dive
 title: "[Bug]: "
 labels: [ bug ]
 body:

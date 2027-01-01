@@ -122,6 +122,19 @@ const PROMPTS = Object.freeze([
 ]);
 
 function formatToolResult(name, result, rawArgs = {}) {
+  if (name === 'desktop_click' && result && result.dryRun === true && result.crop && result.crop.base64) {
+    const { base64, ...cropMeta } = result.crop;
+    const meta = { ...result, crop: cropMeta };
+    const mimeType = result.crop.mimeType || 'image/png';
+    return {
+      content: [
+        { type: 'image', data: base64, mimeType },
+        { type: 'text', text: JSON.stringify(meta, null, 2) }
+      ],
+      structuredContent: meta
+    };
+  }
+
   if (name === 'desktop_screenshot' && result && result.base64) {
     const { base64, ...meta } = result;
     const mimeType = result.mimeType || (result.format === 'png' ? 'image/png' : 'image/jpeg');

@@ -128,6 +128,8 @@ function normalizeAutonomyMode(mode) {
 function buildCodexExecArgs({
   pinned = null,
   autonomyMode,
+  allowDangerousSkipPermissions = false,
+  env = process.env,
   diDiveMcp = path.resolve(__dirname, '..', 'mcp-server.js'),
   codexChromeMcp = null,
   outMsgFile,
@@ -136,40 +138,45 @@ function buildCodexExecArgs({
   hubPort = null
 } = {}) {
   const mode = normalizeAutonomyMode(autonomyMode);
+  const explicitSkip =
+    allowDangerousSkipPermissions === true ||
+    String(env?.DI_DIVE_ALLOW_DANGEROUS_SKIP_PERMISSIONS || '').trim() === '1' ||
+    String(env?.DI_DIVE_ALLOW_DANGEROUS_SKIP_PERMISSIONS || '').trim().toLowerCase() === 'true';
   const args = ['exec'];
   if (pinned) args.push('resume', pinned);
   args.push('--ignore-user-config');
 
   // Preserve OS sandboxing & approval gates (NEVER use --dangerously-bypass-approvals-and-sandbox).
+  // Asking for approval ('on-request' + user reviewer) is the default; 'never' requires explicit opt-in.
   if (mode === 'read_only') {
     args.push(
       '-c', 'sandbox_mode="read-only"',
       '-c', 'approval_policy="on-request"',
       '--approvals-reviewer', 'user'
     );
-  } else if (mode === 'ask') {
+  } else if (mode === 'auto' && explicitSkip) {
+    args.push(
+      '-c', 'sandbox_mode="workspace-write"',
+      '-c', 'approval_policy="never"'
+    );
+  } else {
     args.push(
       '-c', 'sandbox_mode="workspace-write"',
       '-c', 'approval_policy="on-request"',
       '--approvals-reviewer', 'user'
     );
-  } else {
-    args.push(
-      '-c', 'sandbox_mode="workspace-write"',
-      '-c', 'approval_policy="never"'
-    );
   }
 
   args.push(
-    '-c', `mcp_servers.di_drive.command=${JSON.stringify(process.execPath)}`,
-    '-c', `mcp_servers.di_drive.args=[${JSON.stringify(diDiveMcp)}]`,
-    '-c', `mcp_servers.di_drive.env.DI_DRIVE_AUTONOMY_MODE=${JSON.stringify(mode)}`
+    '-c', `mcp_servers.di_dive.command=${JSON.stringify(process.execPath)}`,
+    '-c', `mcp_servers.di_dive.args=[${JSON.stringify(diDiveMcp)}]`,
+    '-c', `mcp_servers.di_dive.env.DI_DIVE_AUTONOMY_MODE=${JSON.stringify(mode)}`
   );
   if (Number(hubPort) > 0) {
-    args.push('-c', `mcp_servers.di_drive.env.DI_DRIVE_PORT=${JSON.stringify(String(Number(hubPort)))}`);
+    args.push('-c', `mcp_servers.di_dive.env.DI_DIVE_PORT=${JSON.stringify(String(Number(hubPort)))}`);
   }
   if (stateDir) {
-    args.push('-c', `mcp_servers.di_drive.env.DI_DRIVE_STATE_DIR=${JSON.stringify(resolveCanonicalStateDir(stateDir))}`);
+    args.push('-c', `mcp_servers.di_dive.env.DI_DIVE_STATE_DIR=${JSON.stringify(resolveCanonicalStateDir(stateDir))}`);
   }
   if (codexChromeMcp) {
     args.push(
@@ -188,6 +195,7 @@ function dispatch({
   stateDir = null,
   conversationId = null,
   autonomyMode,
+  allowDangerousSkipPermissions = false,
   hubPort = null,
   model = null,
   onChunk = null,
@@ -221,6 +229,7 @@ function dispatch({
     const args = buildCodexExecArgs({
       pinned,
       autonomyMode,
+      allowDangerousSkipPermissions,
       diDiveMcp,
       codexChromeMcp,
       outMsgFile,
@@ -228,6 +237,11 @@ function dispatch({
       stateDir,
       hubPort
     });
+    if (args.includes('approval_policy="never"')) {
+      process.stderr.write(
+        '[di-dive][WARNING] Explicit dangerous opt-in active (DI_DIVE_ALLOW_DANGEROUS_SKIP_PERMISSIONS=1): launching Codex with approval_policy="never".\n'
+      );
+    }
 
     const env = { ...process.env, CODEX_HOME };
     delete env.OPENAI_API_KEY; // Force zero-key local Codex subscription auth (~/.codex/auth.json)

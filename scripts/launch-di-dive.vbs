@@ -2,5 +2,5 @@
 Option Explicit
 Dim shell, cmd
 Set shell = CreateObject("WScript.Shell")
-cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & "D:\workspace\di-dive\scripts\launch-di-drive.ps1" & """"
+cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & "D:\workspace\di-dive\scripts\launch-di-dive.ps1" & """"
 shell.Run cmd, 0, False

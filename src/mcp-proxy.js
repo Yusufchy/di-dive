@@ -4,13 +4,13 @@
  * DI Dive — Authenticated Loopback Shared-Hub MCP Proxy (`src/mcp-proxy.js`).
  * Zero external dependencies — pure Node.js (>= 18).
  *
- * Prevents multi-client split-brain and duplicate `di-drive-native.exe` daemons when
+ * Prevents multi-client split-brain and duplicate `di-dive-native.exe` daemons when
  * multiple MCP clients (Claude Code, Antigravity, DeepSeek, Codex, VS Code, Windsurf)
  * connect simultaneously over stdio:
  *   - Discovers a compatible running local DI Dive Hub on `127.0.0.1:<port>` via `/health`.
  *   - Reads the existing Bearer token STRICTLY READ-ONLY (`readHubTokenReadOnly`) — NEVER generates new credentials.
  *   - Forwards `tools/call` and `resources/read` over Bearer-authenticated loopback `POST /mcp`.
- *   - Enforces any stricter client-side `DI_DRIVE_AUTONOMY_MODE` (`read_only` / `ask`) BEFORE forwarding,
+ *   - Enforces any stricter client-side `DI_DIVE_AUTONOMY_MODE` (`read_only` / `ask`) BEFORE forwarding,
  *     so a restricted client can never escalate privileges through a shared `auto` hub.
  *   - Fails closed on HTTP 401/403 authentication errors (never silently bypasses auth).
  */
@@ -20,6 +20,8 @@ const {
   HUB_PORT,
   STATE_DIR,
   SERVICE_NAME,
+  isKnownServiceName,
+  getDiDiveEnv,
   readPackageVersion,
   readHubTokenReadOnly
 } = require('./config');
@@ -74,11 +76,14 @@ async function probeCompatibleSharedHub({
       return { eligible: false, reason: 'hub_offline', running: false, compatible: false, tokenPresent: Boolean(token) };
     }
     const health = await resp.json();
-    if (!health || !health.ok || health.service !== SERVICE_NAME) {
+    if (!health || !health.ok || !isKnownServiceName(health.service)) {
       return { eligible: false, reason: 'not_didive_service', running: false, compatible: false, tokenPresent: Boolean(token) };
     }
+    const runningService = String(health.service || '').trim();
+    const mixedServiceName = runningService !== SERVICE_NAME;
     const runningVersion = typeof health.version === 'string' ? health.version.trim() : null;
     const compatible = Boolean(
+      !mixedServiceName &&
       runningVersion &&
       runningVersion === localVersion &&
       health.runtimeCompatible !== false &&
@@ -90,6 +95,9 @@ async function probeCompatibleSharedHub({
         reason: 'version_mismatch',
         running: true,
         compatible: false,
+        mixedServiceName,
+        runningService,
+        expectedService: SERVICE_NAME,
         runningVersion,
         expectedVersion: localVersion,
         tokenPresent: Boolean(token),
@@ -131,7 +139,7 @@ function createSharedHubProxy({
   port = HUB_PORT,
   stateDir = STATE_DIR,
   expectedVersion = null,
-  clientAutonomyMode = process.env.DI_DRIVE_AUTONOMY_MODE || null,
+  clientAutonomyMode = getDiDiveEnv('AUTONOMY_MODE', { fallback: null }),
   clientLabel = 'stdio-mcp',
   fetchImpl = globalThis.fetch
 } = {}) {

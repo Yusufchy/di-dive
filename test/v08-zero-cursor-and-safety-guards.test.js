@@ -167,40 +167,49 @@ describe('v0.8.0 Zero-Physical-Mouse, Verification, Targeting, Safety & Child-Se
     }
   });
 
-  it('records rich pauseDetails (window title + rule), triggers notification, blocks MCP agent resume with HUMAN_RESUME_REQUIRED, and preserves payment safety rule', async () => {
+  it('refuses payment title per-call without global pause, while password manager triggers rich global pauseDetails + notification + HUMAN_RESUME_REQUIRED', async () => {
     const dir = makeTmpDir('di-dive-v08-safety-');
     const prevNodeEnv = process.env.NODE_ENV;
     const prevNoNotify = process.env.DI_DRIVE_NO_NOTIFY;
     process.env.NODE_ENV = 'development';
     delete process.env.DI_DRIVE_NO_NOTIFY;
+    let activeWin = { hwnd: 7777, title: 'DIR Stripe billing activation and cutover — Claude', processName: 'claude', isForeground: true };
     const native = makeNativeMock(async (method) => {
-      if (method === 'get_active_window') {
-        return { hwnd: 7777, title: 'DIR Stripe billing activation and cutover — Claude', processName: 'claude', isForeground: true };
-      }
+      if (method === 'get_active_window') return activeWin;
+      if (method === 'list_windows') return { count: 1, windows: [activeWin] };
       return undefined;
     });
     const hub = new DiDriveHub({ port: 0, stateDir: dir, nativeBridge: native, antigravityHostEnabled: false });
     try {
-      // Sensitive payment rule remains intact pending owner decision
-      const check = checkWindowSafety({ title: 'DIR Stripe billing activation and cutover — Claude', processName: 'claude' });
+      // Payment title refuses ONLY that call (no global pause)
+      const check = checkWindowSafety(activeWin);
       assert.equal(check.blocked, true);
       assert.equal(check.matchedPattern, 'payment_checkout');
+      assert.equal(check.globalPause, false);
 
+      await assert.rejects(
+        () => hub.executeTool('desktop_click', { x: 200, y: 200 }),
+        /Sensitive Window Blocked/i
+      );
+      assert.equal(hub.paused, false);
+
+      // Password manager triggers GLOBAL pause + rich pauseDetails + Windows notification + HUMAN_RESUME_REQUIRED
+      activeWin = { hwnd: 8888, title: '1Password — Personal Vault', processName: '1Password', isForeground: true };
       await assert.rejects(
         () => hub.executeTool('desktop_click', { x: 200, y: 200 }),
         /Sensitive Window Auto-Pause/i
       );
       assert.equal(hub.paused, true);
-      assert.equal(hub.pauseDetails.ruleId, 'payment_checkout');
-      assert.equal(hub.pauseDetails.category, 'banking_payment');
-      assert.equal(hub.pauseDetails.windowTitle, 'DIR Stripe billing activation and cutover — Claude');
-      assert.equal(hub.pauseDetails.processName, 'claude');
+      assert.equal(hub.pauseDetails.ruleId, '1password');
+      assert.equal(hub.pauseDetails.category, 'password_manager');
+      assert.equal(hub.pauseDetails.windowTitle, '1Password — Personal Vault');
+      assert.equal(hub.pauseDetails.processName, '1Password');
 
       // Native Windows notification must have been dispatched
       const notifyCall = native.calls.find((c) => c.method === 'notify');
       assert.ok(notifyCall, 'Windows notification must be dispatched on safety pause');
-      assert.match(notifyCall.params.title, /payment_checkout/);
-      assert.match(notifyCall.params.message, /DIR Stripe billing/);
+      assert.match(notifyCall.params.title, /1password/);
+      assert.match(notifyCall.params.message, /1Password/);
 
       // MCP agent caller CANNOT resume itself!
       await assert.rejects(

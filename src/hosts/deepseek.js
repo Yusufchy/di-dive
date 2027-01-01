@@ -133,9 +133,21 @@ function normalizeAutonomyMode(mode) {
   return normalizeAutonomyModeFailClosed(mode, 'read_only');
 }
 
-function buildDeepSeekExecArgs({ cliJs, patchFile, pinned = null, autonomyMode } = {}) {
+function buildDeepSeekExecArgs({
+  cliJs,
+  patchFile,
+  pinned = null,
+  autonomyMode,
+  allowDangerousSkipPermissions = false,
+  env = process.env
+} = {}) {
   const mode = normalizeAutonomyMode(autonomyMode);
-  const approval = mode === 'read_only' || mode === 'ask' ? 'ask' : 'never';
+  const explicitSkip =
+    allowDangerousSkipPermissions === true ||
+    String(env?.DI_DIVE_ALLOW_DANGEROUS_SKIP_PERMISSIONS || '').trim() === '1' ||
+    String(env?.DI_DIVE_ALLOW_DANGEROUS_SKIP_PERMISSIONS || '').trim().toLowerCase() === 'true';
+  // Asking for approval ('ask') is the default across all modes; 'never' requires explicit opt-in.
+  const approval = mode === 'auto' && explicitSkip ? 'never' : 'ask';
   const args = [
     '--expose-internals',
     cliJs,
@@ -159,7 +171,7 @@ function buildHeadlessOverlayPatch(stateDir, { autonomyMode, hubPort = null } = 
     const raw = fs.readFileSync(desktopPatchPath, 'utf8');
     for (const block of raw.split(/\n(?=- )/)) {
       if (/id:\s*ui-/.test(block)) continue;
-      if (/mcp-di-drive|di-drive/.test(block)) hasDiDriveMcp = true;
+      if (/mcp-di-dive|mcp-di-drive|serverName:\s*di-d(?:iv|riv)e/.test(block)) hasDiDriveMcp = true;
       if (/mcp-deepseek-chrome/.test(block)) hasChromeMcp = true;
       if (block.trim() && !block.trim().startsWith('#')) lines.push(block.trimEnd());
     }
@@ -181,22 +193,22 @@ function buildHeadlessOverlayPatch(stateDir, { autonomyMode, hubPort = null } = 
   if (!hasDiDriveMcp) {
     lines.push(
       '- insert:',
-      '    - id: mcp-di-drive',
+      '    - id: mcp-di-dive',
       "      name: '@deepseek-ai/dsh-mcp-client'",
       '      config:',
-      '        serverName: di-drive',
+      '        serverName: di-dive',
       '        transport: stdio',
       `        command: ${JSON.stringify(process.execPath)}`,
       '        args:',
       `          - ${JSON.stringify(diDiveMcp)}`,
       '        env:',
-      `          DI_DRIVE_AUTONOMY_MODE: ${JSON.stringify(mode)}`
+      `          DI_DIVE_AUTONOMY_MODE: ${JSON.stringify(mode)}`
     );
     if (Number(hubPort) > 0) {
-      lines.push(`          DI_DRIVE_PORT: ${JSON.stringify(String(Number(hubPort)))}`);
+      lines.push(`          DI_DIVE_PORT: ${JSON.stringify(String(Number(hubPort)))}`);
     }
     if (stateDir) {
-      lines.push(`          DI_DRIVE_STATE_DIR: ${JSON.stringify(resolveCanonicalStateDir(stateDir))}`);
+      lines.push(`          DI_DIVE_STATE_DIR: ${JSON.stringify(resolveCanonicalStateDir(stateDir))}`);
     }
   }
 
@@ -232,6 +244,7 @@ function dispatch({
   stateDir = null,
   conversationId = null,
   autonomyMode,
+  allowDangerousSkipPermissions = false,
   hubPort = null,
   onChunk = null,
   onDispatched = null,
@@ -252,15 +265,20 @@ function dispatch({
     const pinned = conversationId || (stateDir ? loadPinnedHostSessionId(stateDir, HOST_ID) : null);
     const beforeSessions = new Set(listRecentSessionsSorted());
     const patchFile = buildHeadlessOverlayPatch(stateDir, { autonomyMode: mode, hubPort });
-    const args = buildDeepSeekExecArgs({ cliJs: rt.cliJs, patchFile, pinned, autonomyMode: mode });
+    const args = buildDeepSeekExecArgs({ cliJs: rt.cliJs, patchFile, pinned, autonomyMode: mode, allowDangerousSkipPermissions });
+    if (args[args.indexOf('--approval-policy') + 1] === 'never') {
+      process.stderr.write(
+        '[di-dive][WARNING] Explicit dangerous opt-in active (DI_DIVE_ALLOW_DANGEROUS_SKIP_PERMISSIONS=1): launching DeepSeek Harness with --approval-policy never.\n'
+      );
+    }
 
     const childEnv = {
       ...process.env,
       ELECTRON_RUN_AS_NODE: '1',
-      DI_DRIVE_AUTONOMY_MODE: mode
+      DI_DIVE_AUTONOMY_MODE: mode
     };
-    if (Number(hubPort) > 0) childEnv.DI_DRIVE_PORT = String(Number(hubPort));
-    if (stateDir) childEnv.DI_DRIVE_STATE_DIR = resolveCanonicalStateDir(stateDir);
+    if (Number(hubPort) > 0) childEnv.DI_DIVE_PORT = String(Number(hubPort));
+    if (stateDir) childEnv.DI_DIVE_STATE_DIR = resolveCanonicalStateDir(stateDir);
 
     const child = spawn(rt.exe, args, {
       env: childEnv,

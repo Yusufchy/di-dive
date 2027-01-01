@@ -285,13 +285,14 @@ describe('v0.7 Item 2: Tier-0 Chrome Auto-CDP & Tier-1 UIA FromPoint Zero-Mouse 
       assert.equal(res2.mode, 'virtual_pointer_touch');
       assert.equal(res2.physicalMouseTouched, false);
 
-      // 3. Sensitive Chrome tab (1Password / PayPal) -> blocked BEFORE Chrome Auto-CDP ever runs!
+      // 3. Sensitive Chrome payment tab (PayPal) -> refused BEFORE Chrome Auto-CDP ever runs, without global pause!
       cdpReply = { matched: true, mode: 'chrome_cdp_auto_click' };
       mockNative.setActiveWindow({ hwnd: 999, title: 'PayPal Checkout — Payment Method - Google Chrome', processName: 'chrome', isForeground: true });
       await assert.rejects(
         () => hub.executeTool('desktop_click', { x: 500, y: 400 }),
-        /Sensitive Window Auto-Pause/i
+        /Sensitive Window Blocked/i
       );
+      assert.equal(hub.paused, false);
     } finally {
       await hub.stop();
       fs.rmSync(tmp, { recursive: true, force: true });

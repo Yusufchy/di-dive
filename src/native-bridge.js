@@ -1,5 +1,5 @@
 /**
- * Persistent Cross-Platform Native Daemon Supervisor (`di-drive-native.exe` on win32, `di-drive-macos` on darwin).
+ * Persistent Cross-Platform Native Daemon Supervisor (`di-dive-native.exe` on win32, `di-dive-macos` on darwin).
  * Zero external dependencies — pure Node.js (>= 18).
  *
  * Wire protocol (UTF-8 newline-delimited JSON over stdio):
@@ -15,6 +15,7 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { spawn } = require('node:child_process');
 const readline = require('node:readline');
+const { getDiDiveEnv } = require('./config');
 
 const DEFAULT_CALL_TIMEOUT_MS = 15000;
 const MAX_CALL_TIMEOUT_MS = 90000;
@@ -36,21 +37,25 @@ function detectDeploymentMode({ platform = process.platform, projectRoot = PROJE
     }
   } catch (_e) {}
 
-  const envInstalled = String(env?.DI_DRIVE_DEPLOYMENT_MODE || '').trim().toLowerCase() === 'installed';
+  const envInstalled = String(getDiDiveEnv('DEPLOYMENT_MODE', { env, fallback: '' }) || '').trim().toLowerCase() === 'installed';
 
   let sourcePath = null;
   let prebuiltCandidates = [];
   if (platform === 'win32') {
     sourcePath = path.join(root, 'native', 'windows', 'DiDriveNative.cs');
     prebuiltCandidates = [
-      env?.DI_DRIVE_NATIVE_EXE,
+      getDiDiveEnv('NATIVE_EXE', { env, fallback: '' }),
+      path.join(root, 'native', 'windows', 'bin', 'di-dive-native.exe'),
+      path.join(root, 'di-dive-native.exe'),
       path.join(root, 'native', 'windows', 'bin', 'di-drive-native.exe'),
       path.join(root, 'di-drive-native.exe')
     ].filter(Boolean);
   } else if (platform === 'darwin') {
     sourcePath = path.join(root, 'native', 'macos', 'DiDriveMac.swift');
     prebuiltCandidates = [
-      env?.DI_DRIVE_NATIVE_MACOS,
+      getDiDiveEnv('NATIVE_MACOS', { env, fallback: '' }),
+      path.join(root, 'native', 'macos', 'bin', 'di-dive-macos'),
+      path.join(root, 'di-dive-macos'),
       path.join(root, 'native', 'macos', 'bin', 'di-drive-macos'),
       path.join(root, 'di-drive-macos')
     ].filter(Boolean);
@@ -88,21 +93,21 @@ function resolveNativePlatformBuilder(platform = process.platform) {
   if (platform === 'win32') {
     return {
       platform: 'win32',
-      binaryName: 'di-drive-native.exe',
-      hashFileName: 'di-drive-native.sha256',
+      binaryName: 'di-dive-native.exe',
+      hashFileName: 'di-dive-native.sha256',
       ensureBuilt: (opts) => require('../native/windows/build').ensureNativeBuilt(opts)
     };
   }
   if (platform === 'darwin') {
     return {
       platform: 'darwin',
-      binaryName: 'di-drive-macos',
-      hashFileName: 'di-drive-macos.sha256',
+      binaryName: 'di-dive-macos',
+      hashFileName: 'di-dive-macos.sha256',
       ensureBuilt: (opts) => require('../native/macos/build').ensureMacNativeBuilt(opts)
     };
   }
   throw new Error(
-    `Unsupported native desktop platform "${platform}". DI Drive native daemon supports win32 and darwin.`
+    `Unsupported native desktop platform "${platform}". DI Dive native daemon supports win32 and darwin.`
   );
 }
 
@@ -145,12 +150,12 @@ class NativeBridge extends EventEmitter {
   _getBinaryName() {
     if (this._platformInfo) return this._platformInfo.binaryName;
     if (this.exePath) return path.basename(this.exePath);
-    return 'di-drive-native';
+    return 'di-dive-native';
   }
 
   _getHashFileName() {
     if (this._platformInfo) return this._platformInfo.hashFileName;
-    return this.platform === 'darwin' ? 'di-drive-macos.sha256' : 'di-drive-native.sha256';
+    return this.platform === 'darwin' ? 'di-dive-macos.sha256' : 'di-dive-native.sha256';
   }
 
   _readBinaryHashFile() {
@@ -215,12 +220,14 @@ class NativeBridge extends EventEmitter {
   _spawnAndAwaitReady() {
     return new Promise((resolve, reject) => {
       let binaryPath = this.exePath;
-      if (!binaryPath && this.platform === 'darwin' && process.env.DI_DRIVE_NATIVE_MACOS && fs.existsSync(process.env.DI_DRIVE_NATIVE_MACOS)) {
-        binaryPath = process.env.DI_DRIVE_NATIVE_MACOS;
+      const envMac = getDiDiveEnv('NATIVE_MACOS', { fallback: '' });
+      const envWin = getDiDiveEnv('NATIVE_EXE', { fallback: '' });
+      if (!binaryPath && this.platform === 'darwin' && envMac && fs.existsSync(envMac)) {
+        binaryPath = envMac;
         this.exePath = binaryPath;
       }
-      if (!binaryPath && this.platform === 'win32' && process.env.DI_DRIVE_NATIVE_EXE && fs.existsSync(process.env.DI_DRIVE_NATIVE_EXE)) {
-        binaryPath = process.env.DI_DRIVE_NATIVE_EXE;
+      if (!binaryPath && this.platform === 'win32' && envWin && fs.existsSync(envWin)) {
+        binaryPath = envWin;
         this.exePath = binaryPath;
       }
       if (!binaryPath) {
@@ -258,7 +265,7 @@ class NativeBridge extends EventEmitter {
 
       const childEnv = { ...process.env };
       if (this.stateDir) {
-        childEnv.DI_DRIVE_STATE_DIR = this.stateDir;
+        childEnv.DI_DIVE_STATE_DIR = this.stateDir;
       }
       const proc = spawn(binaryPath, [], {
         stdio: ['pipe', 'pipe', 'pipe'],

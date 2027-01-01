@@ -323,7 +323,7 @@ describe('Zero-Key Multi-Host & Single-Pass Voice Suite (2026-12-29-zero-key-v4)
 
   it('preserves zero-key-v4 revision alignment across hub, HUD, and launcher scripts', () => {
     const html = fs.readFileSync(path.join(__dirname, '../ui/hud.html'), 'utf8');
-    const ps1 = fs.readFileSync(path.join(__dirname, '../scripts/launch-di-drive.ps1'), 'utf8');
+    const ps1 = fs.readFileSync(path.join(__dirname, '../scripts/launch-di-dive.ps1'), 'utf8');
     const hubSrc = fs.readFileSync(path.join(__dirname, '../src/hub.js'), 'utf8');
     const pySrc = fs.readFileSync(path.join(__dirname, '../native/voice-engine.py'), 'utf8');
 

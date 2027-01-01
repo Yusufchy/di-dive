@@ -1,11 +1,11 @@
 ---
-name: di-drive-control
-description: Control the user's Windows desktop safely and deterministically using DI Dive's (package `di-drive`) 4-Tier hybrid MCP engine (Chrome CDP federation, native Windows UI Automation, 8x8 delta-diff screenshots + auto backgroundCapture + selective Gemini 4 Neon vision fallback, and Skydive-grade click-through visual overlays).
+name: di-dive-control
+description: Control the user's Windows desktop safely and deterministically using DI Dive's (package `di-dive`) 4-Tier hybrid MCP engine (Chrome CDP federation, native Windows UI Automation, 8x8 delta-diff screenshots + auto backgroundCapture + selective Gemini 4 Neon vision fallback, and Skydive-grade click-through visual overlays).
 ---
 
 # DI Dive — 4-Tier Desktop Control Playbook
 
-**DI Dive** (package/folder: `di-drive`, by Digital Intelligence Review / VionixAI) is the open-source, local-first alternative to ChatGPT Skydive. It exposes 27 native desktop MCP tools (`desktop_*`) over stdio and loopback HTTP (`http://127.0.0.1:17420`). Always operate at the **lowest sufficient tier** to achieve 10–35 ms latency, ~90% fewer tokens than screenshot loops, and zero cursor hijacking.
+**DI Dive** (package: `di-dive`, by Digital Intelligence Review / VionixAI) is the open-source, local-first alternative to ChatGPT Skydive. It exposes 27 native desktop MCP tools (`desktop_*`) over stdio and loopback HTTP (`http://127.0.0.1:17420`). Always operate at the **lowest sufficient tier** to achieve 10–35 ms latency, ~90% fewer tokens than screenshot loops, and zero cursor hijacking.
 
 ---
 
@@ -36,7 +36,7 @@ description: Control the user's Windows desktop safely and deterministically usi
    - Only fall back to `desktop_click` (preferring `ref` over raw `x, y`), `desktop_type`, `desktop_hotkey`, `desktop_drag`, or `desktop_scroll` when a control does not expose UIA patterns.
 5. **Tier-1.5 Deterministic Rich-Editor & File-Dialog Primitives (Tools #23 & #24)**:
    - **Tool #23 — `desktop_smart_paste`**: Atomic rich-editor paste (`Backup -> Set -> Paste -> Verify -> Restore`) for Facebook Lexical, Draft.js, ProseMirror, Slate, WhatsApp, and Unicode multi-line text (`{ text, targetRef?, x?, y?, hwnd?, titleContains?, processName?, clearFirst?, submit?, restoreClipboard: true, confirmHighRisk? }`). Always restores the user's prior Windows clipboard in `finally`.
-   - **Tool #24 — `desktop_select_file`**: Native Win32 `#32770` Common File Dialog automation (`{ filePath, dialogTitleContains?, confirm?, confirmHighRisk? }`) using UIA `AutomationId="1148"` (`File name:`) and `AutomationId="1"` (`Open`/`Save`). Protected by `checkPathSafety` — hard-blocks `.ssh`, `.aws`, `.env`, Chrome `Login Data`/`Cookies`, and `.di-drive/token`.
+   - **Tool #24 — `desktop_select_file`**: Native Win32 `#32770` Common File Dialog automation (`{ filePath, dialogTitleContains?, confirm?, confirmHighRisk? }`) using UIA `AutomationId="1148"` (`File name:`) and `AutomationId="1"` (`Open`/`Save`). Protected by `checkPathSafety` — hard-blocks `.ssh`, `.aws`, `.env`, Chrome `Login Data`/`Cookies`, and `.di-dive/token` (plus legacy `.di-drive/token`).
 6. **Chain & Verify**: Combine deterministic multi-step sequences into `desktop_batch_actions` (supporting optional `verifyAfter` post-conditions with bounded 1x retry) and confirm transitions with `desktop_wait_for` instead of blind sleeps.
 
 ### Tier 2 — Occlusion-Safe Delta Capture + Set-of-Marks + Resilient Vision Fallback
@@ -59,7 +59,7 @@ description: Control the user's Windows desktop safely and deterministically usi
   - **Tool #27 — `desktop_request_confirm`** (`tier_a`, read-only): Non-bypassable native physical-input-only confirmation HUD modal rejecting injected synthetic mouse/keyboard events (`dryRun: true` supported for non-blocking validation).
 - **Cross-Platform Installers & Packaging** (zero runtime npm dependencies):
   - **Windows (`win32`, zero UAC)**: `node scripts/build-sea.js --verify|--stage` → Inno Setup 6 (`installer/windows/di-dive-setup.iss`, `PrivilegesRequired=lowest`), Velopack (`installer/windows/build-velopack.ps1` with delta `.nupkg` + `RELEASES`), MSIX (`installer/windows/AppxManifest.xml`), and WinGet 1.9.0 (`packaging/winget/DigitalIntelligenceReview.DIDive.yaml`).
-  - **macOS (`darwin`, macOS 13+)**: `native/macos/build.js` compiles `DiDriveMac.swift` (`AXUIElement`, `ScreenCaptureKit`, `CGEvent.post(tap: .cghidEventTap)`, `AXIsProcessTrustedWithOptions`) into Universal2 `di-drive-macos`; `installer/macos/build-dmg.sh` packs `DI Dive.app` + `DI-Dive-Universal.dmg` (`Info.plist`, Hardened Runtime `entitlements.plist`, Sparkle 2 `appcast.xml`) alongside Homebrew Cask (`packaging/homebrew/di-dive.rb`).
+  - **macOS (`darwin`, macOS 13+)**: `native/macos/build.js` compiles `DiDriveMac.swift` (`AXUIElement`, `ScreenCaptureKit`, `CGEvent.post(tap: .cghidEventTap)`, `AXIsProcessTrustedWithOptions`) into Universal2 `di-dive-macos`; `installer/macos/build-dmg.sh` packs `DI Dive.app` + `DI-Dive-Universal.dmg` (`Info.plist`, Hardened Runtime `entitlements.plist`, Sparkle 2 `appcast.xml`) alongside Homebrew Cask (`packaging/homebrew/di-dive.rb`).
   - **CI/CD**: `.github/workflows/release-cross-platform.yml` automates tagged builds on `windows-latest` and `macos-14` with secret-guarded Azure Trusted Signing and Apple Developer ID notarization.
 
 ---

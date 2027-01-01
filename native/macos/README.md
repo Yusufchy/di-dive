@@ -33,7 +33,7 @@ Production Swift daemon (`DiDriveMac.swift`) implementing the exact same newline
 
 ## Prerequisites & TCC Permissions
 
-Users running `di-drive-macos` on macOS 13+ (14+ recommended for `SCScreenshotManager`) should grant:
+Users running `di-dive-macos` on macOS 13+ (14+ recommended for `SCScreenshotManager`) should grant:
 
 1. **Accessibility** — `x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility`
 2. **Screen Recording** — `x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture`
@@ -49,7 +49,7 @@ node native/macos/build.js
 node native/macos/build.js --force
 ```
 
-`build.js` hashes `DiDriveMac.swift`, compiles a **Universal2** (`arm64` + `x86_64`) binary with `swiftc` + `lipo -create` into `native/macos/bin/di-drive-macos` (falling back to native host architecture if a cross-arch SDK slice is missing), and caches the source SHA-256 in `native/macos/bin/di-drive-macos.sha256`.
+`build.js` hashes `DiDriveMac.swift`, compiles a **Universal2** (`arm64` + `x86_64`) binary with `swiftc` + `lipo -create` into `native/macos/bin/di-dive-macos` (falling back to native host architecture if a cross-arch SDK slice is missing), and caches the source SHA-256 in `native/macos/bin/di-dive-macos.sha256`.
 
 On Windows/Linux, `require('./native/macos/build')` is completely safe and never crashes at module load time; calling `ensureMacNativeBuilt()` directly throws a clear platform message.
 
@@ -58,7 +58,7 @@ On Windows/Linux, `require('./native/macos/build')` is completely safe and never
 ```bash
 codesign --force --options runtime --timestamp \
   --sign "Developer ID Application: <TEAM>" \
-  native/macos/bin/di-drive-macos
+  native/macos/bin/di-dive-macos
 
 # Package inside DI-Dive.app / DI-Dive-Universal.dmg, then:
 xcrun notarytool submit DI-Dive-Universal.dmg --keychain-profile "AC_NOTARY" --wait
