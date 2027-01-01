@@ -54,8 +54,18 @@ const {
   callChromeTool,
   fetchChromeTelemetry,
   sanitizeChromeFederationReport,
-  tryAutoChromeCdpClick
+  tryAutoChromeCdpClick,
+  tryAutoChromeCdpScroll,
+  tryAutoChromeCdpDrag,
+  tryAutoChromeCdpType,
+  tryAutoChromeCdpHotkey,
+  tryAutoChromeCdpInspectEditable
 } = require('./chrome-federation');
+const {
+  getChildSessionStatus,
+  launchChildSessionPip,
+  stopChildSessionPip
+} = require('./child-session');
 const { createMcpDispatcher } = require('./mcp-protocol');
 const voiceEngine = require('./voice-engine');
 const {createLiveTranscriber,transcribeOpenAI} = require('./stream-transcription');
@@ -231,6 +241,7 @@ class DiDriveHub {
 
     this.paused = false;
     this.pauseReason = '';
+    this.pauseDetails = null;
     this.killSwitchLatched = false;
     this.safetyStatePath = path.join(this.stateDir, 'safety-state.json');
     this._safetyStateMtimeMs = 0;
@@ -269,7 +280,12 @@ class DiDriveHub {
     this._hostContextStore = new HostContextStore();
     this.continuityStore = new ContinuityCheckpointStore(this.stateDir);
     this.observableNavigation = String(process.env.DI_DIVE_OBSERVABLE_NAV || '1') !== '0';
-    this.backgroundInputOnly = /^(?:1|true|background_only|virtual_pointer)$/i.test(String(process.env.DI_DIVE_BACKGROUND_INPUT_ONLY || '').trim());
+    const rawBgEnv = String(process.env.DI_DIVE_BACKGROUND_INPUT_ONLY ?? '').trim().toLowerCase();
+    const rawNoPhysEnv = String(process.env.DI_DIVE_NO_PHYSICAL_MOUSE ?? '1').trim().toLowerCase();
+    this.noPhysicalMouseDefault = rawNoPhysEnv !== '0' && rawNoPhysEnv !== 'false';
+    this.backgroundInputOnly = rawBgEnv
+      ? /^(?:1|true|background_only|virtual_pointer|no_physical_mouse)$/i.test(rawBgEnv)
+      : false;
     this.requireVirtualPointer = /^(?:1|true)$/i.test(String(process.env.DI_DIVE_REQUIRE_VIRTUAL_POINTER || '').trim());
     this.virtualPointerTapDefault = String(process.env.DI_DIVE_VIRTUAL_POINTER_TAP || '1') !== '0';
     this.virtualPointerId = 'di-dive-vptr-1';
@@ -298,7 +314,8 @@ class DiDriveHub {
       serverInfo: { name: SERVICE_NAME, version: VERSION },
       instructions: DEFAULT_INSTRUCTIONS,
       toolsetProfile: this.toolsetProfile,
-      executeTool: (name, params, timeoutMs, opts) => this.executeTool(name, params, timeoutMs, opts)
+      executeTool: (name, params, timeoutMs, opts) =>
+        this.executeTool(name, params, timeoutMs, { ...(opts || {}), callerSource: 'mcp_agent' })
     });
 
     this._server = null;
@@ -323,6 +340,8 @@ class DiDriveHub {
       if (typeof raw.paused === 'boolean') this.paused = raw.paused;
       if (typeof raw.killSwitchLatched === 'boolean') this.killSwitchLatched = raw.killSwitchLatched;
       if (typeof raw.pauseReason === 'string') this.pauseReason = raw.pauseReason;
+      if (raw.pauseDetails && typeof raw.pauseDetails === 'object') this.pauseDetails = raw.pauseDetails;
+      else if (!this.paused) this.pauseDetails = null;
       if (!preserveInitialMode && typeof raw.autonomyMode === 'string' && raw.autonomyMode.trim() !== '') {
         this.autonomyMode = normalizeAutonomyModeFailClosed(raw.autonomyMode, AUTONOMY_MODES.READ_ONLY);
       }
@@ -340,6 +359,7 @@ class DiDriveHub {
           paused: Boolean(this.paused),
           killSwitchLatched: Boolean(this.killSwitchLatched),
           pauseReason: String(this.pauseReason || ''),
+          pauseDetails: this.paused ? (this.pauseDetails || null) : null,
           autonomyMode: String(this.autonomyMode || AUTONOMY_MODES.AUTO),
           updatedAt: new Date().toISOString(),
           updatedByPid: process.pid
@@ -546,7 +566,10 @@ class DiDriveHub {
       const act = String(data?.action || '').toLowerCase();
       if (act === 'toggle_power') {
         const enable = Boolean(data?.enable);
-        this._handleSafety({ action: enable ? 'resume' : 'kill', reason: enable ? 'companion_dock_on' : 'companion_dock_off' }).catch(() => {});
+        this._handleSafety(
+          { action: enable ? 'resume' : 'kill', reason: enable ? 'companion_dock_on' : 'companion_dock_off' },
+          { callerSource: 'human_ui', humanInitiated: true }
+        ).catch(() => {});
       } else if (act === 'set_mode' && data?.mode) {
         this._handleSafety({ action: 'set_mode', mode: data.mode }).catch(() => {});
       } else if (act === 'dock_side' && (data?.side === 'left' || data?.side === 'right')) {
@@ -830,8 +853,19 @@ class DiDriveHub {
   }
 
   _recordBlockedWindow(safetyResult, toolName) {
-    this.blockedWindows.push({
+    const winTitle = String(safetyResult?.window?.title || '');
+    const procName = String(safetyResult?.window?.processName || '');
+    this.pauseDetails = {
       ts: new Date().toISOString(),
+      tool: toolName,
+      category: safetyResult.category || 'sensitive_window',
+      ruleId: safetyResult.matchedPattern || 'unknown',
+      reason: safetyResult.reason || '',
+      windowTitle: winTitle,
+      processName: procName
+    };
+    this.blockedWindows.push({
+      ts: this.pauseDetails.ts,
       tool: toolName,
       category: safetyResult.category,
       matchedPattern: safetyResult.matchedPattern,
@@ -840,6 +874,66 @@ class DiDriveHub {
     if (this.blockedWindows.length > 25) {
       this.blockedWindows.shift();
     }
+    this._persistSafetyState();
+    this._notifySafetyPause(this.pauseDetails);
+  }
+
+  _notifySafetyPause(details = {}) {
+    if (!this.native || !this.native.isReady || typeof this.native.call !== 'function') return;
+    if (process.env.DI_DRIVE_NO_NOTIFY === '1' || process.env.NODE_ENV === 'test') return;
+    const rule = `${details.category || 'safety'}:${details.ruleId || this.pauseReason || 'paused'}`;
+    const winPart = details.windowTitle ? `"${String(details.windowTitle).slice(0, 70)}"` : 'active window';
+    const procPart = details.processName ? ` [${details.processName}]` : '';
+    this.native.call(
+      'notify',
+      {
+        title: `DI Dive Paused (${rule})`,
+        message: `Triggered by ${winPart}${procPart}. Click to open HUD — human resume required.`,
+        isError: false
+      },
+      1500
+    ).catch(() => {});
+  }
+
+  async _measureCursorPos() {
+    if (!this.native || !this.native.isReady || typeof this.native.call !== 'function') return null;
+    try {
+      const p = await this.native.call('get_cursor_pos', {}, 800);
+      if (p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y))) {
+        return {
+          x: Number(p.x),
+          y: Number(p.y),
+          lastInputTimeMs: Number(p.lastInputTimeMs || 0),
+          humanMouseEventSeq: Number(p.humanMouseEventSeq || 0)
+        };
+      }
+    } catch (_e) {}
+    return null;
+  }
+
+  _buildMeasuredCursorMeta(before, after) {
+    if (!before || !after) {
+      return {
+        cursorMeasured: false,
+        physicalMouseTouched: false,
+        pointerMoved: false,
+        cursorDeltaPx: 0
+      };
+    }
+    const dx = after.x - before.x;
+    const dy = after.y - before.y;
+    const deltaPx = Math.round(Math.hypot(dx, dy) * 100) / 100;
+    const userMoved = after.humanMouseEventSeq > before.humanMouseEventSeq;
+    const touched = deltaPx > 0 && !userMoved;
+    return {
+      cursorMeasured: true,
+      cursorBefore: { x: before.x, y: before.y },
+      cursorAfter: { x: after.x, y: after.y },
+      cursorDeltaPx: deltaPx,
+      userInputDetected: userMoved,
+      physicalMouseTouched: touched,
+      pointerMoved: touched
+    };
   }
 
   _recordProvenance({
@@ -1250,9 +1344,13 @@ class DiDriveHub {
     return {
       paused: this.paused,
       pauseReason: this.pauseReason,
+      pauseDetails: this.paused ? this.pauseDetails : null,
       killSwitchLatched: this.killSwitchLatched,
       autonomyMode: this.autonomyMode,
-      inputMode: this.backgroundInputOnly ? (this.requireVirtualPointer ? 'virtual_pointer' : 'background_only') : 'physical_allowed',
+      inputMode: this.backgroundInputOnly
+        ? (this.requireVirtualPointer ? 'virtual_pointer' : 'background_only')
+        : (this.noPhysicalMouseDefault ? 'no_physical_mouse' : 'physical_allowed'),
+      noPhysicalMouseDefault: Boolean(this.noPhysicalMouseDefault),
       backgroundInputOnly: Boolean(this.backgroundInputOnly),
       requireVirtualPointer: Boolean(this.requireVirtualPointer),
       virtualPointer: {
@@ -1484,8 +1582,12 @@ class DiDriveHub {
 
         // Gate 1: Pause latch blocks all write operations
         if (this.paused && write && name !== 'desktop_safety') {
+          const pd = this.pauseDetails;
+          const detailSuffix = pd && pd.windowTitle
+            ? ` [rule=${pd.category || 'safety'}:${pd.ruleId || this.pauseReason}, window="${pd.windowTitle}"${pd.processName ? ` (${pd.processName})` : ''}]`
+            : '';
           throw new Error(
-            `DI Drive is currently PAUSED (${this.pauseReason || 'manual_pause'}). Resume via desktop_safety(action="resume") or the Command HUD.`
+            `DI Drive is currently PAUSED (${this.pauseReason || 'manual_pause'})${detailSuffix}. Only a human can resume via the DI Dive HUD or Companion Dock.`
           );
         }
 
@@ -1671,8 +1773,15 @@ class DiDriveHub {
           companionUrl: `http://${this.host}:${effectiveHudPort}/companion`,
           paused: this.paused,
           pauseReason: this.pauseReason,
+          pauseDetails: this.paused ? this.pauseDetails : null,
           killSwitchLatched: this.killSwitchLatched,
           autonomyMode: this.autonomyMode,
+          inputMode: this.backgroundInputOnly
+            ? (this.requireVirtualPointer ? 'virtual_pointer' : 'background_only')
+            : (this.noPhysicalMouseDefault ? 'no_physical_mouse' : 'physical_allowed'),
+          noPhysicalMouseDefault: Boolean(this.noPhysicalMouseDefault),
+          overlayExcludeFromCapture: Boolean(ping?.overlayExcludeFromCapture),
+          touchAllowList: Array.isArray(ping?.touchAllowList) ? ping.touchAllowList : [],
           killSwitchHotkey: 'Ctrl+Alt+Shift+P',
           nativeReady: Boolean(ping),
           nativePid: ping?.pid || this.native.pid || null,
@@ -1808,7 +1917,13 @@ class DiDriveHub {
         return this.native.call('find_elements', params, timeoutMs);
 
       case 'desktop_invoke': {
-        const bgOnly = Boolean(this.backgroundInputOnly || params.noPhysicalMouse || params.backgroundOnly);
+        const physicalRequested = params.physicalMouse === true;
+        const bgOnly = Boolean(
+          (!physicalRequested && this.noPhysicalMouseDefault) ||
+          this.backgroundInputOnly ||
+          params.noPhysicalMouse ||
+          params.backgroundOnly
+        );
         const reqVPtr = Boolean(this.requireVirtualPointer || params.requireVirtualPointer);
         if (reqVPtr && (!this.native || !this.native.isReady)) {
           throw Object.assign(
@@ -1818,6 +1933,7 @@ class DiDriveHub {
         }
         const invParams = {
           movePointer: false,
+          fallbackClick: false,
           ...params,
           ...(reqVPtr ? { requireVirtualPointer: true } : {}),
           ...(bgOnly ? { noPhysicalMouse: true, backgroundOnly: true, fallbackClick: false, movePointer: false } : {})
@@ -1829,6 +1945,9 @@ class DiDriveHub {
           if (/VIRTUAL_POINTER_REQUIRED/i.test(msg)) {
             throw Object.assign(new Error(msg), { errorCode: 'VIRTUAL_POINTER_REQUIRED' });
           }
+          if (/NO_BACKGROUND_PATH/i.test(msg)) {
+            throw Object.assign(new Error(msg), { errorCode: 'NO_BACKGROUND_PATH' });
+          }
           if (/PHYSICAL_MOUSE_REQUIRED/i.test(msg)) {
             throw Object.assign(new Error(msg), { errorCode: 'PHYSICAL_MOUSE_REQUIRED' });
           }
@@ -1837,7 +1956,13 @@ class DiDriveHub {
       }
 
       case 'desktop_set_value': {
-        const bgOnly = Boolean(this.backgroundInputOnly || params.noPhysicalMouse || params.backgroundOnly);
+        const physicalRequested = params.physicalMouse === true;
+        const bgOnly = Boolean(
+          (!physicalRequested && this.noPhysicalMouseDefault) ||
+          this.backgroundInputOnly ||
+          params.noPhysicalMouse ||
+          params.backgroundOnly
+        );
         const reqVPtr = Boolean(this.requireVirtualPointer || params.requireVirtualPointer);
         if (reqVPtr && (!this.native || !this.native.isReady)) {
           throw Object.assign(
@@ -1858,6 +1983,9 @@ class DiDriveHub {
           if (/VIRTUAL_POINTER_REQUIRED/i.test(msg)) {
             throw Object.assign(new Error(msg), { errorCode: 'VIRTUAL_POINTER_REQUIRED' });
           }
+          if (/NO_BACKGROUND_PATH/i.test(msg)) {
+            throw Object.assign(new Error(msg), { errorCode: 'NO_BACKGROUND_PATH' });
+          }
           if (/PHYSICAL_MOUSE_REQUIRED/i.test(msg)) {
             throw Object.assign(new Error(msg), { errorCode: 'PHYSICAL_MOUSE_REQUIRED' });
           }
@@ -1873,13 +2001,93 @@ class DiDriveHub {
         );
         const isVirtualPointerMode = Boolean(this.requireVirtualPointer && this.backgroundInputOnly && !params.noPhysicalMouse && !params.backgroundOnly);
         const reqVPtr = Boolean(this.requireVirtualPointer || params.requireVirtualPointer);
+        const physicalExplicit = params.physicalMouse === true && !strictBgOnly;
+        const noPhysical = !physicalExplicit && (this.noPhysicalMouseDefault || this.backgroundInputOnly || Boolean(params.noPhysicalMouse) || Boolean(params.backgroundOnly));
+        const button = String(params.button || 'left').toLowerCase();
+        const clickCount = Math.max(1, Math.min(3, Number(params.clicks ?? (params.doubleClick ? 2 : 1)) || 1));
+
         if (reqVPtr && (!this.native || !this.native.isReady)) {
           throw Object.assign(
             new Error(`[VIRTUAL_POINTER_REQUIRED] DI Dive cannot execute without its own identified, visible virtual mouse pointer (${this.virtualPointerId}).`),
             { errorCode: 'VIRTUAL_POINTER_REQUIRED' }
           );
         }
-        if (strictBgOnly) {
+
+        // Tier B.1: Chromium / Electron Direct CDP or VionixAI Chrome Extension CDP (supports left, right, middle, double/triple!)
+        const allowAutoCdp = Boolean(
+          (this.autoChromeCdpClick || Number(params.cdpPort) >= 1024) &&
+          params.autoChromeCdp !== false &&
+          !physicalExplicit &&
+          (params.selector || Number(params.cdpPort) >= 1024 || (Number.isFinite(Number(params.x)) && Number.isFinite(Number(params.y))))
+        );
+        if (allowAutoCdp) {
+          try {
+            const activeWin = await this._getActiveWindowCached(0);
+            const hasDirectCdp = Number(params.cdpPort) >= 1024;
+            if ((hasDirectCdp || isBrowserWindow(activeWin)) && !checkWindowSafety(activeWin).blocked) {
+              const curBefore = await this._measureCursorPos();
+              const cdpRes = await this._chromeCdpClicker({
+                x: params.x,
+                y: params.y,
+                clientX: params.clientX,
+                clientY: params.clientY,
+                button,
+                clicks: clickCount,
+                selector: params.selector || null,
+                activeWindow: activeWin,
+                cdpPort: params.cdpPort || null,
+                targetUrlContains: params.targetUrlContains || '',
+                titleContains: params.titleContains || params.title || '',
+                preferredBrand: params.preferredBrand || null,
+                preferredPort: params.chromePort || null,
+                timeoutMs: Math.min(2500, timeoutMs)
+              });
+              if (cdpRes && cdpRes.matched) {
+                if (this.native && this.native.isReady && Number.isFinite(Number(params.x)) && Number.isFinite(Number(params.y))) {
+                  await this.native.call('virtual_pointer_move', {
+                    x: Number(params.x),
+                    y: Number(params.y),
+                    durationMs: 70,
+                    badge: cdpRes.label ? `DI Dive [CDP] · ${cdpRes.label.slice(0, 18)}` : `DI Dive [CDP] · ${button}`,
+                    requireVirtualPointer: false
+                  }, 1200).catch(() => {});
+                }
+                const curAfter = await this._measureCursorPos();
+                const cursorMeta = this._buildMeasuredCursorMeta(curBefore, curAfter);
+                if (cursorMeta.physicalMouseTouched) {
+                  throw Object.assign(
+                    new Error(`[PHYSICAL_MOUSE_MOVED] Chrome CDP click unexpectedly moved system cursor by ${cursorMeta.cursorDeltaPx}px.`),
+                    { errorCode: 'PHYSICAL_MOUSE_MOVED' }
+                  );
+                }
+                return {
+                  clicked: true,
+                  verified: cdpRes.verified !== false,
+                  mode: cdpRes.mode || 'chrome_cdp_auto_click',
+                  strategy: cdpRes.strategy || 'viewport_element_from_point',
+                  hub: cdpRes.hub || null,
+                  tag: cdpRes.tag || null,
+                  role: cdpRes.role || null,
+                  label: cdpRes.label || '',
+                  clientX: cdpRes.clientX ?? null,
+                  clientY: cdpRes.clientY ?? null,
+                  x: Number.isFinite(Number(params.x)) ? Number(params.x) : null,
+                  y: Number.isFinite(Number(params.y)) ? Number(params.y) : null,
+                  button,
+                  clicks: clickCount,
+                  virtualPointerId: this.virtualPointerId,
+                  focusStolen: false,
+                  ...cursorMeta
+                };
+              }
+            }
+          } catch (cdpErr) {
+            if (cdpErr?.errorCode === 'PHYSICAL_MOUSE_MOVED') throw cdpErr;
+            // Fall through cleanly to Tier B.2 UIA -> Tier B.3 Win32 PostMessage -> Tier B.4 allow-list touch -> B.5 NO_BACKGROUND_PATH
+          }
+        }
+
+        if (strictBgOnly && !params.hwnd && !params.titleContains && !params.title && !params.processName) {
           if (params.ref || params.name) {
             try {
               const inv = await this.native.call(
@@ -1894,7 +2102,7 @@ class DiDriveHub {
                 },
                 timeoutMs
               );
-              return { ...inv, clicked: true, mode: 'uia_background_invoke', pointerMoved: false, physicalMouseTouched: false, virtualPointerId: this.virtualPointerId };
+              return { ...inv, clicked: true, mode: 'uia_background_invoke', virtualPointerId: this.virtualPointerId };
             } catch (err) {
               const msg = String(err?.message || '');
               if (/VIRTUAL_POINTER_REQUIRED/i.test(msg)) {
@@ -1911,92 +2119,45 @@ class DiDriveHub {
             }
           }
           throw Object.assign(
-            new Error('[PHYSICAL_MOUSE_REQUIRED] Raw physical coordinate click is blocked in background_only/noPhysicalMouse mode. Use UIA desktop_invoke/desktop_set_value or Chrome CDP desktop_browser_handoff.'),
+            new Error('[NO_BACKGROUND_PATH] [PHYSICAL_MOUSE_REQUIRED] Raw physical coordinate click without window target is blocked in background_only/noPhysicalMouse mode. Specify hwnd/titleContains, UIA ref/name, or Chrome CDP.'),
             { errorCode: 'PHYSICAL_MOUSE_REQUIRED' }
           );
         }
-        const button = String(params.button || 'left').toLowerCase();
-        const clickCount = Math.max(1, Math.min(3, Number(params.clicks ?? (params.doubleClick ? 2 : 1)) || 1));
-        if (isVirtualPointerMode && button !== 'left') {
+
+        if (isVirtualPointerMode && button !== 'left' && !params.hwnd && !params.titleContains && !params.title && !params.processName) {
           throw Object.assign(
-            new Error(`[PHYSICAL_MOUSE_REQUIRED] ${button} click cannot use separate virtual touch pointer; physical mouse required.`),
+            new Error(`[PHYSICAL_MOUSE_REQUIRED] ${button} click without an explicit Win32/CDP window target cannot run in virtual_pointer mode; pass hwnd/titleContains or cdpPort.`),
             { errorCode: 'PHYSICAL_MOUSE_REQUIRED' }
           );
         }
-        // Tier-0 Zero-Focus-Steal Chrome Auto-CDP Smart Routing:
-        // When clicking inside a Chrome/Chromium browser window (single left click, not explicitly physicalMouse),
-        // route directly via federated Chrome CDP before falling back to Tier-1 UIA FromPoint or Tier-1.5 InjectTouchInput.
-        const allowAutoCdp = Boolean(
-          this.autoChromeCdpClick &&
-          params.autoChromeCdp !== false &&
-          params.physicalMouse !== true &&
-          button === 'left' &&
-          clickCount === 1 &&
-          (params.selector || (Number.isFinite(Number(params.x)) && Number.isFinite(Number(params.y))))
-        );
-        if (allowAutoCdp) {
-          try {
-            // Always query fresh active window (0ms cache) so fast Alt-Tab away from Chrome never misroutes clicks!
-            const activeWin = await this._getActiveWindowCached(0);
-            if (isBrowserWindow(activeWin) && !checkWindowSafety(activeWin).blocked) {
-              const cdpRes = await this._chromeCdpClicker({
-                x: params.x,
-                y: params.y,
-                selector: params.selector || null,
-                activeWindow: activeWin,
-                preferredBrand: params.preferredBrand || null,
-                preferredPort: params.chromePort || null,
-                timeoutMs: Math.min(2200, timeoutMs)
-              });
-              if (cdpRes && cdpRes.matched) {
-                if (this.native && this.native.isReady && Number.isFinite(Number(params.x)) && Number.isFinite(Number(params.y))) {
-                  this.native.call('virtual_pointer_move', {
-                    x: Number(params.x),
-                    y: Number(params.y),
-                    durationMs: 90,
-                    badge: cdpRes.label ? `DI Dive [CDP] · ${cdpRes.label.slice(0, 18)}` : 'DI Dive [CDP] · Click',
-                    requireVirtualPointer: false
-                  }, 1200).catch(() => {});
-                }
-                return {
-                  clicked: true,
-                  mode: 'chrome_cdp_auto_click',
-                  strategy: cdpRes.strategy || 'viewport_element_from_point',
-                  hub: cdpRes.hub || null,
-                  tag: cdpRes.tag || null,
-                  role: cdpRes.role || null,
-                  label: cdpRes.label || '',
-                  clientX: cdpRes.clientX ?? null,
-                  clientY: cdpRes.clientY ?? null,
-                  x: Number.isFinite(Number(params.x)) ? Number(params.x) : null,
-                  y: Number.isFinite(Number(params.y)) ? Number(params.y) : null,
-                  button,
-                  clicks: clickCount,
-                  virtualPointerId: this.virtualPointerId,
-                  physicalMouseTouched: false,
-                  pointerMoved: false,
-                  focusStolen: false
-                };
-              }
-            }
-          } catch (_cdpErr) {
-            // Fall through cleanly to Tier-1 UIA FromPoint -> Tier-1.5 Virtual Pointer Touch
-          }
-        }
+
         const useVirtualTap = Boolean(
           (isVirtualPointerMode || this.virtualPointerTapDefault) &&
           button === 'left' &&
-          params.physicalMouse !== true
+          !physicalExplicit
         );
-        const clickParams = this.observableNavigation
-          ? { smooth: true, takeoverGuard: true, ...(useVirtualTap ? { virtualPointerTap: true } : {}), ...(reqVPtr ? { requireVirtualPointer: true } : {}), ...params }
-          : { ...(useVirtualTap ? { virtualPointerTap: true } : {}), ...(reqVPtr ? { requireVirtualPointer: true } : {}), ...params };
+        const clickParams = {
+          ...(this.observableNavigation ? { smooth: true, takeoverGuard: true } : {}),
+          ...(useVirtualTap ? { virtualPointerTap: true } : {}),
+          ...(reqVPtr ? { requireVirtualPointer: true } : {}),
+          ...params,
+          ...(noPhysical ? { noPhysicalMouse: true, physicalMouse: false } : {})
+        };
         try {
           return await this.native.call('click', clickParams, timeoutMs);
         } catch (err) {
           const msg = String(err?.message || '');
+          if (/TARGET_OCCLUDED/i.test(msg)) {
+            throw Object.assign(new Error(msg), { errorCode: 'TARGET_OCCLUDED' });
+          }
+          if (/PHYSICAL_MOUSE_MOVED/i.test(msg)) {
+            throw Object.assign(new Error(msg), { errorCode: 'PHYSICAL_MOUSE_MOVED' });
+          }
           if (/VIRTUAL_POINTER_REQUIRED/i.test(msg)) {
             throw Object.assign(new Error(msg), { errorCode: 'VIRTUAL_POINTER_REQUIRED' });
+          }
+          if (/NO_BACKGROUND_PATH/i.test(msg)) {
+            throw Object.assign(new Error(msg), { errorCode: 'NO_BACKGROUND_PATH' });
           }
           if (/PHYSICAL_MOUSE_REQUIRED/i.test(msg)) {
             throw Object.assign(new Error(msg), { errorCode: 'PHYSICAL_MOUSE_REQUIRED' });
@@ -2012,20 +2173,35 @@ class DiDriveHub {
           params.backgroundOnly ||
           (this.backgroundInputOnly && !this.requireVirtualPointer)
         );
-        if (params.virtualOnly === true || (!strictBgOnly && this.backgroundInputOnly && this.requireVirtualPointer && params.physicalMouse !== true)) {
+        const physicalExplicit = params.physicalMouse === true && !strictBgOnly;
+        if (!params.ref && !params.name && (!Number.isFinite(Number(params.x)) || !Number.isFinite(Number(params.y)))) {
+          throw new Error('desktop_move requires numeric x and y coordinates (or UIA ref/name).');
+        }
+        if (params.virtualOnly === true || (!strictBgOnly && !physicalExplicit && (this.noPhysicalMouseDefault || (this.backgroundInputOnly && this.requireVirtualPointer)))) {
           if (!this.native || !this.native.isReady) {
             throw Object.assign(
               new Error(`[VIRTUAL_POINTER_REQUIRED] DI Dive cannot move its virtual pointer (${this.virtualPointerId}) because the native overlay is unavailable.`),
               { errorCode: 'VIRTUAL_POINTER_REQUIRED' }
             );
           }
-          return this.native.call('virtual_pointer_move', {
-            x: params.x,
-            y: params.y,
+          const curBefore = await this._measureCursorPos();
+          const vRes = await this.native.call('virtual_pointer_move', {
+            x: Number(params.x),
+            y: Number(params.y),
             durationMs: params.durationMs ?? 115,
             badge: params.name ? `DI Dive [vPtr] · ${params.name}` : 'DI Dive [vPtr]',
-            requireVirtualPointer: true
+            requireVirtualPointer: reqVPtr
           }, timeoutMs);
+          const curAfter = await this._measureCursorPos();
+          return {
+            ok: true,
+            x: Number(params.x),
+            y: Number(params.y),
+            mode: 'virtual_pointer',
+            virtualPointerId: this.virtualPointerId,
+            ...(vRes && typeof vRes === 'object' ? vRes : {}),
+            ...this._buildMeasuredCursorMeta(curBefore, curAfter)
+          };
         }
         if (strictBgOnly) {
           throw Object.assign(
@@ -2039,10 +2215,13 @@ class DiDriveHub {
             { errorCode: 'VIRTUAL_POINTER_REQUIRED' }
           );
         }
-        const useVirtualMove = Boolean(this.virtualPointerTapDefault && params.physicalMouse !== true);
-        const moveParams = this.observableNavigation
-          ? { smooth: true, takeoverGuard: true, ...(useVirtualMove ? { virtualPointerTap: true } : {}), ...(reqVPtr ? { requireVirtualPointer: true } : {}), ...params }
-          : { ...(useVirtualMove ? { virtualPointerTap: true } : {}), ...(reqVPtr ? { requireVirtualPointer: true } : {}), ...params };
+        const useVirtualMove = Boolean(this.virtualPointerTapDefault && !physicalExplicit);
+        const moveParams = {
+          ...(this.observableNavigation ? { smooth: true, takeoverGuard: true } : {}),
+          ...(useVirtualMove ? { virtualPointerTap: true } : {}),
+          ...(reqVPtr ? { requireVirtualPointer: true } : {}),
+          ...params
+        };
         return this.native.call('move', moveParams, timeoutMs);
       }
 
@@ -2053,9 +2232,41 @@ class DiDriveHub {
           (this.backgroundInputOnly && !this.requireVirtualPointer)
         );
         const reqVPtr = Boolean(this.requireVirtualPointer || params.requireVirtualPointer);
-        if (strictBgOnly) {
+        const physicalExplicit = params.physicalMouse === true && !strictBgOnly;
+        const noPhysical = !physicalExplicit && (this.noPhysicalMouseDefault || this.backgroundInputOnly || Boolean(params.noPhysicalMouse) || Boolean(params.backgroundOnly));
+
+        // Tier B.1: Chromium / Electron CDP drag
+        if (!physicalExplicit && (Number(params.cdpPort) >= 1024 || this.autoChromeCdpClick)) {
+          try {
+            const activeWin = await this._getActiveWindowCached(0);
+            if ((Number(params.cdpPort) >= 1024 || isBrowserWindow(activeWin)) && !checkWindowSafety(activeWin).blocked) {
+              const curBefore = await this._measureCursorPos();
+              const cdpDragRes = await tryAutoChromeCdpDrag({
+                fromX: params.fromX,
+                fromY: params.fromY,
+                toX: params.toX,
+                toY: params.toY,
+                fromClientX: params.fromClientX,
+                fromClientY: params.fromClientY,
+                toClientX: params.toClientX,
+                toClientY: params.toClientY,
+                activeWindow: activeWin,
+                cdpPort: params.cdpPort || null,
+                targetUrlContains: params.targetUrlContains || '',
+                titleContains: params.titleContains || params.title || '',
+                timeoutMs: Math.min(3000, timeoutMs)
+              });
+              if (cdpDragRes && cdpDragRes.matched) {
+                const curAfter = await this._measureCursorPos();
+                return { ...cdpDragRes, virtualPointerId: this.virtualPointerId, ...this._buildMeasuredCursorMeta(curBefore, curAfter) };
+              }
+            }
+          } catch (_e) {}
+        }
+
+        if (strictBgOnly && !params.hwnd && !params.titleContains && !params.title && !params.processName) {
           throw Object.assign(
-            new Error('[PHYSICAL_MOUSE_REQUIRED] desktop_drag requires physical mouse motion and is blocked in background_only/noPhysicalMouse mode.'),
+            new Error('[NO_BACKGROUND_PATH] [PHYSICAL_MOUSE_REQUIRED] desktop_drag without explicit Win32/CDP target is blocked in background_only/noPhysicalMouse mode.'),
             { errorCode: 'PHYSICAL_MOUSE_REQUIRED' }
           );
         }
@@ -2067,28 +2278,132 @@ class DiDriveHub {
         }
         const useVirtualDrag = Boolean(
           ((this.backgroundInputOnly && this.requireVirtualPointer) || this.virtualPointerTapDefault) &&
-          params.physicalMouse !== true
+          !physicalExplicit
         );
-        return this._handleDrag(
-          { ...params, ...(useVirtualDrag ? { virtualPointerTap: true } : {}), ...(reqVPtr ? { requireVirtualPointer: true } : {}) },
-          timeoutMs
-        );
+        try {
+          return await this._handleDrag(
+            {
+              ...params,
+              ...(useVirtualDrag ? { virtualPointerTap: true } : {}),
+              ...(reqVPtr ? { requireVirtualPointer: true } : {}),
+              ...(noPhysical ? { noPhysicalMouse: true, physicalMouse: false } : {})
+            },
+            timeoutMs
+          );
+        } catch (err) {
+          const msg = String(err?.message || '');
+          if (/TARGET_OCCLUDED/i.test(msg)) throw Object.assign(new Error(msg), { errorCode: 'TARGET_OCCLUDED' });
+          if (/PHYSICAL_MOUSE_MOVED/i.test(msg)) throw Object.assign(new Error(msg), { errorCode: 'PHYSICAL_MOUSE_MOVED' });
+          if (/NO_BACKGROUND_PATH/i.test(msg)) throw Object.assign(new Error(msg), { errorCode: 'NO_BACKGROUND_PATH' });
+          if (/PHYSICAL_MOUSE_REQUIRED/i.test(msg)) throw Object.assign(new Error(msg), { errorCode: 'PHYSICAL_MOUSE_REQUIRED' });
+          throw err;
+        }
       }
 
-      case 'desktop_type':
-        return this.native.call('type_text', params, timeoutMs);
-
-      case 'desktop_hotkey':
-        return this.native.call('hotkey', params, timeoutMs);
-
-      case 'desktop_scroll':
-        if (this.backgroundInputOnly || params.noPhysicalMouse || params.backgroundOnly) {
-          throw Object.assign(
-            new Error('[PHYSICAL_MOUSE_REQUIRED] desktop_scroll requires physical mouse wheel input and is blocked in background_only/noPhysicalMouse mode.'),
-            { errorCode: 'PHYSICAL_MOUSE_REQUIRED' }
-          );
+      case 'desktop_type': {
+        if (Number(params.cdpPort) >= 1024) {
+          const curBefore = await this._measureCursorPos();
+          const cdpTypeRes = await tryAutoChromeCdpType({
+            text: params.text,
+            clearFirst: Boolean(params.clearFirst),
+            pressEnter: Boolean(params.pressEnter),
+            cdpPort: params.cdpPort,
+            targetUrlContains: params.targetUrlContains || '',
+            titleContains: params.titleContains || params.title || '',
+            timeoutMs: Math.min(3000, timeoutMs)
+          });
+          if (cdpTypeRes && cdpTypeRes.matched) {
+            const curAfter = await this._measureCursorPos();
+            return { ...cdpTypeRes, ...this._buildMeasuredCursorMeta(curBefore, curAfter) };
+          }
         }
-        return this.native.call('scroll', params, timeoutMs);
+        try {
+          return await this.native.call('type_text', params, timeoutMs);
+        } catch (err) {
+          const msg = String(err?.message || '');
+          if (/FOCUS_REQUIRED/i.test(msg)) throw Object.assign(new Error(msg), { errorCode: 'FOCUS_REQUIRED' });
+          if (/NO_BACKGROUND_PATH/i.test(msg)) throw Object.assign(new Error(msg), { errorCode: 'NO_BACKGROUND_PATH' });
+          throw err;
+        }
+      }
+
+      case 'desktop_hotkey': {
+        if (Number(params.cdpPort) >= 1024) {
+          const curBefore = await this._measureCursorPos();
+          const cdpKeyRes = await tryAutoChromeCdpHotkey({
+            keys: params.keys || params.chord || '',
+            cdpPort: params.cdpPort,
+            targetUrlContains: params.targetUrlContains || '',
+            titleContains: params.titleContains || params.title || '',
+            timeoutMs: Math.min(3000, timeoutMs)
+          });
+          if (cdpKeyRes && cdpKeyRes.matched) {
+            const curAfter = await this._measureCursorPos();
+            return { ...cdpKeyRes, ...this._buildMeasuredCursorMeta(curBefore, curAfter) };
+          }
+        }
+        try {
+          return await this.native.call('hotkey', params, timeoutMs);
+        } catch (err) {
+          const msg = String(err?.message || '');
+          if (/FOCUS_REQUIRED/i.test(msg)) throw Object.assign(new Error(msg), { errorCode: 'FOCUS_REQUIRED' });
+          if (/NO_BACKGROUND_PATH/i.test(msg)) throw Object.assign(new Error(msg), { errorCode: 'NO_BACKGROUND_PATH' });
+          throw err;
+        }
+      }
+
+      case 'desktop_scroll': {
+        const physicalExplicit = params.physicalMouse === true && !params.noPhysicalMouse && !params.backgroundOnly;
+        const noPhysical = !physicalExplicit && (this.noPhysicalMouseDefault || this.backgroundInputOnly || Boolean(params.noPhysicalMouse) || Boolean(params.backgroundOnly));
+        const reqVPtr = Boolean(this.requireVirtualPointer || params.requireVirtualPointer);
+
+        // Tier B.1: Chromium / Electron CDP scroll (mouseWheel / scrollBy with before/after read-back!)
+        if (!physicalExplicit && (Number(params.cdpPort) >= 1024 || this.autoChromeCdpClick)) {
+          try {
+            const activeWin = await this._getActiveWindowCached(0);
+            if ((Number(params.cdpPort) >= 1024 || isBrowserWindow(activeWin)) && !checkWindowSafety(activeWin).blocked) {
+              const curBefore = await this._measureCursorPos();
+              const cdpScrollRes = await tryAutoChromeCdpScroll({
+                x: params.x,
+                y: params.y,
+                clientX: params.clientX,
+                clientY: params.clientY,
+                amount: params.amount ?? -360,
+                horizontal: Boolean(params.horizontal),
+                activeWindow: activeWin,
+                cdpPort: params.cdpPort || null,
+                targetUrlContains: params.targetUrlContains || '',
+                titleContains: params.titleContains || params.title || '',
+                timeoutMs: Math.min(2500, timeoutMs)
+              });
+              if (cdpScrollRes && cdpScrollRes.matched) {
+                const curAfter = await this._measureCursorPos();
+                return { ...cdpScrollRes, virtualPointerId: this.virtualPointerId, ...this._buildMeasuredCursorMeta(curBefore, curAfter) };
+              }
+            }
+          } catch (_e) {}
+        }
+
+        // Tier B.2 (UIA ScrollPattern) -> Tier B.3 (Win32 PostMessage WM_MOUSEWHEEL/HWHEEL) -> B.5 NO_BACKGROUND_PATH
+        try {
+          return await this.native.call(
+            'scroll',
+            {
+              ...params,
+              ...(reqVPtr ? { requireVirtualPointer: true } : {}),
+              ...(noPhysical ? { noPhysicalMouse: true, physicalMouse: false } : {})
+            },
+            timeoutMs
+          );
+        } catch (err) {
+          const msg = String(err?.message || '');
+          if (/TARGET_OCCLUDED/i.test(msg)) throw Object.assign(new Error(msg), { errorCode: 'TARGET_OCCLUDED' });
+          if (/PHYSICAL_MOUSE_MOVED/i.test(msg)) throw Object.assign(new Error(msg), { errorCode: 'PHYSICAL_MOUSE_MOVED' });
+          if (/NO_BACKGROUND_PATH/i.test(msg)) throw Object.assign(new Error(msg), { errorCode: 'NO_BACKGROUND_PATH' });
+          if (/PHYSICAL_MOUSE_REQUIRED/i.test(msg)) throw Object.assign(new Error(msg), { errorCode: 'PHYSICAL_MOUSE_REQUIRED' });
+          throw err;
+        }
+      }
 
       case 'desktop_screenshot': {
         const shotParams = await this._resolveScreenshotParams(params);
@@ -2155,7 +2470,7 @@ class DiDriveHub {
         return this._handleBatchActions(params, timeoutMs, opts);
 
       case 'desktop_safety':
-        return this._handleSafety(params);
+        return this._handleSafety(params, opts);
 
       case 'desktop_browser_handoff': {
         const handoffAction = String(params.action || 'advise').toLowerCase();
@@ -2217,10 +2532,8 @@ class DiDriveHub {
                   String(win.title || '').includes(active.title) && bounds &&
                   x >= bounds.x && y >= bounds.y && x < bounds.x + bounds.width && y < bounds.y + bounds.height &&
                   Date.now() <= target.expires) {
-                await this.executeTool('desktop_move', {x,y,smooth:true,durationMs:220,takeoverGuard:true}, 3000, opts);
-                const after = await this.native.call('get_active_window', {}, 1500);
-                if (after?.hwnd !== win.hwnd) throw new Error('Foreground changed during pointer movement; browser action cancelled.');
-                pointerMoved = true;
+                await this.executeTool('desktop_move', { x, y, virtualOnly: true, smooth: true, durationMs: 140 }, 3000, opts);
+                pointerMoved = false;
                 params = {...params, port:target.port};
               }
             }
@@ -2550,6 +2863,58 @@ class DiDriveHub {
       throw new Error('Parameter "text" must be a non-empty string for desktop_smart_paste.');
     }
 
+    const curBefore = await this._measureCursorPos();
+
+    // Direct CDP Input.insertText path for Chromium/Electron when cdpPort is specified (zero clipboard overwrite, verified read-back!)
+    if (Number(params.cdpPort) >= 1024) {
+      const cdpInspect = await tryAutoChromeCdpInspectEditable({
+        cdpPort: params.cdpPort,
+        targetUrlContains: params.targetUrlContains || '',
+        titleContains: params.titleContains || params.title || '',
+        timeoutMs: Math.min(2000, timeoutMs)
+      });
+      if (cdpInspect && cdpInspect.matched && cdpInspect.editable === false) {
+        throw Object.assign(
+          new Error('[TARGET_NOT_EDITABLE] Active CDP element is not editable; refusing smart paste.'),
+          { errorCode: 'TARGET_NOT_EDITABLE' }
+        );
+      }
+      const cdpInserted = await tryAutoChromeCdpType({
+        text,
+        clearFirst: Boolean(params.clearFirst),
+        pressEnter: params.submit === true,
+        cdpPort: params.cdpPort,
+        targetUrlContains: params.targetUrlContains || '',
+        titleContains: params.titleContains || params.title || '',
+        timeoutMs: Math.min(4000, timeoutMs)
+      });
+      if (cdpInserted && cdpInserted.matched) {
+        const curAfter = await this._measureCursorPos();
+        if (!cdpInserted.verified) {
+          throw Object.assign(
+            new Error('[PASTE_NOT_VERIFIED] CDP text insertion dispatched but read-back did not confirm text arrival.'),
+            { errorCode: 'PASTE_NOT_VERIFIED' }
+          );
+        }
+        return {
+          ok: true,
+          pasted: true,
+          pasteDispatched: true,
+          pasteVerified: true,
+          verificationMethod: 'cdp_readback',
+          readBack: cdpInserted.readBack || '',
+          shortcutUsed: 'CDP Input.insertText',
+          length: text.length,
+          clearedFirst: Boolean(params.clearFirst),
+          submitted: params.submit === true,
+          clipboardBackedUp: false,
+          clipboardBackupMode: 'cdp_direct_no_clipboard',
+          clipboardRestored: true,
+          ...this._buildMeasuredCursorMeta(curBefore, curAfter)
+        };
+      }
+    }
+
     const isMac = process.platform === 'darwin';
     const selectAllKeys = isMac ? 'Cmd+A' : 'Ctrl+A';
     const pasteKeys = isMac ? 'Cmd+V' : 'Ctrl+V';
@@ -2602,6 +2967,23 @@ class DiDriveHub {
     }
 
     let pasteHotkeyResult = null;
+    let readBackInfo = null;
+    let usedDirectValuePattern = false;
+    const inspectTarget = async () => {
+      try {
+        const q = {};
+        if (params.ref) q.ref = params.ref;
+        if (params.name) q.name = params.name;
+        if (Number.isFinite(Number(params.x)) && Number.isFinite(Number(params.y))) {
+          q.x = Number(params.x);
+          q.y = Number(params.y);
+        }
+        const info = await this.native.call('inspect_focused_editable', q, 2000);
+        if (info && typeof info.editable === 'boolean') return info;
+      } catch (_e) {}
+      return null;
+    };
+
     try {
       opts.signal?.throwIfAborted();
       this._loadSafetyStateFromDisk();
@@ -2628,10 +3010,19 @@ class DiDriveHub {
           !params.backgroundOnly
         );
         const clickReq = params.ref
-          ? { ref: params.ref, smooth: true, ...(useVirtualTap ? { virtualPointerTap: true } : {}), ...(this.requireVirtualPointer ? { requireVirtualPointer: true } : {}) }
-          : { x: Number(params.x), y: Number(params.y), smooth: true, ...(useVirtualTap ? { virtualPointerTap: true } : {}), ...(this.requireVirtualPointer ? { requireVirtualPointer: true } : {}) };
+          ? { ref: params.ref, smooth: true, noPhysicalMouse: params.physicalMouse !== true, ...(useVirtualTap ? { virtualPointerTap: true } : {}), ...(this.requireVirtualPointer ? { requireVirtualPointer: true } : {}) }
+          : { x: Number(params.x), y: Number(params.y), ...(params.hwnd ? { hwnd: params.hwnd } : {}), smooth: true, noPhysicalMouse: params.physicalMouse !== true, ...(useVirtualTap ? { virtualPointerTap: true } : {}), ...(this.requireVirtualPointer ? { requireVirtualPointer: true } : {}) };
         await this.native.call('click', clickReq, Math.min(5000, timeoutMs));
         await new Promise((r) => setTimeout(r, 40));
+      }
+
+      // Requirement 2: Check focused/target element is genuinely editable BEFORE pasting!
+      const preInspect = await inspectTarget();
+      if (preInspect && preInspect.editable === false) {
+        throw Object.assign(
+          new Error(`[TARGET_NOT_EDITABLE] Focused element (${preInspect.controlType || 'unknown'} "${preInspect.name || ''}") is not editable; refusing smart paste rather than dispatching into void.`),
+          { errorCode: 'TARGET_NOT_EDITABLE' }
+        );
       }
 
       if (params.clearFirst) {
@@ -2651,6 +3042,9 @@ class DiDriveHub {
       await new Promise((r) => setTimeout(r, 60));
       pasteHotkeyResult = await this.native.call('hotkey', { keys: pasteKeys }, Math.min(5000, timeoutMs));
       await new Promise((r) => setTimeout(r, 120));
+
+      // Read back from UIA ValuePattern / TextPattern / Win32 WM_GETTEXT BEFORE submitting!
+      readBackInfo = await inspectTarget();
 
       if (params.submit === true) {
         await this.native.call('hotkey', { keys: 'Enter' }, Math.min(4000, timeoutMs));
@@ -2674,19 +3068,39 @@ class DiDriveHub {
       }
     }
 
-    const pasteVerified = Boolean(pasteHotkeyResult?.pasteVerified === true || pasteHotkeyResult?.verified === true);
+    const curAfter = await this._measureCursorPos();
+    const normWanted = text.replace(/\r\n/g, '\n').trim();
+    const sampleNeedle = normWanted.slice(0, 120);
+    let pasteVerified = Boolean(pasteHotkeyResult?.pasteVerified === true || pasteHotkeyResult?.verified === true);
+    let verificationMethod = pasteVerified ? 'hotkey_verified' : 'unverified';
+    if (readBackInfo && typeof readBackInfo.editable === 'boolean') {
+      const readText = String(readBackInfo.text || '').replace(/\r\n/g, '\n');
+      const arrived = sampleNeedle.length === 0 ? true : readText.includes(sampleNeedle);
+      pasteVerified = arrived;
+      verificationMethod = readBackInfo.readSource || 'uia_readback';
+      if (!arrived) {
+        throw Object.assign(
+          new Error(`[PASTE_NOT_VERIFIED] desktop_smart_paste sent ${pasteKeys} but read-back (${verificationMethod}) confirmed the text did not arrive in the target control.`),
+          { errorCode: 'PASTE_NOT_VERIFIED' }
+        );
+      }
+    }
+
     return {
       ok: true,
       pasted: true,
       pasteDispatched: true,
       pasteVerified,
-      shortcutUsed: pasteKeys,
+      verificationMethod,
+      readBack: readBackInfo?.text ? String(readBackInfo.text).slice(0, 240) : null,
+      shortcutUsed: usedDirectValuePattern ? 'ValuePattern' : pasteKeys,
       length: text.length,
       clearedFirst: Boolean(params.clearFirst),
       submitted: params.submit === true,
       clipboardBackedUp: hadPreviousRead,
       clipboardBackupMode: backupMode,
-      clipboardRestored
+      clipboardRestored,
+      ...this._buildMeasuredCursorMeta(curBefore, curAfter)
     };
   }
 
@@ -3404,7 +3818,7 @@ class DiDriveHub {
     };
   }
 
-  async _handleSafety(params = {}) {
+  async _handleSafety(params = {}, opts = {}) {
     this._loadSafetyStateFromDisk();
     const action = String(params.action || 'status').toLowerCase();
 
@@ -3421,6 +3835,14 @@ class DiDriveHub {
       this.paused = true;
       this.killSwitchLatched = true;
       this.pauseReason = String(params.reason || 'user_kill_switch');
+      this.pauseDetails = {
+        ts: new Date().toISOString(),
+        category: 'kill_switch',
+        ruleId: this.pauseReason,
+        reason: 'Hard kill switch engaged.',
+        windowTitle: '',
+        processName: ''
+      };
       this._persistSafetyState();
       this._abortActiveRun(`DI Drive turned OFF (${this.pauseReason})`, { notifyAntigravity: true });
       this.telemetry.recordKillSwitch(this.pauseReason);
@@ -3431,6 +3853,14 @@ class DiDriveHub {
       if (params.killSwitch === true || /kill|off|hud_pause|natural_command/i.test(this.pauseReason)) {
         this.killSwitchLatched = true;
       }
+      this.pauseDetails = {
+        ts: new Date().toISOString(),
+        category: this.killSwitchLatched ? 'kill_switch' : 'manual_pause',
+        ruleId: this.pauseReason,
+        reason: this.pauseReason,
+        windowTitle: '',
+        processName: ''
+      };
       this._persistSafetyState();
       if (this.killSwitchLatched) {
         this._abortActiveRun(`DI Drive turned OFF (${this.pauseReason})`, { notifyAntigravity: true });
@@ -3438,11 +3868,38 @@ class DiDriveHub {
       }
       nativeState = await this._syncNativeSafety(this.killSwitchLatched ? 'kill' : 'pause', this.pauseReason);
     } else if (action === 'resume' || action === 'clear_kill_switch' || action === 'on') {
+      // Requirement 6: No MCP agent or automated API caller may resume a safety pause or kill switch by itself!
+      const isAgentCaller = opts?.callerSource === 'mcp_agent' || (opts?.callerSource === 'http_api' && opts?.humanInitiated !== true);
+      if (isAgentCaller && (this.paused || this.killSwitchLatched)) {
+        const pd = this.pauseDetails;
+        const ruleTxt = pd ? `${pd.category || 'safety'}:${pd.ruleId || this.pauseReason}` : (this.pauseReason || 'safety_pause');
+        throw Object.assign(
+          new Error(`[HUMAN_RESUME_REQUIRED] Safety pause (${ruleTxt}) cannot be resumed by an agent. Only a human can resume via one-click Resume in the DI Dive HUD or Companion Dock.`),
+          { errorCode: 'HUMAN_RESUME_REQUIRED' }
+        );
+      }
       this.paused = false;
       this.pauseReason = '';
+      this.pauseDetails = null;
       this.killSwitchLatched = false;
       this._persistSafetyState();
       nativeState = await this._syncNativeSafety('resume', '');
+    } else if (action === 'child_session_status') {
+      const childSession = await getChildSessionStatus(this.native);
+      nativeState = await this._syncNativeSafety('status', '');
+      return { ...this._buildSafetySnapshot(nativeState), childSession };
+    } else if (action === 'child_session_launch') {
+      const childSession = await launchChildSessionPip(this.native, {
+        width: params.width,
+        height: params.height,
+        title: params.title
+      });
+      nativeState = await this._syncNativeSafety('status', '');
+      return { ...this._buildSafetySnapshot(nativeState), childSession };
+    } else if (action === 'child_session_stop') {
+      const childSession = await stopChildSessionPip(this.native);
+      nativeState = await this._syncNativeSafety('status', '');
+      return { ...this._buildSafetySnapshot(nativeState), childSession };
     } else if (action === 'set_mode') {
       if (!params.mode) {
         throw new Error("Parameter 'mode' ('auto' | 'ask' | 'read_only') is required for action='set_mode'.");
@@ -3452,10 +3909,11 @@ class DiDriveHub {
       await this._syncCompanionDock('update', { mode: this.autonomyMode });
     } else if (action === 'set_input_mode') {
       const requestedInput = String(params.inputMode || '').trim().toLowerCase();
-      if (requestedInput !== 'virtual_pointer' && requestedInput !== 'background_only' && requestedInput !== 'physical_allowed') {
-        throw new Error("Parameter 'inputMode' ('virtual_pointer' | 'background_only' | 'physical_allowed') is required for action='set_input_mode'.");
+      if (requestedInput !== 'virtual_pointer' && requestedInput !== 'background_only' && requestedInput !== 'physical_allowed' && requestedInput !== 'no_physical_mouse') {
+        throw new Error("Parameter 'inputMode' ('no_physical_mouse' | 'virtual_pointer' | 'background_only' | 'physical_allowed') is required for action='set_input_mode'.");
       }
       this.backgroundInputOnly = requestedInput === 'background_only' || requestedInput === 'virtual_pointer';
+      this.noPhysicalMouseDefault = requestedInput !== 'physical_allowed';
       this.requireVirtualPointer = requestedInput === 'virtual_pointer' || params.requireVirtualPointer === true;
       nativeState = await this._syncNativeSafety('status', '');
     } else if (action === 'dock_show' || action === 'dock_hide' || action === 'dock_collapse' || action === 'dock_expand' || action === 'dock_reset') {
@@ -3665,8 +4123,14 @@ class DiDriveHub {
         port: this.port,
         paused: this.paused,
         pauseReason: this.pauseReason,
+        pauseDetails: this.paused ? this.pauseDetails : null,
         killSwitchLatched: this.killSwitchLatched,
         autonomyMode: this.autonomyMode,
+        inputMode: this.backgroundInputOnly
+          ? (this.requireVirtualPointer ? 'virtual_pointer' : 'background_only')
+          : (this.noPhysicalMouseDefault ? 'no_physical_mouse' : 'physical_allowed'),
+        noPhysicalMouseDefault: Boolean(this.noPhysicalMouseDefault),
+        overlayExcludeFromCapture: Boolean(this.native?.readyInfo?.overlayExcludeFromCapture),
         killSwitchHotkey: 'Ctrl+Alt+Shift+P',
         nativeReady: this.native.isReady,
         nativePid: this.native?.pid || null,
@@ -3887,11 +4351,18 @@ class DiDriveHub {
 
       if (method === 'POST' && pathname === '/api/safety') {
         const body = await readJsonBody(req);
-        const result = await this.executeTool('desktop_safety', {
-          action: body.action || (body.mode ? 'set_mode' : 'status'),
-          mode: body.mode,
-          reason: body.reason
-        });
+        const isHumanUi = String(req.headers['x-di-dive-human-ui'] || '') === '1' && body.humanInitiated === true;
+        const result = await this.executeTool(
+          'desktop_safety',
+          {
+            action: body.action || (body.mode ? 'set_mode' : 'status'),
+            mode: body.mode,
+            reason: body.reason,
+            inputMode: body.inputMode
+          },
+          30000,
+          { callerSource: isHumanUi ? 'human_ui' : 'http_api', humanInitiated: isHumanUi }
+        );
         sendJson(res, 200, { ok: true, ...result }, corsHeaders);
         return;
       }

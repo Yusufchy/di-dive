@@ -82,17 +82,23 @@ test('Test D.2: background_only mode (set_input_mode / noPhysicalMouse) returns 
     );
     assert.equal(native.calls.filter((c) => c.method === 'click').length, 0);
 
-    // 2. desktop_move, desktop_drag, desktop_scroll MUST fail with PHYSICAL_MOUSE_REQUIRED
+    // 2. desktop_move and desktop_drag without explicit Win32/CDP target MUST fail with PHYSICAL_MOUSE_REQUIRED;
+    //    desktop_scroll now routes through background tiers (CDP -> UIA ScrollPattern -> Win32 WM_MOUSEWHEEL) with noPhysicalMouse=true!
     for (const [tool, args] of [
       ['desktop_move', { x: 300, y: 300 }],
-      ['desktop_drag', { fromX: 100, fromY: 100, toX: 200, toY: 200 }],
-      ['desktop_scroll', { amount: -240 }]
+      ['desktop_drag', { fromX: 100, fromY: 100, toX: 200, toY: 200 }]
     ]) {
       await assert.rejects(
         () => hub.executeTool(tool, args),
         (err) => err.errorCode === 'PHYSICAL_MOUSE_REQUIRED'
       );
     }
+    const bgScroll = await hub.executeTool('desktop_scroll', { amount: -240 });
+    assert.equal(bgScroll.ok, true);
+    const scrollCall = native.calls.find((c) => c.method === 'scroll');
+    assert.ok(scrollCall);
+    assert.equal(scrollCall.params.noPhysicalMouse, true);
+    assert.equal(scrollCall.params.physicalMouse, false);
 
     // 3. desktop_click with a UIA ref routes cursor-free via UIA invoke (fallbackClick=false, movePointer=false)
     const uiaClick = await hub.executeTool('desktop_click', { ref: 'u_43' });

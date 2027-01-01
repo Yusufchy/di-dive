@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0284c7.svg" alt="MIT License" /></a>
   <a href="package.json"><img src="https://img.shields.io/badge/Node.js-%3E%3D18%20%C2%B7%200%20Deps-16a34a.svg" alt="Node.js >= 18, Zero Dependencies" /></a>
   <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/MCP-2025--11--25-4f46e5.svg" alt="MCP 2025-11-25" /></a>
-  <a href="test/v07-single-hub-cdp-voice-benchmark.test.js"><img src="https://img.shields.io/badge/Tests-2%2C362%20Node%20%2B%201%2C000%20Real--World-15803d.svg" alt="2,362 Automated Node Tests + 1,000 Real-World Modern Automation Scenarios Passing" /></a>
+  <a href="test/v08-zero-cursor-and-safety-guards.test.js"><img src="https://img.shields.io/badge/Tests-2%2C370%20Node%20%2B%2057%20Real--Window%200px-15803d.svg" alt="2,370 Automated Node Tests + 57 Real-Window Zero-Pixel Cursor Actions Passing" /></a>
   <a href="https://github.com/Yusufchy/di-dive/releases/latest"><img src="https://img.shields.io/badge/1--Click%20Installers-Windows%20%26%20macOS-0284c7.svg" alt="1-Click Installers for Windows and macOS" /></a>
 </p>
 
@@ -46,8 +46,8 @@ ChatGPT Skydive locks computer use inside ChatGPT Desktop and streams live scree
 | **Screen Privacy** | **`100%` local loopback (`127.0.0.1:17420`)** — `0 bytes` leave localhost for Tier-0 CDP and Tier-1 UIA tasks | Streams desktop frames to cloud infrastructure |
 | **Extra API Key Cost** | **`$0` extra API key cost** — routes through already signed-in local coding hosts and local STT; cloud vision is opt-in | Requires paid subscription tier |
 | **Safety & Kill Switch** | **`6`-layer fail-closed local safety** + OS hardware kill switch (`Ctrl+Alt+Shift+P` / Double-`Esc`), mouse-takeover abort (`> 80 px`), and `<<<UNTRUSTED_...>>>` Spotlighting | Cloud-managed policy guardrails |
-| **Open Source & Audit** | **`100%` MIT open-source**, `0` runtime npm dependencies, **`2,362` automated Node tests + `1,000` real-world automation scenarios (`3,362` verified checks)** ([`test/v07-single-hub-cdp-voice-benchmark.test.js`](test/v07-single-hub-cdp-voice-benchmark.test.js), [`test/virtual-pointer-voice-context-1000.test.js`](test/virtual-pointer-voice-context-1000.test.js), [`test/realworld-1000-automation-audit.test.js`](test/realworld-1000-automation-audit.test.js)) | Closed-source proprietary binary |
-| **3-Tier Zero-Mouse Escalation, Single-Hub & Voice (`v0.7.0`)** | **Tier-0 Chrome Auto-CDP -> Tier-1 UIA `FromPoint` -> Tier-1.5 Virtual Pointer (`di-dive-vptr-1` + `InjectTouchInput`)** + **Single-Hub Zero-Duplicate-Daemon Enforcement** + **Multilingual Voice Capability Profile (Whisper/ONNX bn/TTS) & Root-Cause Workflow** + **UFO2-Style Postcondition Benchmark & SHA-256 Manifest Sync** | Physical-cursor cloud video session only |
+| **Open Source & Audit** | **`100%` MIT open-source**, `0` runtime npm dependencies, **`2,370` automated Node tests + `1,000` real-world automation scenarios + `57` real Windows 11 zero-pixel cursor actions (`WinForms`, `WPF`, `Chromium`, `Electron`, `WinUI`)** ([`test/real-windows-zero-cursor.test.js`](test/real-windows-zero-cursor.test.js), [`test/v08-zero-cursor-and-safety-guards.test.js`](test/v08-zero-cursor-and-safety-guards.test.js)) | Closed-source proprietary binary |
+| **Zero-Physical-Mouse Ladder, Verification & Child-Session PiP (`v0.8.0`)** | **Default `no_physical_mouse` mode + Real `GetCursorPos`/`GetLastInputInfo` measurement (`0 px` verified)** -> **B.1 Chrome/Electron Direct CDP -> B.2 UIA Patterns -> B.3 Win32 `PostMessage` -> B.4 Allow-List Touch -> B.5 `NO_BACKGROUND_PATH`** + **Verified Smart Paste read-back + `TARGET_OCCLUDED` guard + `WDA_EXCLUDEFROMCAPTURE` overlays + Human-Only Resume + Windows Child-Session PiP prototype** | Physical-cursor cloud video session only |
 
 ---
 

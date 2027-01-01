@@ -431,12 +431,12 @@ describe('Pillar A (300): Virtual Pointer (di-dive-vptr-1) & Zero-Physical-Mouse
     }
   }
 
-  // A.6 (30 tests): Fail-closed PHYSICAL_MOUSE_REQUIRED guards (right/middle click, raw coords in background_only, scroll)
+  // A.6 (30 tests): Fail-closed PHYSICAL_MOUSE_REQUIRED / NO_BACKGROUND_PATH guards (right/middle click without target, raw coords in background_only, drag in background_only)
   const FAIL_CLOSED_CASES = [
     ...Array.from({ length: 10 }, (_, k) => ({ label: `right_click_vptr_${k + 1}`, mode: 'virtual_pointer', tool: 'desktop_click', args: { x: 200 + k * 15, y: 300, button: 'right' } })),
     ...Array.from({ length: 5 }, (_, k) => ({ label: `middle_click_vptr_${k + 1}`, mode: 'virtual_pointer', tool: 'desktop_click', args: { x: 250 + k * 15, y: 320, button: 'middle' } })),
     ...Array.from({ length: 10 }, (_, k) => ({ label: `raw_coord_bg_only_${k + 1}`, mode: 'background_only', tool: 'desktop_click', args: { x: 400 + k * 20, y: 400 } })),
-    ...Array.from({ length: 5 }, (_, k) => ({ label: `scroll_bg_only_${k + 1}`, mode: 'background_only', tool: 'desktop_scroll', args: { amount: -120 * (k + 1) } }))
+    ...Array.from({ length: 5 }, (_, k) => ({ label: `drag_bg_only_${k + 1}`, mode: 'background_only', tool: 'desktop_drag', args: { fromX: 100 + k * 10, fromY: 100, toX: 240, toY: 240 } }))
   ];
   FAIL_CLOSED_CASES.forEach((fc, idx) => {
     it(`A.FailClosed.${String(idx + 1).padStart(2, '0')} [${fc.label}]: refuses with structured PHYSICAL_MOUSE_REQUIRED`, async () => {
@@ -494,7 +494,7 @@ describe('Pillar A (300): Virtual Pointer (di-dive-vptr-1) & Zero-Physical-Mouse
     ['SendVirtualTouchDrag', /SendVirtualTouchDrag\s*\(/],
     ['SmoothVirtualMoveTo', /SmoothVirtualMoveTo\s*\(/],
     ['virtual_pointer_touch', /virtual_pointer_touch/],
-    ['VirtualPointerTouchFallback', /VirtualPointerTouchFallback/],
+    ['TouchSafeWindowClasses', /TouchSafeWindowClasses/],
     ['PHYSICAL_MOUSE_REQUIRED', /PHYSICAL_MOUSE_REQUIRED/],
     ['VIRTUAL_POINTER_REQUIRED', /VIRTUAL_POINTER_REQUIRED/],
     ['TOUCH_FEEDBACK_NONE', /TOUCH_FEEDBACK_NONE|InitializeTouchInjection\s*\(\s*1\s*,\s*3\s*\)/],

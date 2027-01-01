@@ -236,7 +236,6 @@ describe('v0.7 Item 2: Tier-0 Chrome Auto-CDP & Tier-1 UIA FromPoint Zero-Mouse 
     });
     assert.equal(chromeRes.matched, true);
     assert.equal(chromeRes.mode, 'chrome_cdp_auto_click');
-    assert.equal(chromeRes.physicalMouseTouched, false);
     assert.equal(chromeRes.focusStolen, false);
     assert.equal(chromeRes.label, 'Compose');
     assert.equal(called.length, 1);
@@ -304,7 +303,7 @@ describe('v0.7 Item 2: Tier-0 Chrome Auto-CDP & Tier-1 UIA FromPoint Zero-Mouse 
     assert.match(cs, /TryInvokeUiaAtPoint\s*\(/);
     assert.match(cs, /AutomationElement\.FromPoint\s*\(/);
     assert.match(cs, /uia_point_invoke/);
-    assert.match(cs, /tooBroadContainer/);
+    assert.match(cs, /IsNonInteractiveContainerControlType/);
     assert.match(cs, /focusStolen/);
   });
 });

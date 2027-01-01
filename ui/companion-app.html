@@ -595,6 +595,13 @@
         el.btnKill.textContent = (isOff || isPaused) ? 'Turn ON' : 'Turn OFF';
         el.btnKill.className = 'btn-kill' + ((isOff || isPaused) ? ' is-off' : '');
 
+        if (isPaused && s.pauseDetails) {
+          const pd = s.pauseDetails;
+          const ruleLabel = (pd.category ? pd.category + ':' : '') + (pd.ruleId || s.pauseReason || 'safety');
+          const winLabel = pd.windowTitle ? (' · "' + pd.windowTitle.slice(0, 48) + '"' + (pd.processName ? ' [' + pd.processName + ']' : '')) : '';
+          setBanner('PAUSED (' + ruleLabel + ')' + winLabel + ' — Human Resume required', 'warn');
+        }
+
         for (const btn of el.modeBtns) {
           btn.classList.toggle('active', btn.dataset.mode === mode);
         }
@@ -757,10 +764,21 @@
       el.btnKill.addEventListener('click', async () => {
         const isStopped = latestState && (latestState.killSwitchLatched || latestState.paused);
         try {
-          await callTool('desktop_safety', {
-            action: isStopped ? 'resume' : 'kill',
-            reason: isStopped ? 'companion_turn_on' : 'companion_kill_switch'
+          const resp = await fetch('/api/safety', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-DI-Dive-Human-UI': '1',
+              ...(authToken ? { Authorization: 'Bearer ' + authToken } : {})
+            },
+            body: JSON.stringify({
+              action: isStopped ? 'resume' : 'kill',
+              reason: isStopped ? 'companion_turn_on' : 'companion_kill_switch',
+              humanInitiated: true
+            })
           });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + resp.status));
           await refreshStatus();
         } catch (err) {
           setBanner('Safety toggle failed: ' + err.message, 'danger');

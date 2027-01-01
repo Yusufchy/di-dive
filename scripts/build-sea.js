@@ -28,6 +28,8 @@ const REQUIRED_SOURCE_PATHS = [
   'src/mcp-probe.js',
   'src/config.js',
   'src/hub.js',
+  'src/cdp-direct.js',
+  'src/child-session.js',
   'src/native-bridge.js',
   'src/memory-engine.js',
   'src/memory-seeds.json',

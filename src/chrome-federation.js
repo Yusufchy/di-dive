@@ -16,6 +16,14 @@
 
 const fs = require('node:fs');
 const { CHROME_FEDERATION_HUBS } = require('./config');
+const {
+  cdpClick,
+  cdpScroll,
+  cdpDrag,
+  cdpInsertText,
+  cdpDispatchKey,
+  cdpInspectActiveEditable
+} = require('./cdp-direct');
 
 const DEFAULT_PROBE_TIMEOUT_MS = 600;
 const DEFAULT_CALL_TIMEOUT_MS = 30000;
@@ -283,29 +291,61 @@ function mapScreenPointToDom(screenX, screenY, viewportMeta = {}) {
 }
 
 /**
- * Tier-0 Zero-Focus-Steal Chrome Auto-CDP Click Helper.
- * Routes eligible Chrome/Chromium viewport clicks directly through a connected local
- * VionixAI Chrome Extension hub (:17380-:17410) with ZERO physical mouse touch,
- * ZERO Windows touch cursor hiding, and ZERO foreground focus theft.
+ * Tier-0 / Tier-B.1 Zero-Focus-Steal Chrome/Electron Auto-CDP Click Helper.
+ * Routes eligible Chromium/Electron clicks via direct local CDP (`Input.dispatchMouseEvent`)
+ * or a connected local VionixAI Chrome Extension hub (:17380-:17410) with ZERO physical mouse touch.
  */
 async function tryAutoChromeCdpClick({
   x = null,
   y = null,
+  clientX = null,
+  clientY = null,
+  button = 'left',
+  clicks = 1,
   selector = null,
   activeWindow = null,
+  cdpPort = null,
+  targetUrlContains = '',
+  titleContains = '',
   preferredBrand = null,
   preferredPort = null,
   timeoutMs = 2200,
   fetchImpl = globalThis.fetch,
   callChromeToolImpl = null
 } = {}) {
+  const numCdpPort = Number(cdpPort || process.env.DI_DIVE_CDP_PORT || 0);
+  if (Number.isInteger(numCdpPort) && numCdpPort >= 1024 && numCdpPort <= 65535) {
+    try {
+      const direct = await cdpClick({
+        port: numCdpPort,
+        x,
+        y,
+        clientX,
+        clientY,
+        button,
+        clicks,
+        windowBounds: activeWindow?.bounds || null,
+        targetUrlContains,
+        titleContains,
+        timeoutMs
+      });
+      if (direct && direct.matched) {
+        return direct;
+      }
+    } catch (_directErr) {
+      // Fall through to VionixAI Chrome Extension hub if direct CDP unavailable
+    }
+  }
+
   if (!isBrowserWindow(activeWindow)) {
     return { matched: false, reason: 'not_browser_window' };
   }
   const invoker = typeof callChromeToolImpl === 'function' ? callChromeToolImpl : callChromeTool;
   const cleanSelector = typeof selector === 'string' && selector.trim() ? selector.trim() : null;
+  const cleanButton = String(button || 'left').toLowerCase();
+  const totalClicks = Math.max(1, Math.min(3, Number(clicks) || 1));
 
-  if (cleanSelector) {
+  if (cleanSelector && cleanButton === 'left' && totalClicks === 1) {
     try {
       const res = await invoker({
         toolName: 'chrome_click',
@@ -322,8 +362,6 @@ async function tryAutoChromeCdpClick({
         hub: res.hub || null,
         selector: cleanSelector,
         data: res.data,
-        physicalMouseTouched: false,
-        pointerMoved: false,
         focusStolen: false
       };
     } catch (err) {
@@ -338,10 +376,15 @@ async function tryAutoChromeCdpClick({
   }
 
   const bounds = activeWindow?.bounds && typeof activeWindow.bounds === 'object' ? activeWindow.bounds : null;
+  const btnNum = cleanButton === 'right' ? 2 : (cleanButton === 'middle' ? 1 : 0);
+  const btnsMask = cleanButton === 'right' ? 2 : (cleanButton === 'middle' ? 4 : 1);
   const expr = `(() => {
     const sx = ${JSON.stringify(sx)};
     const sy = ${JSON.stringify(sy)};
     const winBounds = ${JSON.stringify(bounds)};
+    const btnNum = ${btnNum};
+    const btnsMask = ${btnsMask};
+    const totalClicks = ${totalClicks};
     const dpr = window.devicePixelRatio || 1;
     const winX = winBounds && Number.isFinite(winBounds.x) ? winBounds.x : (window.screenX * dpr);
     const winY = winBounds && Number.isFinite(winBounds.y) ? winBounds.y : (window.screenY * dpr);
@@ -367,13 +410,24 @@ async function tryAutoChromeCdpClick({
     }
     const target = el.closest('button, a, [role="button"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="option"], input, select, textarea, label, [contenteditable="true"], [tabindex]') || el;
     const rect = target.getBoundingClientRect();
-    const common = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 1 };
-    try { target.dispatchEvent(new PointerEvent('pointerdown', common)); } catch {}
-    try { target.dispatchEvent(new MouseEvent('mousedown', common)); } catch {}
-    try { target.dispatchEvent(new PointerEvent('pointerup', { ...common, buttons: 0 })); } catch {}
-    try { target.dispatchEvent(new MouseEvent('mouseup', { ...common, buttons: 0 })); } catch {}
-    if (typeof target.click === 'function') target.click();
-    if (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(target.tagName)) {
+    const common = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: btnNum, buttons: btnsMask };
+    for (let i = 1; i <= totalClicks; i++) {
+      try { target.dispatchEvent(new PointerEvent('pointerdown', { ...common, detail: i })); } catch {}
+      try { target.dispatchEvent(new MouseEvent('mousedown', { ...common, detail: i })); } catch {}
+      try { target.dispatchEvent(new PointerEvent('pointerup', { ...common, buttons: 0, detail: i })); } catch {}
+      try { target.dispatchEvent(new MouseEvent('mouseup', { ...common, buttons: 0, detail: i })); } catch {}
+      if (btnNum === 0) {
+        if (typeof target.click === 'function') target.click();
+      } else if (btnNum === 2) {
+        try { target.dispatchEvent(new MouseEvent('contextmenu', { ...common, buttons: 0 })); } catch {}
+      } else if (btnNum === 1) {
+        try { target.dispatchEvent(new MouseEvent('auxclick', { ...common, buttons: 0 })); } catch {}
+      }
+    }
+    if (btnNum === 0 && totalClicks >= 2) {
+      try { target.dispatchEvent(new MouseEvent('dblclick', { ...common, buttons: 0, detail: 2 })); } catch {}
+    }
+    if (btnNum === 0 && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(target.tagName))) {
       try { target.focus({ preventScroll: true }); } catch {}
     }
     return {
@@ -407,12 +461,12 @@ async function tryAutoChromeCdpClick({
         hub: res.hub || null,
         clientX: payload.cx,
         clientY: payload.cy,
+        button: cleanButton,
+        clicks: totalClicks,
         tag: payload.tag || null,
         role: payload.role || null,
         label: payload.label || '',
         rect: payload.rect || null,
-        physicalMouseTouched: false,
-        pointerMoved: false,
         focusStolen: false
       };
     }
@@ -420,6 +474,274 @@ async function tryAutoChromeCdpClick({
   } catch (err) {
     return { matched: false, reason: err?.message || 'chrome_cdp_unavailable' };
   }
+}
+
+async function tryAutoChromeCdpScroll({
+  x = null,
+  y = null,
+  clientX = null,
+  clientY = null,
+  amount = -360,
+  horizontal = false,
+  activeWindow = null,
+  cdpPort = null,
+  targetUrlContains = '',
+  titleContains = '',
+  preferredBrand = null,
+  preferredPort = null,
+  timeoutMs = 2200,
+  fetchImpl = globalThis.fetch,
+  callChromeToolImpl = null
+} = {}) {
+  const numCdpPort = Number(cdpPort || process.env.DI_DIVE_CDP_PORT || 0);
+  if (Number.isInteger(numCdpPort) && numCdpPort >= 1024 && numCdpPort <= 65535) {
+    try {
+      const direct = await cdpScroll({
+        port: numCdpPort,
+        x,
+        y,
+        clientX,
+        clientY,
+        amount,
+        horizontal,
+        windowBounds: activeWindow?.bounds || null,
+        targetUrlContains,
+        titleContains,
+        timeoutMs
+      });
+      if (direct && direct.matched) return direct;
+    } catch (_e) {}
+  }
+
+  if (!isBrowserWindow(activeWindow)) {
+    return { matched: false, reason: 'not_browser_window' };
+  }
+  const invoker = typeof callChromeToolImpl === 'function' ? callChromeToolImpl : callChromeTool;
+  const delta = -Number(amount || -360);
+  const expr = `(() => {
+    const dx = ${horizontal ? delta : 0};
+    const dy = ${horizontal ? 0 : delta};
+    const cx = Math.floor(window.innerWidth / 2);
+    const cy = Math.floor(window.innerHeight / 2);
+    let el = document.elementFromPoint(cx, cy);
+    let scroller = null;
+    while (el && el !== document.documentElement) {
+      const st = getComputedStyle(el);
+      const canY = /(auto|scroll)/.test(st.overflowY) && el.scrollHeight > el.clientHeight + 2;
+      const canX = /(auto|scroll)/.test(st.overflowX) && el.scrollWidth > el.clientWidth + 2;
+      if ((dy !== 0 && canY) || (dx !== 0 && canX)) { scroller = el; break; }
+      el = el.parentElement;
+    }
+    const before = { winX: Math.round(window.scrollX), winY: Math.round(window.scrollY), elTop: scroller ? Math.round(scroller.scrollTop) : null, elLeft: scroller ? Math.round(scroller.scrollLeft) : null };
+    if (scroller) scroller.scrollBy(dx, dy);
+    else window.scrollBy(dx, dy);
+    const after = { winX: Math.round(window.scrollX), winY: Math.round(window.scrollY), elTop: scroller ? Math.round(scroller.scrollTop) : null, elLeft: scroller ? Math.round(scroller.scrollLeft) : null };
+    return {
+      matched: true,
+      verified: before.winY !== after.winY || before.winX !== after.winX || before.elTop !== after.elTop || before.elLeft !== after.elLeft,
+      scrollBefore: before,
+      scrollAfter: after
+    };
+  })()`;
+  try {
+    const res = await invoker({
+      toolName: 'chrome_evaluate',
+      args: { expression: expr },
+      preferredBrand,
+      preferredPort,
+      timeoutMs,
+      fetchImpl
+    });
+    const payload = res?.data?.result || res?.data;
+    if (payload && payload.matched) {
+      return {
+        matched: true,
+        scrolled: true,
+        verified: Boolean(payload.verified),
+        mode: 'chrome_cdp_auto_scroll',
+        hub: res.hub || null,
+        amount: Number(amount || -360),
+        horizontal: Boolean(horizontal),
+        scrollBefore: payload.scrollBefore,
+        scrollAfter: payload.scrollAfter,
+        focusStolen: false
+      };
+    }
+  } catch (_e) {}
+  return { matched: false, reason: 'chrome_scroll_unavailable' };
+}
+
+async function tryAutoChromeCdpDrag({
+  fromX = null,
+  fromY = null,
+  toX = null,
+  toY = null,
+  fromClientX = null,
+  fromClientY = null,
+  toClientX = null,
+  toClientY = null,
+  activeWindow = null,
+  cdpPort = null,
+  targetUrlContains = '',
+  titleContains = '',
+  preferredBrand = null,
+  preferredPort = null,
+  timeoutMs = 3000,
+  fetchImpl = globalThis.fetch,
+  callChromeToolImpl = null
+} = {}) {
+  const numCdpPort = Number(cdpPort || process.env.DI_DIVE_CDP_PORT || 0);
+  if (Number.isInteger(numCdpPort) && numCdpPort >= 1024 && numCdpPort <= 65535) {
+    try {
+      const direct = await cdpDrag({
+        port: numCdpPort,
+        fromX,
+        fromY,
+        toX,
+        toY,
+        fromClientX,
+        fromClientY,
+        toClientX,
+        toClientY,
+        windowBounds: activeWindow?.bounds || null,
+        targetUrlContains,
+        titleContains,
+        timeoutMs
+      });
+      if (direct && direct.matched) return direct;
+    } catch (_e) {}
+  }
+
+  if (!isBrowserWindow(activeWindow)) {
+    return { matched: false, reason: 'not_browser_window' };
+  }
+  const invoker = typeof callChromeToolImpl === 'function' ? callChromeToolImpl : callChromeTool;
+  const bounds = activeWindow?.bounds || null;
+  const expr = `(() => {
+    const fx = ${JSON.stringify(Number(fromX))}, fy = ${JSON.stringify(Number(fromY))};
+    const tx = ${JSON.stringify(Number(toX))}, ty = ${JSON.stringify(Number(toY))};
+    const wb = ${JSON.stringify(bounds)};
+    const dpr = window.devicePixelRatio || 1;
+    const winX = wb && Number.isFinite(wb.x) ? wb.x : (window.screenX * dpr);
+    const winY = wb && Number.isFinite(wb.y) ? wb.y : (window.screenY * dpr);
+    const outerW = wb && Number.isFinite(wb.width) ? wb.width : (window.outerWidth * dpr);
+    const outerH = wb && Number.isFinite(wb.height) ? wb.height : (window.outerHeight * dpr);
+    const frameLeft = Math.max(0, Math.round((outerW - Math.round(window.innerWidth * dpr)) / 2));
+    const chromeTop = Math.max(0, outerH - Math.round(window.innerHeight * dpr) - frameLeft);
+    const cfx = Math.round((fx - (winX + frameLeft)) / dpr);
+    const cfy = Math.round((fy - (winY + chromeTop)) / dpr);
+    const ctx = Math.round((tx - (winX + frameLeft)) / dpr);
+    const cty = Math.round((ty - (winY + chromeTop)) / dpr);
+    if (cfx < 0 || cfy < 0 || ctx < 0 || cty < 0 || cfx >= window.innerWidth || cfy >= window.innerHeight) {
+      return { matched: false, reason: 'outside_viewport' };
+    }
+    const el = document.elementFromPoint(cfx, cfy);
+    if (!el) return { matched: false, reason: 'no_element' };
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: cfx, clientY: cfy, button: 0, buttons: 1 }));
+    for (let i = 1; i <= 8; i++) {
+      const mx = Math.round(cfx + ((ctx - cfx) * i) / 8);
+      const my = Math.round(cfy + ((cty - cfy) * i) / 8);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: mx, clientY: my, button: 0, buttons: 1 }));
+    }
+    const endEl = document.elementFromPoint(ctx, cty) || el;
+    endEl.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: ctx, clientY: cty, button: 0, buttons: 0 }));
+    return { matched: true, fromClientX: cfx, fromClientY: cfy, toClientX: ctx, toClientY: cty };
+  })()`;
+  try {
+    const res = await invoker({
+      toolName: 'chrome_evaluate',
+      args: { expression: expr },
+      preferredBrand,
+      preferredPort,
+      timeoutMs,
+      fetchImpl
+    });
+    const payload = res?.data?.result || res?.data;
+    if (payload && payload.matched) {
+      return {
+        matched: true,
+        dragged: true,
+        verified: true,
+        mode: 'chrome_cdp_auto_drag',
+        hub: res.hub || null,
+        ...payload,
+        focusStolen: false
+      };
+    }
+  } catch (_e) {}
+  return { matched: false, reason: 'chrome_drag_unavailable' };
+}
+
+async function tryAutoChromeCdpType({
+  text = '',
+  clearFirst = false,
+  pressEnter = false,
+  activeWindow = null,
+  cdpPort = null,
+  targetUrlContains = '',
+  titleContains = '',
+  timeoutMs = 2500
+} = {}) {
+  const numCdpPort = Number(cdpPort || process.env.DI_DIVE_CDP_PORT || 0);
+  if (Number.isInteger(numCdpPort) && numCdpPort >= 1024 && numCdpPort <= 65535) {
+    try {
+      const direct = await cdpInsertText({
+        port: numCdpPort,
+        text,
+        clearFirst,
+        pressEnter,
+        targetUrlContains,
+        titleContains,
+        timeoutMs
+      });
+      if (direct && direct.matched) return direct;
+    } catch (_e) {}
+  }
+  return { matched: false, reason: 'cdp_type_unavailable' };
+}
+
+async function tryAutoChromeCdpHotkey({
+  keys = '',
+  cdpPort = null,
+  targetUrlContains = '',
+  titleContains = '',
+  timeoutMs = 2500
+} = {}) {
+  const numCdpPort = Number(cdpPort || process.env.DI_DIVE_CDP_PORT || 0);
+  if (Number.isInteger(numCdpPort) && numCdpPort >= 1024 && numCdpPort <= 65535) {
+    try {
+      const direct = await cdpDispatchKey({
+        port: numCdpPort,
+        keys,
+        targetUrlContains,
+        titleContains,
+        timeoutMs
+      });
+      if (direct && direct.matched) return direct;
+    } catch (_e) {}
+  }
+  return { matched: false, reason: 'cdp_hotkey_unavailable' };
+}
+
+async function tryAutoChromeCdpInspectEditable({
+  cdpPort = null,
+  targetUrlContains = '',
+  titleContains = '',
+  timeoutMs = 2000
+} = {}) {
+  const numCdpPort = Number(cdpPort || process.env.DI_DIVE_CDP_PORT || 0);
+  if (Number.isInteger(numCdpPort) && numCdpPort >= 1024 && numCdpPort <= 65535) {
+    try {
+      const direct = await cdpInspectActiveEditable({
+        port: numCdpPort,
+        targetUrlContains,
+        titleContains,
+        timeoutMs
+      });
+      if (direct && direct.matched) return direct;
+    } catch (_e) {}
+  }
+  return { matched: false };
 }
 
 function resolveHubToken(hub) {
@@ -838,6 +1160,11 @@ module.exports = {
   mapDomRectToScreen,
   mapScreenPointToDom,
   tryAutoChromeCdpClick,
+  tryAutoChromeCdpScroll,
+  tryAutoChromeCdpDrag,
+  tryAutoChromeCdpType,
+  tryAutoChromeCdpHotkey,
+  tryAutoChromeCdpInspectEditable,
   resolveHubToken,
   sanitizeChromeHubForOutput,
   sanitizeChromeFederationReport,

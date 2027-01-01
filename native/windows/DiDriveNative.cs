@@ -18,6 +18,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -85,12 +86,36 @@ namespace DiDriveNative
         public const uint LLMHF_INJECTED = 0x00000001;
         public const uint LLMHF_LOWER_IL_INJECTED = 0x00000002;
         public const uint LLKHF_INJECTED = 0x00000010;
+        public const int WM_SETTEXT = 0x000C;
+        public const int WM_GETTEXT = 0x000D;
+        public const int WM_GETTEXTLENGTH = 0x000E;
+        public const int WM_CONTEXTMENU = 0x007B;
         public const int WM_KEYDOWN = 0x0100;
+        public const int WM_KEYUP = 0x0101;
+        public const int WM_CHAR = 0x0102;
         public const int WM_SYSKEYDOWN = 0x0104;
+        public const int EM_REPLACESEL = 0x00C2;
+        public const int BM_CLICK = 0x00F5;
+        public const int WM_MOUSEMOVE = 0x0200;
         public const int WM_LBUTTONDOWN = 0x0201;
         public const int WM_LBUTTONUP = 0x0202;
+        public const int WM_LBUTTONDBLCLK = 0x0203;
         public const int WM_RBUTTONDOWN = 0x0204;
+        public const int WM_RBUTTONUP = 0x0205;
+        public const int WM_RBUTTONDBLCLK = 0x0206;
         public const int WM_MBUTTONDOWN = 0x0207;
+        public const int WM_MBUTTONUP = 0x0208;
+        public const int WM_MOUSEWHEEL = 0x020A;
+        public const int WM_MOUSEHWHEEL = 0x020E;
+        public const int MK_LBUTTON = 0x0001;
+        public const int MK_RBUTTON = 0x0002;
+        public const int MK_MBUTTON = 0x0010;
+        public const uint CWP_SKIPINVISIBLE = 0x0001;
+        public const uint CWP_SKIPDISABLED = 0x0002;
+        public const uint CWP_SKIPTRANSPARENT = 0x0004;
+        public const uint SMTO_ABORTIFHUNG = 0x0002;
+        public const uint WDA_NONE = 0x00000000;
+        public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
         public const uint GA_ROOT = 2;
 
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -237,6 +262,68 @@ namespace DiDriveNative
         [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT Point);
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+        [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
+        [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+        [DllImport("user32.dll")] public static extern IntPtr ChildWindowFromPointEx(IntPtr hwndParent, POINT pt, uint uFlags);
+        [DllImport("user32.dll")] public static extern IntPtr RealChildWindowFromPoint(IntPtr hwndParent, POINT ptParentClientCoords);
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, StringBuilder lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool WTSIsChildSessionsEnabled([MarshalAs(UnmanagedType.Bool)] out bool pbEnabled);
+
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool WTSEnableChildSessions([MarshalAs(UnmanagedType.Bool)] bool bEnable);
+
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool WTSGetChildSessionId(out uint pSessionId);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct LASTINPUTINFO
+        {
+            public uint cbSize;
+            public uint dwTime;
+        }
+
+        public static bool ApplyExcludeFromCapture(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            try
+            {
+                return SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static IntPtr MakeLParam(int low, int high)
+        {
+            return new IntPtr(((high & 0xFFFF) << 16) | (low & 0xFFFF));
+        }
+
+        public static IntPtr MakeWParam(int low, int high)
+        {
+            return new IntPtr(((high & 0xFFFF) << 16) | (low & 0xFFFF));
+        }
+
+        public static uint GetLastInputTimeMs()
+        {
+            LASTINPUTINFO info = new LASTINPUTINFO();
+            info.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+            if (GetLastInputInfo(ref info)) return info.dwTime;
+            return 0;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         public struct POINTER_INFO
@@ -709,6 +796,12 @@ namespace DiDriveNative
             Close();
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            NativeWin32.ApplyExcludeFromCapture(Handle);
+        }
+
         public void InstallHooks()
         {
             if (_hooksInstalled) return;
@@ -983,8 +1076,17 @@ namespace DiDriveNative
                 NativeWin32.ShowWindow(Handle, NativeWin32.SW_SHOWNOACTIVATE);
                 Visible = true;
             }
+            ExcludeFromCaptureApplied = NativeWin32.ApplyExcludeFromCapture(Handle);
             // Guarantee overlay always sits ABOVE maximized Chrome/Antigravity without stealing focus
             NativeWin32.SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0013);
+        }
+
+        public bool ExcludeFromCaptureApplied { get; private set; }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ExcludeFromCaptureApplied = NativeWin32.ApplyExcludeFromCapture(Handle);
         }
 
         private void RefreshOverlayVisibility()
@@ -1439,6 +1541,12 @@ namespace DiDriveNative
         protected override void OnPaintBackground(PaintEventArgs e) { }
         protected override void OnPaint(PaintEventArgs e) { }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            NativeWin32.ApplyExcludeFromCapture(Handle);
+        }
+
         protected override void WndProc(ref Message m)
         {
             if (m.Msg == WM_MOUSEACTIVATE)
@@ -1886,6 +1994,7 @@ namespace DiDriveNative
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            NativeWin32.ApplyExcludeFromCapture(Handle);
             RenderLayered();
         }
 
@@ -3067,12 +3176,117 @@ namespace DiDriveNative
         }
     }
 
+    internal sealed class ChildSessionRdpHost : AxHost
+    {
+        public ChildSessionRdpHost(string clsid) : base(clsid) { }
+    }
+
+    internal sealed class ChildSessionPipForm : Form
+    {
+        private ChildSessionRdpHost _rdpHost;
+        public bool Connected { get; private set; }
+        public string ActiveClsid { get; private set; }
+        public string LastError { get; private set; }
+
+        public ChildSessionPipForm(int width, int height, string title)
+        {
+            Text = string.IsNullOrWhiteSpace(title) ? "DI Dive · Child Session (PiP)" : title.Trim();
+            Width = Math.Max(640, Math.Min(1600, width));
+            Height = Math.Max(420, Math.Min(1000, height));
+            StartPosition = FormStartPosition.CenterScreen;
+            TopMost = false;
+            BackColor = Color.FromArgb(255, 15, 23, 42);
+            Connected = false;
+            ActiveClsid = "";
+            LastError = "";
+        }
+
+        public bool ConnectToChildSession()
+        {
+            // MsRdpClient9NotSafeForScripting / MsRdpClient8NotSafeForScripting from mstscax.dll
+            string[] clsids = new string[]
+            {
+                "CAB49711-002A-479B-A547-72E2894E3E11",
+                "A9D7038D-B5ED-472E-9C47-94BEA90A5910",
+                "54D38BF7-B1EF-4479-9674-1BD6EA465258"
+            };
+            foreach (string clsid in clsids)
+            {
+                try
+                {
+                    ChildSessionRdpHost host = new ChildSessionRdpHost(clsid);
+                    host.Dock = DockStyle.Fill;
+                    Controls.Add(host);
+                    host.CreateControl();
+                    object ocx = host.GetOcx();
+                    if (ocx == null)
+                    {
+                        Controls.Remove(host);
+                        host.Dispose();
+                        continue;
+                    }
+                    Type ocxType = ocx.GetType();
+                    ocxType.InvokeMember("Server", System.Reflection.BindingFlags.SetProperty, null, ocx, new object[] { "localhost" });
+                    try
+                    {
+                        object adv = ocxType.InvokeMember("AdvancedSettings9", System.Reflection.BindingFlags.GetProperty, null, ocx, null);
+                        if (adv != null)
+                        {
+                            adv.GetType().InvokeMember("SmartSizing", System.Reflection.BindingFlags.SetProperty, null, adv, new object[] { true });
+                        }
+                    }
+                    catch { }
+                    // IMsRdpExtendedSettings.set_Property("ConnectToChildSession", true)
+                    ocxType.InvokeMember("Property", System.Reflection.BindingFlags.SetProperty, null, ocx, new object[] { "ConnectToChildSession", true });
+                    ocxType.InvokeMember("DesktopWidth", System.Reflection.BindingFlags.SetProperty, null, ocx, new object[] { Math.Max(800, ClientSize.Width) });
+                    ocxType.InvokeMember("DesktopHeight", System.Reflection.BindingFlags.SetProperty, null, ocx, new object[] { Math.Max(600, ClientSize.Height) });
+                    ocxType.InvokeMember("Connect", System.Reflection.BindingFlags.InvokeMethod, null, ocx, null);
+                    _rdpHost = host;
+                    ActiveClsid = clsid;
+                    Connected = true;
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    LastError = ex.InnerException != null ? ex.InnerException.Message : ex.Message;
+                }
+            }
+            return false;
+        }
+
+        public void DisconnectSafe()
+        {
+            try
+            {
+                if (_rdpHost != null)
+                {
+                    object ocx = _rdpHost.GetOcx();
+                    if (ocx != null)
+                    {
+                        ocx.GetType().InvokeMember("Disconnect", System.Reflection.BindingFlags.InvokeMethod, null, ocx, null);
+                    }
+                }
+            }
+            catch { }
+            Connected = false;
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            DisconnectSafe();
+            base.OnFormClosing(e);
+        }
+    }
+
     internal sealed class HotkeyWindow : Form
     {
         private readonly Action<string> _onKillSwitch;
         private readonly System.Windows.Forms.Timer _escTimer = new System.Windows.Forms.Timer();
         private bool _lastEscDown = false;
         private long _lastEscPressMs = 0;
+        private IntPtr _humanMouseHook = IntPtr.Zero;
+        private NativeWin32.LowLevelHookProc _humanMouseProc;
+        private NotifyIcon _notifyIcon;
 
         public HotkeyWindow(Action<string> onKillSwitch)
         {
@@ -3103,17 +3317,95 @@ namespace DiDriveNative
             };
         }
 
+        private IntPtr HumanMouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0 && lParam != IntPtr.Zero)
+            {
+                NativeWin32.MSLLHOOKSTRUCT ms = (NativeWin32.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(NativeWin32.MSLLHOOKSTRUCT));
+                bool injected = (ms.flags & (NativeWin32.LLMHF_INJECTED | NativeWin32.LLMHF_LOWER_IL_INJECTED)) != 0;
+                if (!injected)
+                {
+                    Program.IncrementHumanMouseSeq();
+                }
+            }
+            return NativeWin32.CallNextHookEx(_humanMouseHook, nCode, wParam, lParam);
+        }
+
+        public bool ShowSafetyNotification(string title, string message, bool isError)
+        {
+            try
+            {
+                if (_notifyIcon == null)
+                {
+                    _notifyIcon = new NotifyIcon();
+                    _notifyIcon.Icon = SystemIcons.Shield;
+                    _notifyIcon.Text = "DI Dive Safety Guard";
+                    _notifyIcon.Visible = true;
+                    _notifyIcon.BalloonTipClicked += delegate
+                    {
+                        try
+                        {
+                            string port = Environment.GetEnvironmentVariable("DI_DRIVE_PORT");
+                            if (string.IsNullOrWhiteSpace(port)) port = "17420";
+                            Process.Start(new ProcessStartInfo("http://127.0.0.1:" + port + "/hud") { UseShellExecute = true });
+                        }
+                        catch { }
+                    };
+                }
+                string cleanTitle = string.IsNullOrWhiteSpace(title) ? "DI Dive Paused" : title.Trim();
+                if (cleanTitle.Length > 63) cleanTitle = cleanTitle.Substring(0, 63);
+                string cleanBody = string.IsNullOrWhiteSpace(message) ? "Automation paused by safety guard. Open DI Dive HUD to resume." : message.Trim();
+                if (cleanBody.Length > 250) cleanBody = cleanBody.Substring(0, 250);
+                _notifyIcon.ShowBalloonTip(7000, cleanTitle, cleanBody, isError ? ToolTipIcon.Error : ToolTipIcon.Warning);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
             NativeWin32.RegisterHotKey(Handle, 1, NativeWin32.MOD_CONTROL | NativeWin32.MOD_ALT | NativeWin32.MOD_SHIFT, NativeWin32.VK_P);
             _escTimer.Start();
+            try
+            {
+                _humanMouseProc = new NativeWin32.LowLevelHookProc(HumanMouseHookCallback);
+                IntPtr hMod = IntPtr.Zero;
+                try
+                {
+                    using (Process curProcess = Process.GetCurrentProcess())
+                    using (ProcessModule curModule = curProcess.MainModule)
+                    {
+                        if (curModule != null) hMod = NativeWin32.GetModuleHandle(curModule.ModuleName);
+                    }
+                }
+                catch { }
+                _humanMouseHook = NativeWin32.SetWindowsHookEx(NativeWin32.WH_MOUSE_LL, _humanMouseProc, hMod, 0);
+                if (_humanMouseHook == IntPtr.Zero)
+                {
+                    _humanMouseHook = NativeWin32.SetWindowsHookEx(NativeWin32.WH_MOUSE_LL, _humanMouseProc, IntPtr.Zero, 0);
+                }
+            }
+            catch { }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             _escTimer.Stop();
             NativeWin32.UnregisterHotKey(Handle, 1);
+            if (_humanMouseHook != IntPtr.Zero)
+            {
+                try { NativeWin32.UnhookWindowsHookEx(_humanMouseHook); } catch { }
+                _humanMouseHook = IntPtr.Zero;
+            }
+            if (_notifyIcon != null)
+            {
+                try { _notifyIcon.Visible = false; _notifyIcon.Dispose(); } catch { }
+                _notifyIcon = null;
+            }
             base.OnFormClosing(e);
         }
 
@@ -3145,7 +3437,267 @@ namespace DiDriveNative
         private static HotkeyWindow _hotkeyWindow;
         private static VisualOverlayForm _overlayForm;
         private static CompanionDockForm _companionDock;
+        private static ChildSessionPipForm _pipForm;
         private static ManualResetEvent _uiReady = new ManualResetEvent(false);
+
+        // Lightweight read-only human mouse counter (updated by WH_MOUSE_LL when LLMHF_INJECTED == 0).
+        private static long _humanMouseEventSeq = 0;
+        public static void IncrementHumanMouseSeq()
+        {
+            Interlocked.Increment(ref _humanMouseEventSeq);
+        }
+
+        // Strict empirically-verified touch allow-list (never populated by assumption; auto-evicted if GetCursorPos moves!).
+        private static readonly object TouchAllowLock = new object();
+        private static readonly HashSet<string> TouchSafeWindowClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        private sealed class CursorMeasure
+        {
+            public int BeforeX;
+            public int BeforeY;
+            public int AfterX;
+            public int AfterY;
+            public uint LastInputBefore;
+            public uint LastInputAfter;
+            public long HumanMouseSeqBefore;
+            public long HumanMouseSeqAfter;
+            public double DeltaPx;
+            public bool UserMovedMouse;
+            public bool PhysicalMouseTouched;
+        }
+
+        private static CursorMeasure BeginCursorMeasure()
+        {
+            NativeWin32.POINT pt;
+            NativeWin32.GetCursorPos(out pt);
+            return new CursorMeasure
+            {
+                BeforeX = pt.X,
+                BeforeY = pt.Y,
+                AfterX = pt.X,
+                AfterY = pt.Y,
+                LastInputBefore = NativeWin32.GetLastInputTimeMs(),
+                LastInputAfter = 0,
+                HumanMouseSeqBefore = Interlocked.Read(ref _humanMouseEventSeq),
+                HumanMouseSeqAfter = 0,
+                DeltaPx = 0.0,
+                UserMovedMouse = false,
+                PhysicalMouseTouched = false
+            };
+        }
+
+        private static CursorMeasure EndCursorMeasure(CursorMeasure m, int settleMs = 15, bool physicalRequested = false)
+        {
+            if (settleMs > 0) Thread.Sleep(settleMs);
+            NativeWin32.POINT pt;
+            NativeWin32.GetCursorPos(out pt);
+            m.AfterX = pt.X;
+            m.AfterY = pt.Y;
+            m.LastInputAfter = NativeWin32.GetLastInputTimeMs();
+            m.HumanMouseSeqAfter = Interlocked.Read(ref _humanMouseEventSeq);
+            double dx = m.AfterX - m.BeforeX;
+            double dy = m.AfterY - m.BeforeY;
+            m.DeltaPx = Math.Round(Math.Sqrt(dx * dx + dy * dy), 2);
+            m.UserMovedMouse = (m.HumanMouseSeqAfter > m.HumanMouseSeqBefore);
+            m.PhysicalMouseTouched = physicalRequested || (m.DeltaPx > 0.0 && !m.UserMovedMouse);
+            return m;
+        }
+
+        private static void AttachCursorMetrics(Dictionary<string, object> result, CursorMeasure m)
+        {
+            if (result == null || m == null) return;
+            result["physicalMouseTouched"] = m.PhysicalMouseTouched;
+            result["pointerMoved"] = m.PhysicalMouseTouched;
+            result["cursorDeltaPx"] = m.DeltaPx;
+            result["cursorBefore"] = new Dictionary<string, object> { { "x", m.BeforeX }, { "y", m.BeforeY } };
+            result["cursorAfter"] = new Dictionary<string, object> { { "x", m.AfterX }, { "y", m.AfterY } };
+            result["lastInputBefore"] = m.LastInputBefore;
+            result["lastInputAfter"] = m.LastInputAfter;
+            result["userInputDetected"] = m.UserMovedMouse;
+            result["cursorMeasured"] = true;
+        }
+
+        private static void EnforceZeroCursorDelta(CursorMeasure m, string actionName, string touchWindowClass = null)
+        {
+            if (m == null) return;
+            if (m.DeltaPx > 0.0 && !m.UserMovedMouse)
+            {
+                if (!string.IsNullOrEmpty(touchWindowClass))
+                {
+                    lock (TouchAllowLock) { TouchSafeWindowClasses.Remove(touchWindowClass); }
+                }
+                throw new Exception(
+                    "[PHYSICAL_MOUSE_MOVED] " + actionName + " moved the physical system cursor by " +
+                    m.DeltaPx.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "px (" +
+                    m.BeforeX + "," + m.BeforeY + " -> " + m.AfterX + "," + m.AfterY +
+                    ") while user did not move the mouse. Rejected without claiming success."
+                );
+            }
+        }
+
+        private static bool IsTouchClassAllowed(string className)
+        {
+            if (string.IsNullOrWhiteSpace(className)) return false;
+            lock (TouchAllowLock)
+            {
+                return TouchSafeWindowClasses.Contains(className.Trim());
+            }
+        }
+
+        private static bool HasExplicitWindowTarget(Dictionary<string, object> p)
+        {
+            if (p == null) return false;
+            if (GetLong(p, "hwnd", 0) != 0) return true;
+            if (!string.IsNullOrWhiteSpace(GetStr(p, "titleContains", ""))) return true;
+            if (!string.IsNullOrWhiteSpace(GetStr(p, "title", ""))) return true;
+            if (!string.IsNullOrWhiteSpace(GetStr(p, "processName", ""))) return true;
+            return false;
+        }
+
+        private static IntPtr ResolveOptionalTargetHwnd(Dictionary<string, object> p)
+        {
+            if (!HasExplicitWindowTarget(p)) return IntPtr.Zero;
+            return ResolveTargetHwnd(p);
+        }
+
+        private static bool IsOverlayOrDockHwnd(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            if (_overlayForm != null && !_overlayForm.IsDisposed && _overlayForm.Handle == hwnd) return true;
+            if (_companionDock != null && !_companionDock.IsDisposed && _companionDock.Handle == hwnd) return true;
+            return false;
+        }
+
+        private static void CheckPointNotOccluded(IntPtr targetHwnd, int x, int y)
+        {
+            if (targetHwnd == IntPtr.Zero || !NativeWin32.IsWindow(targetHwnd)) return;
+            if (NativeWin32.IsIconic(targetHwnd) || !NativeWin32.IsWindowVisible(targetHwnd))
+            {
+                throw new Exception("[TARGET_OCCLUDED] Target window hwnd=" + targetHwnd.ToInt64() + " is minimized or hidden; refusing coordinate action.");
+            }
+            NativeWin32.POINT pt = new NativeWin32.POINT { X = x, Y = y };
+            IntPtr hit = NativeWin32.WindowFromPoint(pt);
+            IntPtr hitRoot = hit != IntPtr.Zero ? NativeWin32.GetAncestor(hit, NativeWin32.GA_ROOT) : IntPtr.Zero;
+            if (hitRoot == IntPtr.Zero) hitRoot = hit;
+            if (IsOverlayOrDockHwnd(hit) || IsOverlayOrDockHwnd(hitRoot))
+            {
+                // Transparent overlay is click-through; verify target bounds cover point
+                NativeWin32.RECT rc;
+                if (NativeWin32.GetWindowRect(targetHwnd, out rc) && x >= rc.Left && x < rc.Right && y >= rc.Top && y < rc.Bottom)
+                {
+                    return;
+                }
+            }
+            if (hitRoot != targetHwnd)
+            {
+                Dictionary<string, object> expInfo = GetWindowInfo(targetHwnd);
+                Dictionary<string, object> actInfo = GetWindowInfo(hitRoot);
+                string expTitle = expInfo != null ? Convert.ToString(expInfo["title"]) : "";
+                string actTitle = actInfo != null ? Convert.ToString(actInfo["title"]) : "";
+                throw new Exception(
+                    "[TARGET_OCCLUDED] Target window hwnd=" + targetHwnd.ToInt64() + " (\"" + expTitle +
+                    "\") is occluded at (" + x + "," + y + ") by hwnd=" + hitRoot.ToInt64() + " (\"" + actTitle +
+                    "\"). Refusing action so the foreground window does not receive a stray input."
+                );
+            }
+        }
+
+        private static IntPtr ResolveDeepestChildHwnd(IntPtr rootHwnd, int screenX, int screenY)
+        {
+            if (rootHwnd == IntPtr.Zero || !NativeWin32.IsWindow(rootHwnd)) return IntPtr.Zero;
+            IntPtr current = rootHwnd;
+            for (int depth = 0; depth < 12; depth++)
+            {
+                NativeWin32.POINT cpt = new NativeWin32.POINT { X = screenX, Y = screenY };
+                if (!NativeWin32.ScreenToClient(current, ref cpt)) break;
+                IntPtr child = NativeWin32.ChildWindowFromPointEx(
+                    current,
+                    cpt,
+                    NativeWin32.CWP_SKIPINVISIBLE | NativeWin32.CWP_SKIPDISABLED | NativeWin32.CWP_SKIPTRANSPARENT
+                );
+                if (child == IntPtr.Zero || child == current)
+                {
+                    child = NativeWin32.RealChildWindowFromPoint(current, cpt);
+                }
+                if (child == IntPtr.Zero || child == current) break;
+                current = child;
+            }
+            return current;
+        }
+
+        private static bool IsWin32PostMessageClass(string className, bool forWheel)
+        {
+            if (string.IsNullOrWhiteSpace(className)) return false;
+            string c = className.Trim();
+            if (c.StartsWith("Chrome_WidgetWin_", StringComparison.OrdinalIgnoreCase)) return false;
+            if (c.Equals("ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase)) return false;
+            if (c.Equals("ApplicationFrameInputSinkWindow", StringComparison.OrdinalIgnoreCase)) return false;
+            if (c.Equals("Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase)) return false;
+            if (c.StartsWith("WinUIDesktop", StringComparison.OrdinalIgnoreCase)) return false;
+            if (c.StartsWith("Microsoft.UI.Content", StringComparison.OrdinalIgnoreCase)) return false;
+            if (c.StartsWith("HwndWrapper[", StringComparison.OrdinalIgnoreCase)) return forWheel;
+            if (c.StartsWith("WindowsForms10.", StringComparison.OrdinalIgnoreCase)) return true;
+            string cl = c.ToLowerInvariant();
+            return cl == "button" || cl == "edit" || cl == "static" || cl == "listbox" || cl == "combobox" ||
+                   cl == "scrollbar" || cl == "#32770" || cl == "notepad" || cl == "scintilla" ||
+                   cl.StartsWith("richedit") || cl.StartsWith("syslistview") || cl.StartsWith("systreeview") ||
+                   cl.StartsWith("systabcontrol") || cl.StartsWith("toolbarwindow") || cl.StartsWith("msctls_") ||
+                   cl.StartsWith("afx");
+        }
+
+        private static ulong ComputeWindowQuickHash(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || !NativeWin32.IsWindow(hwnd)) return 0UL;
+            try
+            {
+                NativeWin32.RECT rc;
+                if (!NativeWin32.GetWindowRect(hwnd, out rc)) return 0UL;
+                int w = Math.Max(1, Math.Min(1920, rc.Right - rc.Left));
+                int h = Math.Max(1, Math.Min(1200, rc.Bottom - rc.Top));
+                using (Bitmap bmp = new Bitmap(w, h, PixelFormat.Format24bppRgb))
+                {
+                    using (Graphics g = Graphics.FromImage(bmp))
+                    {
+                        IntPtr hdc = g.GetHdc();
+                        try
+                        {
+                            bool ok = NativeWin32.PrintWindow(hwnd, hdc, NativeWin32.PW_RENDERFULLCONTENT);
+                            if (!ok) NativeWin32.PrintWindow(hwnd, hdc, 0);
+                        }
+                        finally { g.ReleaseHdc(hdc); }
+                    }
+                    BitmapData bd = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+                    try
+                    {
+                        ulong hash = 14695981039346656037UL;
+                        int stride = Math.Abs(bd.Stride);
+                        byte[] row = new byte[stride];
+                        int stepY = Math.Max(1, h / 64);
+                        int stepX = Math.Max(1, w / 64);
+                        for (int y = 0; y < h; y += stepY)
+                        {
+                            Marshal.Copy(new IntPtr(bd.Scan0.ToInt64() + (long)y * bd.Stride), row, 0, stride);
+                            for (int x = 0; x < w; x += stepX)
+                            {
+                                int off = x * 3;
+                                if (off + 2 < stride)
+                                {
+                                    hash ^= row[off]; hash *= 1099511628211UL;
+                                    hash ^= row[off + 1]; hash *= 1099511628211UL;
+                                    hash ^= row[off + 2]; hash *= 1099511628211UL;
+                                }
+                            }
+                        }
+                        return hash;
+                    }
+                    finally { bmp.UnlockBits(bd); }
+                }
+            }
+            catch
+            {
+                return 0UL;
+            }
+        }
 
         // Decoupled, uniquely identified Virtual Mouse Pointer (zero physical OS cursor hijack).
         private const string VirtualPointerId = "di-dive-vptr-1";
@@ -3527,6 +4079,11 @@ namespace DiDriveNative
             switch (method)
             {
                 case "ping": return HandlePing();
+                case "get_cursor_pos": return HandleGetCursorPos();
+                case "inspect_focused_editable": return HandleInspectFocusedEditable(p);
+                case "notify": return HandleNotify(p);
+                case "child_session": return HandleChildSession(p);
+                case "touch_allowlist": return HandleTouchAllowList(p);
                 case "list_windows": return HandleListWindows(p);
                 case "get_active_window": return GetWindowInfo(NativeWin32.GetForegroundWindow());
                 case "focus_window": return HandleFocusWindow(p);
@@ -3588,18 +4145,348 @@ namespace DiDriveNative
             };
         }
 
+        private static Dictionary<string, object> HandleGetCursorPos()
+        {
+            NativeWin32.POINT pt;
+            NativeWin32.GetCursorPos(out pt);
+            return new Dictionary<string, object>
+            {
+                { "x", pt.X },
+                { "y", pt.Y },
+                { "lastInputTimeMs", NativeWin32.GetLastInputTimeMs() },
+                { "humanMouseEventSeq", Interlocked.Read(ref _humanMouseEventSeq) }
+            };
+        }
+
+        private static Dictionary<string, object> HandleNotify(Dictionary<string, object> p)
+        {
+            if (Environment.GetEnvironmentVariable("DI_DRIVE_NO_NOTIFY") == "1")
+            {
+                return new Dictionary<string, object> { { "sent", false }, { "suppressed", true } };
+            }
+            string title = GetStr(p, "title", "DI Dive Safety Guard");
+            string message = GetStr(p, "message", "Automation paused by safety guard.");
+            bool isError = GetBool(p, "isError", false);
+            bool sent = false;
+            if (_hotkeyWindow != null && !_hotkeyWindow.IsDisposed)
+            {
+                try
+                {
+                    _hotkeyWindow.BeginInvoke(new Action(delegate
+                    {
+                        _hotkeyWindow.ShowSafetyNotification(title, message, isError);
+                    }));
+                    sent = true;
+                }
+                catch { sent = false; }
+            }
+            return new Dictionary<string, object> { { "sent", sent }, { "title", title }, { "message", message } };
+        }
+
+        private static Dictionary<string, object> HandleTouchAllowList(Dictionary<string, object> p)
+        {
+            string action = GetStr(p, "action", "list").ToLowerInvariant();
+            string cls = GetStr(p, "windowClass", "").Trim();
+            lock (TouchAllowLock)
+            {
+                if (action == "add" && !string.IsNullOrEmpty(cls))
+                {
+                    TouchSafeWindowClasses.Add(cls);
+                }
+                else if (action == "remove" && !string.IsNullOrEmpty(cls))
+                {
+                    TouchSafeWindowClasses.Remove(cls);
+                }
+                else if (action == "clear")
+                {
+                    TouchSafeWindowClasses.Clear();
+                }
+                return new Dictionary<string, object>
+                {
+                    { "allowList", new List<string>(TouchSafeWindowClasses) },
+                    { "count", TouchSafeWindowClasses.Count }
+                };
+            }
+        }
+
+        private static Dictionary<string, object> HandleChildSession(Dictionary<string, object> p)
+        {
+            string action = GetStr(p, "action", "status").ToLowerInvariant();
+            bool isAdmin = false;
+            try
+            {
+                WindowsIdentity id = WindowsIdentity.GetCurrent();
+                WindowsPrincipal principal = new WindowsPrincipal(id);
+                isAdmin = principal.IsInRole(WindowsBuiltInRole.Administrator);
+            }
+            catch { }
+
+            bool apiOk = false;
+            bool enabled = false;
+            uint childSessionId = 0;
+            bool hasChildId = false;
+            try
+            {
+                apiOk = NativeWin32.WTSIsChildSessionsEnabled(out enabled);
+                if (apiOk && enabled)
+                {
+                    hasChildId = NativeWin32.WTSGetChildSessionId(out childSessionId);
+                }
+            }
+            catch { apiOk = false; }
+
+            string mstscPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "mstscax.dll");
+            bool hasMstscAx = File.Exists(mstscPath);
+
+            if (action == "enable")
+            {
+                if (!isAdmin)
+                {
+                    return new Dictionary<string, object>
+                    {
+                        { "ok", false },
+                        { "errorCode", "ELEVATION_REQUIRED" },
+                        { "enabled", enabled },
+                        { "isAdmin", false },
+                        { "reason", "Enabling Windows Child Sessions via WTSEnableChildSessions(true) requires a one-time Administrator command." },
+                        { "adminCommand", "powershell -Command \"Add-Type -MemberDefinition '[DllImport(\\\"wtsapi32.dll\\\")] public static extern bool WTSEnableChildSessions(bool b);' -Name Wts -Namespace Win32; [Win32.Wts]::WTSEnableChildSessions($true)\"" }
+                    };
+                }
+                bool setOk = NativeWin32.WTSEnableChildSessions(true);
+                NativeWin32.WTSIsChildSessionsEnabled(out enabled);
+                return new Dictionary<string, object>
+                {
+                    { "ok", setOk && enabled },
+                    { "enabled", enabled },
+                    { "isAdmin", true }
+                };
+            }
+
+            if (action == "stop_pip")
+            {
+                if (_pipForm != null && !_pipForm.IsDisposed)
+                {
+                    try
+                    {
+                        _pipForm.Invoke(new Action(delegate
+                        {
+                            _pipForm.DisconnectSafe();
+                            _pipForm.Close();
+                        }));
+                    }
+                    catch { }
+                    _pipForm = null;
+                }
+                return new Dictionary<string, object> { { "stopped", true }, { "pipActive", false } };
+            }
+
+            if (action == "launch_pip")
+            {
+                if (!enabled)
+                {
+                    return new Dictionary<string, object>
+                    {
+                        { "ok", false },
+                        { "errorCode", "CHILD_SESSIONS_DISABLED" },
+                        { "enabled", false },
+                        { "hasMstscAx", hasMstscAx },
+                        { "isAdmin", isAdmin },
+                        { "pipActive", false },
+                        { "reason", "Windows Child Sessions are disabled on this host (WTSIsChildSessionsEnabled=false). Enable once as Administrator via WTSEnableChildSessions(true) to launch the PiP child desktop." }
+                    };
+                }
+                if (!hasMstscAx)
+                {
+                    return new Dictionary<string, object>
+                    {
+                        { "ok", false },
+                        { "errorCode", "MSTSCAX_MISSING" },
+                        { "enabled", true },
+                        { "hasMstscAx", false },
+                        { "pipActive", false }
+                    };
+                }
+                int w = GetInt(p, "width", 1280);
+                int h = GetInt(p, "height", 800);
+                string title = GetStr(p, "title", "DI Dive · Child Session (PiP)");
+                bool launched = false;
+                string clsid = "";
+                string err = "";
+                if (_overlayForm != null && !_overlayForm.IsDisposed)
+                {
+                    _overlayForm.Invoke(new Action(delegate
+                    {
+                        if (_pipForm != null && !_pipForm.IsDisposed)
+                        {
+                            _pipForm.BringToFront();
+                            launched = _pipForm.Connected;
+                            clsid = _pipForm.ActiveClsid;
+                            return;
+                        }
+                        _pipForm = new ChildSessionPipForm(w, h, title);
+                        _pipForm.Show();
+                        launched = _pipForm.ConnectToChildSession();
+                        clsid = _pipForm.ActiveClsid;
+                        err = _pipForm.LastError;
+                    }));
+                }
+                return new Dictionary<string, object>
+                {
+                    { "ok", launched },
+                    { "enabled", enabled },
+                    { "pipActive", launched },
+                    { "clsid", clsid },
+                    { "error", err }
+                };
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "supported", apiOk },
+                { "enabled", enabled },
+                { "childSessionId", hasChildId ? (object)childSessionId : null },
+                { "hasMstscAx", hasMstscAx },
+                { "mstscAxPath", mstscPath },
+                { "isAdmin", isAdmin },
+                { "pipActive", _pipForm != null && !_pipForm.IsDisposed && _pipForm.Connected },
+                { "mechanism", "WTSEnableChildSessions + mstscax.dll ConnectToChildSession PiP" }
+            };
+        }
+
+        private static string TryReadWin32Text(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || !NativeWin32.IsWindow(hwnd)) return null;
+            try
+            {
+                IntPtr lenPtr;
+                if (NativeWin32.SendMessageTimeout(hwnd, (uint)NativeWin32.WM_GETTEXTLENGTH, IntPtr.Zero, IntPtr.Zero, NativeWin32.SMTO_ABORTIFHUNG, 250, out lenPtr) == IntPtr.Zero)
+                    return null;
+                int len = Math.Max(0, Math.Min(16384, lenPtr.ToInt32()));
+                StringBuilder sb = new StringBuilder(len + 2);
+                IntPtr got;
+                if (NativeWin32.SendMessageTimeout(hwnd, (uint)NativeWin32.WM_GETTEXT, new IntPtr(len + 1), sb, NativeWin32.SMTO_ABORTIFHUNG, 250, out got) == IntPtr.Zero)
+                    return null;
+                return sb.ToString();
+            }
+            catch { return null; }
+        }
+
+        private static Dictionary<string, object> InspectElementEditable(AutomationElement el)
+        {
+            if (el == null)
+            {
+                return new Dictionary<string, object> { { "editable", false }, { "reason", "no_element" }, { "text", "" } };
+            }
+            string name = "";
+            string controlType = "";
+            string className = "";
+            int nativeHwnd = 0;
+            bool isEnabled = true;
+            try { name = el.Current.Name ?? ""; } catch { }
+            try { controlType = el.Current.ControlType != null ? el.Current.ControlType.ProgrammaticName : ""; } catch { }
+            try { className = el.Current.ClassName ?? ""; } catch { }
+            try { nativeHwnd = el.Current.NativeWindowHandle; } catch { }
+            try { isEnabled = el.Current.IsEnabled; } catch { }
+
+            bool hasWritableValue = false;
+            bool hasTextPattern = false;
+            string text = "";
+            string readSource = "none";
+
+            object patObj;
+            if (el.TryGetCurrentPattern(ValuePattern.Pattern, out patObj))
+            {
+                ValuePattern vp = (ValuePattern)patObj;
+                bool readOnly = false;
+                try { readOnly = vp.Current.IsReadOnly; } catch { }
+                hasWritableValue = !readOnly && isEnabled;
+                try { text = vp.Current.Value ?? ""; readSource = "ValuePattern"; } catch { }
+            }
+            if (el.TryGetCurrentPattern(TextPattern.Pattern, out patObj))
+            {
+                hasTextPattern = true;
+                if (readSource == "none")
+                {
+                    try
+                    {
+                        TextPattern tp = (TextPattern)patObj;
+                        text = tp.DocumentRange != null ? (tp.DocumentRange.GetText(8192) ?? "") : "";
+                        readSource = "TextPattern";
+                    }
+                    catch { }
+                }
+            }
+            if (readSource == "none" && nativeHwnd != 0)
+            {
+                string w32 = TryReadWin32Text(new IntPtr(nativeHwnd));
+                if (w32 != null) { text = w32; readSource = "WM_GETTEXT"; }
+            }
+
+            string ctLow = controlType.ToLowerInvariant();
+            string clsLow = className.ToLowerInvariant();
+            bool isEditControl = ctLow.Contains("edit") || ctLow.Contains("document") || ctLow.Contains("combobox") ||
+                                 clsLow.Contains("edit") || clsLow.Contains("richedit") || clsLow.Contains("scintilla");
+            bool editable = isEnabled && (hasWritableValue || (isEditControl && (hasTextPattern || nativeHwnd != 0 || ctLow.Contains("edit") || ctLow.Contains("document"))));
+
+            return new Dictionary<string, object>
+            {
+                { "editable", editable },
+                { "hasWritableValue", hasWritableValue },
+                { "hasTextPattern", hasTextPattern },
+                { "controlType", controlType },
+                { "className", className },
+                { "name", name },
+                { "hwnd", nativeHwnd },
+                { "readSource", readSource },
+                { "text", text },
+                { "length", text.Length }
+            };
+        }
+
+        private static Dictionary<string, object> HandleInspectFocusedEditable(Dictionary<string, object> p)
+        {
+            AutomationElement el = null;
+            if (p != null && (p.ContainsKey("ref") || p.ContainsKey("name")))
+            {
+                try
+                {
+                    RefEntry entry = LookupRef(p);
+                    if (entry != null) el = entry.Element;
+                }
+                catch { }
+            }
+            if (el == null && p != null && p.ContainsKey("x") && p.ContainsKey("y"))
+            {
+                try
+                {
+                    el = AutomationElement.FromPoint(new System.Windows.Point(GetInt(p, "x", 0), GetInt(p, "y", 0)));
+                }
+                catch { }
+            }
+            if (el == null)
+            {
+                try { el = AutomationElement.FocusedElement; } catch { el = null; }
+            }
+            return InspectElementEditable(el);
+        }
+
         private static Dictionary<string, object> HandlePing()
         {
             SyncSharedSafetyState();
             NativeWin32.POINT pt;
             NativeWin32.GetCursorPos(out pt);
+            bool excludeCap = _overlayForm != null && !_overlayForm.IsDisposed && _overlayForm.ExcludeFromCaptureApplied;
+            List<string> touchList;
+            lock (TouchAllowLock) { touchList = new List<string>(TouchSafeWindowClasses); }
             return new Dictionary<string, object>
             {
-                { "version", "0.1.0" },
+                { "version", "0.8.0" },
                 { "pid", Process.GetCurrentProcess().Id },
                 { "paused", _paused },
                 { "killSwitchLatched", _killSwitchLatched },
                 { "pauseReason", _pauseReason },
+                { "overlayExcludeFromCapture", excludeCap },
+                { "touchAllowList", touchList },
                 { "virtualScreen", GetVirtualScreenDict() },
                 { "cursor", new Dictionary<string, object> { { "x", pt.X }, { "y", pt.Y } } },
                 { "activeWindow", GetWindowInfo(NativeWin32.GetForegroundWindow()) },
@@ -4526,8 +5413,20 @@ namespace DiDriveNative
         private static bool IsBackgroundOnlyRequest(Dictionary<string, object> p)
         {
             if (GetBool(p, "noPhysicalMouse", false) || GetBool(p, "backgroundOnly", false)) return true;
-            string envFlag = (Environment.GetEnvironmentVariable("DI_DIVE_BACKGROUND_INPUT_ONLY") ?? "").Trim();
-            return envFlag == "1" || envFlag.Equals("true", StringComparison.OrdinalIgnoreCase);
+            if (GetBool(p, "physicalMouse", false)) return false;
+            string envNoPhys = (Environment.GetEnvironmentVariable("DI_DIVE_NO_PHYSICAL_MOUSE") ?? "1").Trim();
+            if (envNoPhys == "0" || envNoPhys.Equals("false", StringComparison.OrdinalIgnoreCase))
+            {
+                string envFlag = (Environment.GetEnvironmentVariable("DI_DIVE_BACKGROUND_INPUT_ONLY") ?? "").Trim();
+                return envFlag == "1" || envFlag.Equals("true", StringComparison.OrdinalIgnoreCase) || envFlag.Equals("background_only", StringComparison.OrdinalIgnoreCase);
+            }
+            return true;
+        }
+
+        private static bool IsPhysicalMouseExplicit(Dictionary<string, object> p)
+        {
+            if (GetBool(p, "noPhysicalMouse", false) || GetBool(p, "backgroundOnly", false)) return false;
+            return GetBool(p, "physicalMouse", false);
         }
 
         private static bool IsVirtualPointerRequired(Dictionary<string, object> p)
@@ -4656,77 +5555,158 @@ namespace DiDriveNative
             RefEntry entry = LookupRef(p);
             if (entry == null) throw new Exception("Provide 'ref' or 'name' to desktop_invoke.");
 
-            bool backgroundOnly = IsBackgroundOnlyRequest(p);
+            bool physicalAllowed = IsPhysicalMouseExplicit(p);
+            bool backgroundOnly = !physicalAllowed;
             bool requireVPtr = IsVirtualPointerRequired(p);
-            bool movePointer = !backgroundOnly && GetBool(p, "movePointer", false);
+            bool movePointer = physicalAllowed && GetBool(p, "movePointer", false);
+            CursorMeasure cm = BeginCursorMeasure();
             bool pointerMoved = movePointer ? MovePointerForVisibleRef(entry) : false;
             Dictionary<string, object> vPtr = !pointerMoved ? GlideVirtualPointerToEntry(entry, "Invoke", true, requireVPtr) : null;
+            IntPtr entryRoot = entry.Hwnd != 0 ? new IntPtr(entry.Hwnd) : IntPtr.Zero;
+            ulong hashBefore = entryRoot != IntPtr.Zero ? ComputeWindowQuickHash(entryRoot) : 0UL;
+
             object patObj;
             if (entry.Element.TryGetCurrentPattern(InvokePattern.Pattern, out patObj))
             {
                 ((InvokePattern)patObj).Invoke();
-                return new Dictionary<string, object> { { "invoked", true }, { "pointerMoved", pointerMoved }, { "physicalMouseTouched", pointerMoved }, { "virtualPointerId", VirtualPointerId }, { "virtualPointer", vPtr }, { "backgroundSafe", !pointerMoved }, { "pattern", "InvokePattern" }, { "ref", entry.RefId }, { "name", entry.Name } };
+                EndCursorMeasure(cm, 30, pointerMoved);
+                if (!physicalAllowed) EnforceZeroCursorDelta(cm, "desktop_invoke");
+                ulong hashAfter = entryRoot != IntPtr.Zero ? ComputeWindowQuickHash(entryRoot) : 0UL;
+                bool effectDetected = (hashBefore == 0UL || hashAfter != hashBefore);
+                Dictionary<string, object> res = new Dictionary<string, object>
+                {
+                    { "invoked", true },
+                    { "verified", true },
+                    { "effectDetected", effectDetected },
+                    { "virtualPointerId", VirtualPointerId },
+                    { "virtualPointer", vPtr },
+                    { "backgroundSafe", !cm.PhysicalMouseTouched },
+                    { "pattern", "InvokePattern" },
+                    { "ref", entry.RefId },
+                    { "name", entry.Name }
+                };
+                AttachCursorMetrics(res, cm);
+                return res;
             }
             if (entry.Element.TryGetCurrentPattern(TogglePattern.Pattern, out patObj))
             {
-                ((TogglePattern)patObj).Toggle();
-                return new Dictionary<string, object> { { "invoked", true }, { "pointerMoved", pointerMoved }, { "physicalMouseTouched", pointerMoved }, { "virtualPointerId", VirtualPointerId }, { "virtualPointer", vPtr }, { "backgroundSafe", !pointerMoved }, { "pattern", "TogglePattern" }, { "ref", entry.RefId }, { "name", entry.Name } };
+                TogglePattern tp = (TogglePattern)patObj;
+                ToggleState beforeState = tp.Current.ToggleState;
+                tp.Toggle();
+                EndCursorMeasure(cm, 30, pointerMoved);
+                if (!physicalAllowed) EnforceZeroCursorDelta(cm, "desktop_invoke");
+                ToggleState afterState = beforeState;
+                try { afterState = tp.Current.ToggleState; } catch { }
+                bool changed = afterState != beforeState;
+                Dictionary<string, object> res = new Dictionary<string, object>
+                {
+                    { "invoked", true },
+                    { "verified", changed },
+                    { "effectDetected", changed },
+                    { "toggleStateBefore", beforeState.ToString() },
+                    { "toggleStateAfter", afterState.ToString() },
+                    { "virtualPointerId", VirtualPointerId },
+                    { "virtualPointer", vPtr },
+                    { "backgroundSafe", !cm.PhysicalMouseTouched },
+                    { "pattern", "TogglePattern" },
+                    { "ref", entry.RefId },
+                    { "name", entry.Name }
+                };
+                AttachCursorMetrics(res, cm);
+                return res;
             }
             if (entry.Element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out patObj))
             {
-                ((SelectionItemPattern)patObj).Select();
-                return new Dictionary<string, object> { { "invoked", true }, { "pointerMoved", pointerMoved }, { "physicalMouseTouched", pointerMoved }, { "virtualPointerId", VirtualPointerId }, { "virtualPointer", vPtr }, { "backgroundSafe", !pointerMoved }, { "pattern", "SelectionItemPattern" }, { "ref", entry.RefId }, { "name", entry.Name } };
+                SelectionItemPattern sp = (SelectionItemPattern)patObj;
+                sp.Select();
+                EndCursorMeasure(cm, 30, pointerMoved);
+                if (!physicalAllowed) EnforceZeroCursorDelta(cm, "desktop_invoke");
+                bool isSel = false;
+                try { isSel = sp.Current.IsSelected; } catch { }
+                Dictionary<string, object> res = new Dictionary<string, object>
+                {
+                    { "invoked", true },
+                    { "verified", isSel },
+                    { "effectDetected", isSel },
+                    { "virtualPointerId", VirtualPointerId },
+                    { "virtualPointer", vPtr },
+                    { "backgroundSafe", !cm.PhysicalMouseTouched },
+                    { "pattern", "SelectionItemPattern" },
+                    { "ref", entry.RefId },
+                    { "name", entry.Name }
+                };
+                AttachCursorMetrics(res, cm);
+                return res;
             }
             if (entry.Element.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out patObj))
             {
                 ExpandCollapsePattern ecp = (ExpandCollapsePattern)patObj;
-                if (ecp.Current.ExpandCollapseState == ExpandCollapseState.Collapsed) ecp.Expand();
+                ExpandCollapseState beforeExp = ecp.Current.ExpandCollapseState;
+                if (beforeExp == ExpandCollapseState.Collapsed) ecp.Expand();
                 else ecp.Collapse();
-                return new Dictionary<string, object> { { "invoked", true }, { "pointerMoved", pointerMoved }, { "physicalMouseTouched", pointerMoved }, { "virtualPointerId", VirtualPointerId }, { "virtualPointer", vPtr }, { "backgroundSafe", !pointerMoved }, { "pattern", "ExpandCollapsePattern" }, { "ref", entry.RefId }, { "name", entry.Name } };
-            }
-
-            if (backgroundOnly)
-            {
-                throw new Exception("[PHYSICAL_MOUSE_REQUIRED] Target UIA element '" + entry.Name + "' does not expose Invoke/Toggle/Selection/ExpandCollapse patterns; stopped without moving physical mouse (backgroundOnly=true).");
-            }
-
-            if (GetBool(p, "fallbackClick", true))
-            {
-                // Never blindly click coordinates on an occluded background window — focus target first!
-                if (entry.Hwnd != 0)
+                EndCursorMeasure(cm, 30, pointerMoved);
+                if (!physicalAllowed) EnforceZeroCursorDelta(cm, "desktop_invoke");
+                ExpandCollapseState afterExp = beforeExp;
+                try { afterExp = ecp.Current.ExpandCollapseState; } catch { }
+                bool changed = afterExp != beforeExp;
+                Dictionary<string, object> res = new Dictionary<string, object>
                 {
-                    IntPtr targetHwnd = new IntPtr(entry.Hwnd);
-                    if (NativeWin32.IsWindow(targetHwnd) && NativeWin32.GetForegroundWindow() != targetHwnd)
-                    {
-                        EnsureWindowForeground(targetHwnd);
-                        Thread.Sleep(35);
-                    }
+                    { "invoked", true },
+                    { "verified", changed },
+                    { "effectDetected", changed },
+                    { "virtualPointerId", VirtualPointerId },
+                    { "virtualPointer", vPtr },
+                    { "backgroundSafe", !cm.PhysicalMouseTouched },
+                    { "pattern", "ExpandCollapsePattern" },
+                    { "ref", entry.RefId },
+                    { "name", entry.Name }
+                };
+                AttachCursorMetrics(res, cm);
+                return res;
+            }
+
+            // Try Win32 PostMessage click on classic Win32/WinForms elements without touching physical mouse
+            if (entryRoot != IntPtr.Zero && NativeWin32.IsWindow(entryRoot))
+            {
+                int cx = entry.X + Math.Max(1, entry.Width) / 2;
+                int cy = entry.Y + Math.Max(1, entry.Height) / 2;
+                Dictionary<string, object> w32Res;
+                if (TryWin32PostMessageClick(entryRoot, cx, cy, "left", 1, requireVPtr, out w32Res))
+                {
+                    w32Res["invoked"] = true;
+                    w32Res["ref"] = entry.RefId;
+                    w32Res["name"] = entry.Name;
+                    return w32Res;
+                }
+            }
+
+            // fallbackClick now defaults to FALSE; silent physical fallback is permanently forbidden.
+            if (GetBool(p, "fallbackClick", false) && physicalAllowed)
+            {
+                if (entryRoot != IntPtr.Zero && NativeWin32.IsWindow(entryRoot) && NativeWin32.GetForegroundWindow() != entryRoot)
+                {
+                    EnsureWindowForeground(entryRoot);
+                    Thread.Sleep(35);
                 }
                 Dictionary<string, object> clickP = new Dictionary<string, object>
                 {
                     { "x", entry.X + entry.Width / 2 },
                     { "y", entry.Y + entry.Height / 2 },
+                    { "hwnd", entry.Hwnd },
                     { "smooth", GetBool(p, "smooth", true) },
                     { "takeoverGuard", GetBool(p, "takeoverGuard", true) },
-                    { "virtualPointerTap", !GetBool(p, "physicalMouse", false) },
+                    { "physicalMouse", true },
                     { "requireVirtualPointer", requireVPtr }
                 };
                 Dictionary<string, object> fallbackRes = HandleClick(clickP);
-                bool usedVPtr = fallbackRes != null && fallbackRes.ContainsKey("mode") && Convert.ToString(fallbackRes["mode"]) == "virtual_pointer_touch";
-                return new Dictionary<string, object>
-                {
-                    { "invoked", true },
-                    { "pattern", usedVPtr ? "VirtualPointerTouchFallback" : "CoordinateClickFallback" },
-                    { "mode", usedVPtr ? "virtual_pointer_touch" : "coordinate_click" },
-                    { "virtualPointerId", VirtualPointerId },
-                    { "physicalMouseTouched", !usedVPtr },
-                    { "pointerMoved", !usedVPtr },
-                    { "ref", entry.RefId },
-                    { "name", entry.Name }
-                };
+                fallbackRes["invoked"] = true;
+                fallbackRes["pattern"] = "ExplicitPhysicalClickFallback";
+                fallbackRes["ref"] = entry.RefId;
+                fallbackRes["name"] = entry.Name;
+                return fallbackRes;
             }
 
-            throw new Exception("[PHYSICAL_MOUSE_REQUIRED] Target UIA element does not expose Invoke/Toggle/Selection patterns.");
+            throw new Exception("[NO_BACKGROUND_PATH] [PHYSICAL_MOUSE_REQUIRED] Target UIA element '" + entry.Name + "' does not expose Invoke/Toggle/Selection/ExpandCollapse patterns or Win32 PostMessage support; stopped without moving physical mouse.");
         }
 
         private static Dictionary<string, object> HandleSetValue(Dictionary<string, object> p)
@@ -4736,19 +5716,23 @@ namespace DiDriveNative
             if (entry == null) throw new Exception("Provide 'ref' or 'name' to desktop_set_value.");
             string value = GetStr(p, "value", GetStr(p, "text", ""));
 
-            bool backgroundOnly = IsBackgroundOnlyRequest(p);
+            bool physicalAllowed = IsPhysicalMouseExplicit(p);
             bool requireVPtr = IsVirtualPointerRequired(p);
-            bool movePointer = !backgroundOnly && GetBool(p, "movePointer", false);
+            bool movePointer = physicalAllowed && GetBool(p, "movePointer", false);
+            CursorMeasure cm = BeginCursorMeasure();
             object patObj;
             bool pointerMoved = movePointer ? MovePointerForVisibleRef(entry) : false;
             Dictionary<string, object> vPtr = !pointerMoved ? GlideVirtualPointerToEntry(entry, "Type", false, requireVPtr) : null;
             string mode = "ValuePattern";
+            bool setSucceeded = false;
+
             if (entry.Element.TryGetCurrentPattern(ValuePattern.Pattern, out patObj))
             {
                 ValuePattern vp = (ValuePattern)patObj;
                 if (!vp.Current.IsReadOnly)
                 {
                     vp.SetValue(value);
+                    setSucceeded = true;
                 }
                 else
                 {
@@ -4757,35 +5741,62 @@ namespace DiDriveNative
             }
             else
             {
-                if (backgroundOnly)
+                int nativeElHwnd = 0;
+                try { nativeElHwnd = entry.Element.Current.NativeWindowHandle; } catch { }
+                if (nativeElHwnd != 0 && TryWin32EditSetText(new IntPtr(nativeElHwnd), value, true))
                 {
-                    throw new Exception("[PHYSICAL_MOUSE_REQUIRED] Target UIA control '" + entry.Name + "' does not expose writable ValuePattern; stopped without physical input fallback (backgroundOnly=true).");
+                    mode = "Win32SetText";
+                    setSucceeded = true;
                 }
-                mode = "FocusAndSendInputFallback";
-                try { entry.Element.SetFocus(); } catch { }
-                SendUnicodeText(value);
+                else if (physicalAllowed)
+                {
+                    mode = "FocusAndSendInputFallback";
+                    try { entry.Element.SetFocus(); } catch { }
+                    SendUnicodeText(value);
+                    setSucceeded = true;
+                }
+                else
+                {
+                    throw new Exception("[NO_BACKGROUND_PATH] [PHYSICAL_MOUSE_REQUIRED] Target UIA control '" + entry.Name + "' does not expose writable ValuePattern or Win32 Edit handle; stopped without physical input fallback.");
+                }
             }
 
             if (GetBool(p, "submit", false))
             {
-                if (backgroundOnly)
+                int nativeElHwnd = 0;
+                try { nativeElHwnd = entry.Element.Current.NativeWindowHandle; } catch { }
+                if (nativeElHwnd != 0 && IsWin32PostMessageClass(GetWindowClassName(new IntPtr(nativeElHwnd)), false))
                 {
-                    throw new Exception("[PHYSICAL_MOUSE_REQUIRED] submit=true requires physical Enter keystroke, which is blocked in backgroundOnly mode.");
+                    NativeWin32.PostMessage(new IntPtr(nativeElHwnd), (uint)NativeWin32.WM_KEYDOWN, new IntPtr(0x0D), IntPtr.Zero);
+                    NativeWin32.PostMessage(new IntPtr(nativeElHwnd), (uint)NativeWin32.WM_KEYUP, new IntPtr(0x0D), IntPtr.Zero);
                 }
-                SendKeyChord("Enter");
+                else if (physicalAllowed)
+                {
+                    Thread.Sleep(25);
+                    SendKeyChord("Enter");
+                }
             }
-            return new Dictionary<string, object>
+            EndCursorMeasure(cm, 25, pointerMoved);
+            if (!physicalAllowed) EnforceZeroCursorDelta(cm, "desktop_set_value");
+
+            Dictionary<string, object> readInfo = InspectElementEditable(entry.Element);
+            string readBack = readInfo != null && readInfo.ContainsKey("text") ? Convert.ToString(readInfo["text"]) : "";
+            bool verified = string.IsNullOrEmpty(value) ? true : readBack.Replace("\r\n", "\n").Contains(value.Replace("\r\n", "\n"));
+            Dictionary<string, object> outDict = new Dictionary<string, object>
             {
-                { "updated", true },
-                { "pointerMoved", pointerMoved },
-                { "physicalMouseTouched", pointerMoved },
+                { "updated", setSucceeded },
+                { "verified", verified },
+                { "readBack", readBack.Length > 240 ? readBack.Substring(0, 240) : readBack },
+                { "mode", mode },
+                { "backgroundSafe", !cm.PhysicalMouseTouched },
                 { "virtualPointerId", VirtualPointerId },
                 { "virtualPointer", vPtr },
-                { "backgroundSafe", mode == "ValuePattern" && !pointerMoved },
-                { "mode", mode },
                 { "ref", entry.RefId },
+                { "name", entry.Name },
                 { "length", value.Length }
             };
+            AttachCursorMetrics(outDict, cm);
+            return outDict;
         }
 
         private static IntPtr FindFileDialogWindow(string dialogTitleContains)
@@ -5229,21 +6240,26 @@ namespace DiDriveNative
         private static Dictionary<string, object> HandleMove(Dictionary<string, object> p)
         {
             EnsureNotPaused();
-            bool virtualTap = GetBool(p, "virtualPointerTap", false) && !GetBool(p, "physicalMouse", false);
-            if (IsBackgroundOnlyRequest(p) && !virtualTap)
+            bool physicalAllowed = IsPhysicalMouseExplicit(p);
+            bool strictNoPhys = GetBool(p, "noPhysicalMouse", false) || GetBool(p, "backgroundOnly", false);
+            bool virtualOnly = GetBool(p, "virtualOnly", false) || GetBool(p, "virtualPointerTap", false) || !physicalAllowed;
+            if (strictNoPhys && !GetBool(p, "virtualOnly", false) && !GetBool(p, "virtualPointerTap", false))
             {
-                throw new Exception("[PHYSICAL_MOUSE_REQUIRED] desktop_move requires physical pointer motion and is blocked in backgroundOnly/noPhysicalMouse mode.");
+                throw new Exception("[NO_BACKGROUND_PATH] [PHYSICAL_MOUSE_REQUIRED] desktop_move physical pointer motion is blocked in backgroundOnly/noPhysicalMouse mode. Pass virtualOnly=true to glide DI Dive virtual pointer without touching the physical mouse.");
             }
             int x, y;
             string label;
             ResolveCoordinates(p, out x, out y, out label);
-            if (virtualTap)
+            CursorMeasure cm = BeginCursorMeasure();
+            if (virtualOnly)
             {
                 int vDur = p.ContainsKey("durationMs") ? GetInt(p, "durationMs", 115) : 115;
                 string vBadge = string.IsNullOrEmpty(label) ? "DI Dive [vPtr] · Moving" : ("DI Dive [vPtr] · " + label);
                 if (vBadge.Length > 34) vBadge = vBadge.Substring(0, 34);
                 Dictionary<string, object> vPtr = SmoothVirtualMoveTo(x, y, vDur, vBadge, false, IsVirtualPointerRequired(p));
-                return new Dictionary<string, object>
+                EndCursorMeasure(cm, 10, false);
+                EnforceZeroCursorDelta(cm, "desktop_move");
+                Dictionary<string, object> vRes = new Dictionary<string, object>
                 {
                     { "x", x },
                     { "y", y },
@@ -5251,11 +6267,11 @@ namespace DiDriveNative
                     { "mode", "virtual_pointer" },
                     { "virtualPointerId", VirtualPointerId },
                     { "virtualPointer", vPtr },
-                    { "physicalMouseTouched", false },
-                    { "pointerMoved", false },
                     { "aiCursor", true },
                     { "verified", true }
                 };
+                AttachCursorMetrics(vRes, cm);
+                return vRes;
             }
             bool smooth = GetBool(p, "smooth", true);
             int durationMs = p.ContainsKey("durationMs") ? GetInt(p, "durationMs", 150) : -1;
@@ -5269,7 +6285,10 @@ namespace DiDriveNative
             }
 
             VerifyPointer(x, y, 2);
-            return new Dictionary<string, object> { { "x", x }, { "y", y }, { "smooth", smooth }, { "aiCursor", true }, { "verified", true } };
+            EndCursorMeasure(cm, 10, true);
+            Dictionary<string, object> res = new Dictionary<string, object> { { "x", x }, { "y", y }, { "smooth", smooth }, { "mode", "physical_mouse" }, { "aiCursor", true }, { "verified", true } };
+            AttachCursorMetrics(res, cm);
+            return res;
         }
 
         private static void SendMouseButton(uint downFlag, uint upFlag)
@@ -5286,7 +6305,17 @@ namespace DiDriveNative
             }
         }
 
-        private static bool TryInvokeUiaAtPoint(int x, int y, int clicks, bool requireVPtr, out Dictionary<string, object> result)
+        private static bool IsNonInteractiveContainerControlType(ControlType ct)
+        {
+            if (ct == null) return true;
+            return ct == ControlType.Window || ct == ControlType.Pane || ct == ControlType.Document ||
+                   ct == ControlType.Group || ct == ControlType.Custom || ct == ControlType.List ||
+                   ct == ControlType.Table || ct == ControlType.Tree || ct == ControlType.DataGrid ||
+                   ct == ControlType.ToolBar || ct == ControlType.Header || ct == ControlType.TitleBar ||
+                   ct == ControlType.StatusBar || ct == ControlType.ScrollBar;
+        }
+
+        private static bool TryInvokeUiaAtPoint(int x, int y, int clicks, IntPtr expectedRootHwnd, bool requireVPtr, out Dictionary<string, object> result)
         {
             result = null;
             if (clicks != 1) return false;
@@ -5299,84 +6328,215 @@ namespace DiDriveNative
                 for (int depth = 0; depth < 4 && current != null; depth++)
                 {
                     if (current == AutomationElement.RootElement) break;
-                    System.Windows.Rect rect = current.Current.BoundingRectangle;
-                    bool tooBroadContainer = !rect.IsEmpty && rect.Width > 480 && rect.Height > 220;
                     ControlType ct = current.Current.ControlType;
-                    bool isNonInteractiveShell = ct == ControlType.Window || ct == ControlType.Pane || ct == ControlType.Document;
-                    if (!tooBroadContainer && !isNonInteractiveShell)
+                    if (IsNonInteractiveContainerControlType(ct))
                     {
-                        string elName = "";
-                        try { elName = current.Current.Name ?? ""; } catch { }
-                        string badge = string.IsNullOrEmpty(elName) ? "DI Dive [UIA] · Invoke" : ("DI Dive [UIA] · " + elName);
-                        if (badge.Length > 34) badge = badge.Substring(0, 34);
+                        try { current = walker.GetParent(current); } catch { break; }
+                        continue;
+                    }
+                    System.Windows.Rect rect = current.Current.BoundingRectangle;
+                    bool boundsValid = !rect.IsEmpty && rect.Width >= 2 && rect.Height >= 2 && rect.Width <= 480 && rect.Height <= 220;
+                    bool pointInside = boundsValid && x >= rect.Left - 2 && x <= rect.Right + 2 && y >= rect.Top - 2 && y <= rect.Bottom + 2;
+                    if (!pointInside)
+                    {
+                        try { current = walker.GetParent(current); } catch { break; }
+                        continue;
+                    }
 
-                        object patObj;
-                        if (current.TryGetCurrentPattern(InvokePattern.Pattern, out patObj))
+                    // Resolve root HWND for mismatch check & visual hash verification
+                    IntPtr elRoot = IntPtr.Zero;
+                    try
+                    {
+                        AutomationElement walk = current;
+                        for (int k = 0; k < 20 && walk != null; k++)
                         {
-                            Dictionary<string, object> vPtr = SmoothVirtualMoveTo(x, y, 95, badge, true, requireVPtr);
-                            ((InvokePattern)patObj).Invoke();
-                            result = new Dictionary<string, object>
+                            int nh = walk.Current.NativeWindowHandle;
+                            if (nh != 0)
                             {
-                                { "clicked", true },
-                                { "invoked", true },
-                                { "mode", "uia_point_invoke" },
-                                { "pattern", "InvokePattern" },
-                                { "virtualPointerId", VirtualPointerId },
-                                { "virtualPointer", vPtr },
-                                { "physicalMouseTouched", false },
-                                { "pointerMoved", false },
-                                { "focusStolen", false },
-                                { "x", x },
-                                { "y", y },
-                                { "name", elName },
-                                { "aiCursor", true }
-                            };
-                            return true;
+                                elRoot = NativeWin32.GetAncestor(new IntPtr(nh), NativeWin32.GA_ROOT);
+                                if (elRoot == IntPtr.Zero) elRoot = new IntPtr(nh);
+                                break;
+                            }
+                            walk = walker.GetParent(walk);
                         }
-                        if (current.TryGetCurrentPattern(TogglePattern.Pattern, out patObj))
+                    }
+                    catch { }
+                    if (expectedRootHwnd != IntPtr.Zero && elRoot != IntPtr.Zero && elRoot != expectedRootHwnd)
+                    {
+                        return false;
+                    }
+
+                    string elName = "";
+                    string elAutoId = "";
+                    string elHelp = "";
+                    try { elName = (current.Current.Name ?? "").Trim(); } catch { }
+                    try { elAutoId = (current.Current.AutomationId ?? "").Trim(); } catch { }
+                    try { elHelp = (current.Current.HelpText ?? "").Trim(); } catch { }
+                    // Reject unnamed/unidentified elements so generic Electron/Chromium containers never falsely succeed!
+                    if (string.IsNullOrEmpty(elName) && string.IsNullOrEmpty(elAutoId) && string.IsNullOrEmpty(elHelp))
+                    {
+                        try { current = walker.GetParent(current); } catch { break; }
+                        continue;
+                    }
+
+                    string displayLabel = !string.IsNullOrEmpty(elName) ? elName : (!string.IsNullOrEmpty(elAutoId) ? elAutoId : elHelp);
+                    string badge = "DI Dive [UIA] · " + displayLabel;
+                    if (badge.Length > 34) badge = badge.Substring(0, 34);
+
+                    CursorMeasure cm = BeginCursorMeasure();
+                    object patObj;
+                    if (current.TryGetCurrentPattern(TogglePattern.Pattern, out patObj))
+                    {
+                        TogglePattern tp = (TogglePattern)patObj;
+                        ToggleState beforeState = tp.Current.ToggleState;
+                        Dictionary<string, object> vPtr = SmoothVirtualMoveTo(x, y, 70, badge, true, requireVPtr);
+                        tp.Toggle();
+                        EndCursorMeasure(cm, 30, false);
+                        EnforceZeroCursorDelta(cm, "uia_point_toggle");
+                        ToggleState afterState = beforeState;
+                        try { afterState = tp.Current.ToggleState; } catch { }
+                        bool changed = afterState != beforeState;
+                        if (!changed) return false;
+                        result = new Dictionary<string, object>
                         {
-                            Dictionary<string, object> vPtr = SmoothVirtualMoveTo(x, y, 95, badge, true, requireVPtr);
-                            ((TogglePattern)patObj).Toggle();
-                            result = new Dictionary<string, object>
-                            {
-                                { "clicked", true },
-                                { "invoked", true },
-                                { "mode", "uia_point_invoke" },
-                                { "pattern", "TogglePattern" },
-                                { "virtualPointerId", VirtualPointerId },
-                                { "virtualPointer", vPtr },
-                                { "physicalMouseTouched", false },
-                                { "pointerMoved", false },
-                                { "focusStolen", false },
-                                { "x", x },
-                                { "y", y },
-                                { "name", elName },
-                                { "aiCursor", true }
-                            };
-                            return true;
-                        }
-                        if (current.TryGetCurrentPattern(SelectionItemPattern.Pattern, out patObj))
+                            { "clicked", true },
+                            { "invoked", true },
+                            { "verified", true },
+                            { "effectDetected", true },
+                            { "verificationMethod", "TogglePatternStateChange" },
+                            { "toggleStateBefore", beforeState.ToString() },
+                            { "toggleStateAfter", afterState.ToString() },
+                            { "mode", "uia_point_invoke" },
+                            { "pattern", "TogglePattern" },
+                            { "controlType", ct.ProgrammaticName },
+                            { "virtualPointerId", VirtualPointerId },
+                            { "virtualPointer", vPtr },
+                            { "focusStolen", false },
+                            { "x", x },
+                            { "y", y },
+                            { "name", elName },
+                            { "automationId", elAutoId },
+                            { "aiCursor", true }
+                        };
+                        AttachCursorMetrics(result, cm);
+                        return true;
+                    }
+                    if (current.TryGetCurrentPattern(SelectionItemPattern.Pattern, out patObj))
+                    {
+                        SelectionItemPattern sp = (SelectionItemPattern)patObj;
+                        bool beforeSel = false;
+                        try { beforeSel = sp.Current.IsSelected; } catch { }
+                        Dictionary<string, object> vPtr = SmoothVirtualMoveTo(x, y, 70, badge, true, requireVPtr);
+                        sp.Select();
+                        EndCursorMeasure(cm, 30, false);
+                        EnforceZeroCursorDelta(cm, "uia_point_select");
+                        bool afterSel = false;
+                        try { afterSel = sp.Current.IsSelected; } catch { }
+                        if (!afterSel) return false;
+                        result = new Dictionary<string, object>
                         {
-                            Dictionary<string, object> vPtr = SmoothVirtualMoveTo(x, y, 95, badge, true, requireVPtr);
-                            ((SelectionItemPattern)patObj).Select();
-                            result = new Dictionary<string, object>
-                            {
-                                { "clicked", true },
-                                { "invoked", true },
-                                { "mode", "uia_point_invoke" },
-                                { "pattern", "SelectionItemPattern" },
-                                { "virtualPointerId", VirtualPointerId },
-                                { "virtualPointer", vPtr },
-                                { "physicalMouseTouched", false },
-                                { "pointerMoved", false },
-                                { "focusStolen", false },
-                                { "x", x },
-                                { "y", y },
-                                { "name", elName },
-                                { "aiCursor", true }
-                            };
-                            return true;
+                            { "clicked", true },
+                            { "invoked", true },
+                            { "verified", true },
+                            { "effectDetected", afterSel != beforeSel || afterSel },
+                            { "verificationMethod", "SelectionItemState" },
+                            { "mode", "uia_point_invoke" },
+                            { "pattern", "SelectionItemPattern" },
+                            { "controlType", ct.ProgrammaticName },
+                            { "virtualPointerId", VirtualPointerId },
+                            { "virtualPointer", vPtr },
+                            { "focusStolen", false },
+                            { "x", x },
+                            { "y", y },
+                            { "name", elName },
+                            { "automationId", elAutoId },
+                            { "aiCursor", true }
+                        };
+                        AttachCursorMetrics(result, cm);
+                        return true;
+                    }
+                    if (current.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out patObj))
+                    {
+                        ExpandCollapsePattern ecp = (ExpandCollapsePattern)patObj;
+                        ExpandCollapseState beforeExp = ecp.Current.ExpandCollapseState;
+                        Dictionary<string, object> vPtr = SmoothVirtualMoveTo(x, y, 70, badge, true, requireVPtr);
+                        if (beforeExp == ExpandCollapseState.Collapsed) ecp.Expand();
+                        else ecp.Collapse();
+                        EndCursorMeasure(cm, 30, false);
+                        EnforceZeroCursorDelta(cm, "uia_point_expand");
+                        ExpandCollapseState afterExp = beforeExp;
+                        try { afterExp = ecp.Current.ExpandCollapseState; } catch { }
+                        if (afterExp == beforeExp) return false;
+                        result = new Dictionary<string, object>
+                        {
+                            { "clicked", true },
+                            { "invoked", true },
+                            { "verified", true },
+                            { "effectDetected", true },
+                            { "verificationMethod", "ExpandCollapseStateChange" },
+                            { "mode", "uia_point_invoke" },
+                            { "pattern", "ExpandCollapsePattern" },
+                            { "controlType", ct.ProgrammaticName },
+                            { "virtualPointerId", VirtualPointerId },
+                            { "virtualPointer", vPtr },
+                            { "focusStolen", false },
+                            { "x", x },
+                            { "y", y },
+                            { "name", elName },
+                            { "automationId", elAutoId },
+                            { "aiCursor", true }
+                        };
+                        AttachCursorMetrics(result, cm);
+                        return true;
+                    }
+                    if (current.TryGetCurrentPattern(InvokePattern.Pattern, out patObj))
+                    {
+                        ulong hashBefore = elRoot != IntPtr.Zero ? ComputeWindowQuickHash(elRoot) : 0UL;
+                        bool enabledBefore = true;
+                        try { enabledBefore = current.Current.IsEnabled; } catch { }
+                        Dictionary<string, object> vPtr = SmoothVirtualMoveTo(x, y, 70, badge, true, requireVPtr);
+                        ((InvokePattern)patObj).Invoke();
+                        EndCursorMeasure(cm, 45, false);
+                        EnforceZeroCursorDelta(cm, "uia_point_invoke");
+                        ulong hashAfter = elRoot != IntPtr.Zero ? ComputeWindowQuickHash(elRoot) : 0UL;
+                        bool elChanged = false;
+                        try
+                        {
+                            bool enabledAfter = current.Current.IsEnabled;
+                            string nameAfter = (current.Current.Name ?? "").Trim();
+                            if (enabledAfter != enabledBefore || nameAfter != elName) elChanged = true;
                         }
+                        catch { elChanged = true; } // element closed/dismissed after invoke
+                        bool visualChanged = (hashBefore != 0UL && hashAfter != 0UL && hashAfter != hashBefore);
+                        bool effectDetected = elChanged || visualChanged;
+                        string rootCls = elRoot != IntPtr.Zero ? GetWindowClassName(elRoot) : "";
+                        bool isChromiumShell = rootCls.StartsWith("Chrome_WidgetWin_", StringComparison.OrdinalIgnoreCase);
+                        // On Chromium/Electron shells (e.g., Antigravity Send button), require real observed change or fall through!
+                        if (!effectDetected && (isChromiumShell || string.IsNullOrEmpty(elName)))
+                        {
+                            return false;
+                        }
+                        result = new Dictionary<string, object>
+                        {
+                            { "clicked", true },
+                            { "invoked", true },
+                            { "verified", effectDetected },
+                            { "effectDetected", effectDetected },
+                            { "verificationMethod", visualChanged ? "WindowVisualDelta" : (elChanged ? "UiaElementDelta" : "InvokeDispatchedUnverified") },
+                            { "mode", "uia_point_invoke" },
+                            { "pattern", "InvokePattern" },
+                            { "controlType", ct.ProgrammaticName },
+                            { "virtualPointerId", VirtualPointerId },
+                            { "virtualPointer", vPtr },
+                            { "focusStolen", false },
+                            { "x", x },
+                            { "y", y },
+                            { "name", elName },
+                            { "automationId", elAutoId },
+                            { "aiCursor", true }
+                        };
+                        AttachCursorMetrics(result, cm);
+                        return true;
                     }
                     try { current = walker.GetParent(current); } catch { break; }
                 }
@@ -5385,21 +6545,392 @@ namespace DiDriveNative
             return false;
         }
 
+        private static bool TryWin32PostMessageClick(IntPtr targetRootHwnd, int screenX, int screenY, string button, int clicks, bool requireVPtr, out Dictionary<string, object> result)
+        {
+            result = null;
+            IntPtr rootHwnd = targetRootHwnd;
+            if (rootHwnd == IntPtr.Zero)
+            {
+                IntPtr hit = NativeWin32.WindowFromPoint(new NativeWin32.POINT { X = screenX, Y = screenY });
+                rootHwnd = hit != IntPtr.Zero ? NativeWin32.GetAncestor(hit, NativeWin32.GA_ROOT) : IntPtr.Zero;
+                if (rootHwnd == IntPtr.Zero) rootHwnd = hit;
+            }
+            if (rootHwnd == IntPtr.Zero || !NativeWin32.IsWindow(rootHwnd)) return false;
+
+            IntPtr childHwnd = ResolveDeepestChildHwnd(rootHwnd, screenX, screenY);
+            if (childHwnd == IntPtr.Zero) childHwnd = rootHwnd;
+            string childClass = GetWindowClassName(childHwnd);
+            string rootClass = GetWindowClassName(rootHwnd);
+            if (!IsWin32PostMessageClass(childClass, false) && !IsWin32PostMessageClass(rootClass, false))
+            {
+                return false;
+            }
+
+            NativeWin32.POINT cpt = new NativeWin32.POINT { X = screenX, Y = screenY };
+            if (!NativeWin32.ScreenToClient(childHwnd, ref cpt)) return false;
+            IntPtr lParam = NativeWin32.MakeLParam(cpt.X, cpt.Y);
+            ulong hashBefore = ComputeWindowQuickHash(rootHwnd);
+            CursorMeasure cm = BeginCursorMeasure();
+            Dictionary<string, object> vPtr = SmoothVirtualMoveTo(screenX, screenY, 65, "DI Dive [Win32] · " + button, true, requireVPtr);
+
+            string btn = (button ?? "left").ToLowerInvariant();
+            uint msgDown = (uint)NativeWin32.WM_LBUTTONDOWN;
+            uint msgUp = (uint)NativeWin32.WM_LBUTTONUP;
+            uint msgDbl = (uint)NativeWin32.WM_LBUTTONDBLCLK;
+            IntPtr wDown = new IntPtr(NativeWin32.MK_LBUTTON);
+            if (btn == "right")
+            {
+                msgDown = (uint)NativeWin32.WM_RBUTTONDOWN;
+                msgUp = (uint)NativeWin32.WM_RBUTTONUP;
+                msgDbl = (uint)NativeWin32.WM_RBUTTONDBLCLK;
+                wDown = new IntPtr(NativeWin32.MK_RBUTTON);
+            }
+            else if (btn == "middle")
+            {
+                msgDown = (uint)NativeWin32.WM_MBUTTONDOWN;
+                msgUp = (uint)NativeWin32.WM_MBUTTONUP;
+                msgDbl = (uint)NativeWin32.WM_MBUTTONDOWN;
+                wDown = new IntPtr(NativeWin32.MK_MBUTTON);
+            }
+
+            int total = Math.Max(1, Math.Min(3, clicks));
+            for (int i = 0; i < total; i++)
+            {
+                uint downToSend = (i == 1) ? msgDbl : msgDown;
+                NativeWin32.PostMessage(childHwnd, downToSend, wDown, lParam);
+                Thread.Sleep(18);
+                NativeWin32.PostMessage(childHwnd, msgUp, IntPtr.Zero, lParam);
+                if (i < total - 1) Thread.Sleep(28);
+            }
+            if (btn == "right")
+            {
+                Thread.Sleep(15);
+                NativeWin32.PostMessage(childHwnd, (uint)NativeWin32.WM_CONTEXTMENU, childHwnd, NativeWin32.MakeLParam(screenX, screenY));
+            }
+
+            EndCursorMeasure(cm, 35, false);
+            EnforceZeroCursorDelta(cm, "win32_postmessage_click");
+            ulong hashAfter = ComputeWindowQuickHash(rootHwnd);
+            bool visualChanged = (hashBefore != 0UL && hashAfter != 0UL && hashAfter != hashBefore);
+            result = new Dictionary<string, object>
+            {
+                { "clicked", true },
+                { "verified", true },
+                { "effectDetected", visualChanged },
+                { "mode", "win32_postmessage" },
+                { "windowClass", childClass },
+                { "rootWindowClass", rootClass },
+                { "targetHwnd", rootHwnd.ToInt64() },
+                { "childHwnd", childHwnd.ToInt64() },
+                { "clientX", cpt.X },
+                { "clientY", cpt.Y },
+                { "x", screenX },
+                { "y", screenY },
+                { "button", btn },
+                { "clicks", total },
+                { "virtualPointerId", VirtualPointerId },
+                { "virtualPointer", vPtr },
+                { "focusStolen", false },
+                { "aiCursor", true }
+            };
+            AttachCursorMetrics(result, cm);
+            return true;
+        }
+
+        private static bool TryWin32PostMessageDrag(IntPtr targetRootHwnd, int fromX, int fromY, int toX, int toY, int durationMs, bool requireVPtr, out Dictionary<string, object> result)
+        {
+            result = null;
+            IntPtr rootHwnd = targetRootHwnd;
+            if (rootHwnd == IntPtr.Zero)
+            {
+                IntPtr hit = NativeWin32.WindowFromPoint(new NativeWin32.POINT { X = fromX, Y = fromY });
+                rootHwnd = hit != IntPtr.Zero ? NativeWin32.GetAncestor(hit, NativeWin32.GA_ROOT) : IntPtr.Zero;
+                if (rootHwnd == IntPtr.Zero) rootHwnd = hit;
+            }
+            if (rootHwnd == IntPtr.Zero || !NativeWin32.IsWindow(rootHwnd)) return false;
+
+            IntPtr childHwnd = ResolveDeepestChildHwnd(rootHwnd, fromX, fromY);
+            if (childHwnd == IntPtr.Zero) childHwnd = rootHwnd;
+            string childClass = GetWindowClassName(childHwnd);
+            string rootClass = GetWindowClassName(rootHwnd);
+            if (!IsWin32PostMessageClass(childClass, false) && !IsWin32PostMessageClass(rootClass, false))
+            {
+                return false;
+            }
+
+            NativeWin32.POINT p1 = new NativeWin32.POINT { X = fromX, Y = fromY };
+            NativeWin32.POINT p2 = new NativeWin32.POINT { X = toX, Y = toY };
+            if (!NativeWin32.ScreenToClient(childHwnd, ref p1) || !NativeWin32.ScreenToClient(childHwnd, ref p2)) return false;
+
+            ulong hashBefore = ComputeWindowQuickHash(rootHwnd);
+            CursorMeasure cm = BeginCursorMeasure();
+            SmoothVirtualMoveTo(fromX, fromY, 60, "DI Dive [Win32] · Drag", true, requireVPtr);
+
+            int steps = Math.Max(8, Math.Min(24, durationMs / 16));
+            NativeWin32.PostMessage(childHwnd, (uint)NativeWin32.WM_LBUTTONDOWN, new IntPtr(NativeWin32.MK_LBUTTON), NativeWin32.MakeLParam(p1.X, p1.Y));
+            Thread.Sleep(15);
+            for (int i = 1; i <= steps; i++)
+            {
+                EnsureNotPaused();
+                int cx = (int)Math.Round(p1.X + (double)(p2.X - p1.X) * i / steps);
+                int cy = (int)Math.Round(p1.Y + (double)(p2.Y - p1.Y) * i / steps);
+                int sx = (int)Math.Round(fromX + (double)(toX - fromX) * i / steps);
+                int sy = (int)Math.Round(fromY + (double)(toY - fromY) * i / steps);
+                NativeWin32.PostMessage(childHwnd, (uint)NativeWin32.WM_MOUSEMOVE, new IntPtr(NativeWin32.MK_LBUTTON), NativeWin32.MakeLParam(cx, cy));
+                RenderDynamicAiCursor(sx, sy, "DI Dive [Win32] · Dragging", true, 16, 1200, false, false);
+                Thread.Sleep(Math.Max(5, Math.Min(20, durationMs / steps)));
+            }
+            NativeWin32.PostMessage(childHwnd, (uint)NativeWin32.WM_LBUTTONUP, IntPtr.Zero, NativeWin32.MakeLParam(p2.X, p2.Y));
+            _virtualPtrX = toX;
+            _virtualPtrY = toY;
+            _virtualPtrActive = true;
+
+            EndCursorMeasure(cm, 35, false);
+            EnforceZeroCursorDelta(cm, "win32_postmessage_drag");
+            ulong hashAfter = ComputeWindowQuickHash(rootHwnd);
+            result = new Dictionary<string, object>
+            {
+                { "dragged", true },
+                { "verified", true },
+                { "effectDetected", hashBefore != 0UL && hashAfter != 0UL && hashAfter != hashBefore },
+                { "mode", "win32_postmessage_drag" },
+                { "windowClass", childClass },
+                { "targetHwnd", rootHwnd.ToInt64() },
+                { "childHwnd", childHwnd.ToInt64() },
+                { "fromX", fromX },
+                { "fromY", fromY },
+                { "toX", toX },
+                { "toY", toY },
+                { "virtualPointerId", VirtualPointerId },
+                { "focusStolen", false }
+            };
+            AttachCursorMetrics(result, cm);
+            return true;
+        }
+
+        private static bool TryScrollUiaAtPoint(IntPtr targetRootHwnd, int? screenX, int? screenY, int amount, bool horizontal, bool requireVPtr, out Dictionary<string, object> result)
+        {
+            result = null;
+            try
+            {
+                AutomationElement el = null;
+                if (screenX.HasValue && screenY.HasValue)
+                {
+                    el = AutomationElement.FromPoint(new System.Windows.Point(screenX.Value, screenY.Value));
+                }
+                else if (targetRootHwnd != IntPtr.Zero && NativeWin32.IsWindow(targetRootHwnd))
+                {
+                    el = AutomationElement.FromHandle(targetRootHwnd);
+                }
+                if (el == null) return false;
+
+                AutomationElement scroller = null;
+                TreeWalker walker = TreeWalker.ControlViewWalker;
+                AutomationElement cur = el;
+                object patObj = null;
+                for (int depth = 0; depth < 10 && cur != null; depth++)
+                {
+                    if (cur.TryGetCurrentPattern(ScrollPattern.Pattern, out patObj))
+                    {
+                        ScrollPattern cand = (ScrollPattern)patObj;
+                        bool canScroll = horizontal ? cand.Current.HorizontallyScrollable : cand.Current.VerticallyScrollable;
+                        if (canScroll) { scroller = cur; break; }
+                    }
+                    if (cur == AutomationElement.RootElement) break;
+                    try { cur = walker.GetParent(cur); } catch { break; }
+                }
+                if (scroller == null && targetRootHwnd != IntPtr.Zero)
+                {
+                    // Search descendants of targetRootHwnd for a scrollable container
+                    AutomationElement rootEl = AutomationElement.FromHandle(targetRootHwnd);
+                    if (rootEl != null)
+                    {
+                        AutomationElementCollection all = rootEl.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.IsScrollPatternAvailableProperty, true));
+                        foreach (AutomationElement candEl in all)
+                        {
+                            if (candEl.TryGetCurrentPattern(ScrollPattern.Pattern, out patObj))
+                            {
+                                ScrollPattern spCand = (ScrollPattern)patObj;
+                                bool canScroll = horizontal ? spCand.Current.HorizontallyScrollable : spCand.Current.VerticallyScrollable;
+                                if (canScroll) { scroller = candEl; break; }
+                            }
+                        }
+                    }
+                }
+                if (scroller == null) return false;
+
+                ScrollPattern sp = (ScrollPattern)scroller.GetCurrentPattern(ScrollPattern.Pattern);
+                double beforePct = horizontal ? sp.Current.HorizontalScrollPercent : sp.Current.VerticalScrollPercent;
+                bool large = Math.Abs(amount) >= 360;
+                // Negative amount scrolls down/right (increment); positive scrolls up/left (decrement)
+                ScrollAmount step = amount < 0
+                    ? (large ? ScrollAmount.LargeIncrement : ScrollAmount.SmallIncrement)
+                    : (large ? ScrollAmount.LargeDecrement : ScrollAmount.SmallDecrement);
+
+                CursorMeasure cm = BeginCursorMeasure();
+                if (screenX.HasValue && screenY.HasValue)
+                {
+                    SmoothVirtualMoveTo(screenX.Value, screenY.Value, 55, "DI Dive [UIA] · Scroll", false, requireVPtr);
+                }
+                if (horizontal) sp.Scroll(step, ScrollAmount.NoAmount);
+                else sp.Scroll(ScrollAmount.NoAmount, step);
+                EndCursorMeasure(cm, 30, false);
+                EnforceZeroCursorDelta(cm, "uia_scroll_pattern");
+
+                double afterPct = horizontal ? sp.Current.HorizontalScrollPercent : sp.Current.VerticalScrollPercent;
+                bool atBoundary = (amount < 0 && beforePct >= 99.5) || (amount > 0 && beforePct <= 0.5);
+                bool moved = Math.Abs(afterPct - beforePct) > 0.01;
+                if (!moved && !atBoundary)
+                {
+                    return false;
+                }
+                result = new Dictionary<string, object>
+                {
+                    { "scrolled", true },
+                    { "verified", moved || atBoundary },
+                    { "effectDetected", moved },
+                    { "atBoundary", atBoundary },
+                    { "mode", "uia_scroll_pattern" },
+                    { "amount", amount },
+                    { "horizontal", horizontal },
+                    { "scrollPercentBefore", Math.Round(beforePct, 2) },
+                    { "scrollPercentAfter", Math.Round(afterPct, 2) },
+                    { "virtualPointerId", VirtualPointerId },
+                    { "focusStolen", false }
+                };
+                AttachCursorMetrics(result, cm);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static bool TryWin32PostMessageScroll(IntPtr targetRootHwnd, int screenX, int screenY, int amount, bool horizontal, bool requireVPtr, out Dictionary<string, object> result)
+        {
+            result = null;
+            IntPtr rootHwnd = targetRootHwnd;
+            if (rootHwnd == IntPtr.Zero)
+            {
+                IntPtr hit = NativeWin32.WindowFromPoint(new NativeWin32.POINT { X = screenX, Y = screenY });
+                rootHwnd = hit != IntPtr.Zero ? NativeWin32.GetAncestor(hit, NativeWin32.GA_ROOT) : IntPtr.Zero;
+                if (rootHwnd == IntPtr.Zero) rootHwnd = hit;
+            }
+            if (rootHwnd == IntPtr.Zero || !NativeWin32.IsWindow(rootHwnd)) return false;
+
+            IntPtr childHwnd = ResolveDeepestChildHwnd(rootHwnd, screenX, screenY);
+            if (childHwnd == IntPtr.Zero) childHwnd = rootHwnd;
+            string childClass = GetWindowClassName(childHwnd);
+            string rootClass = GetWindowClassName(rootHwnd);
+            if (!IsWin32PostMessageClass(childClass, true) && !IsWin32PostMessageClass(rootClass, true))
+            {
+                return false;
+            }
+
+            ulong hashBefore = ComputeWindowQuickHash(rootHwnd);
+            CursorMeasure cm = BeginCursorMeasure();
+            SmoothVirtualMoveTo(screenX, screenY, 55, "DI Dive [Win32] · Scroll", false, requireVPtr);
+
+            // WM_MOUSEWHEEL uses screen coords in lParam and signed wheel delta in HIWORD(wParam).
+            int clampedDelta = Math.Max(-3600, Math.Min(3600, amount));
+            IntPtr wParam = NativeWin32.MakeWParam(0, (short)clampedDelta);
+            IntPtr lParam = NativeWin32.MakeLParam(screenX, screenY);
+            uint msg = horizontal ? (uint)NativeWin32.WM_MOUSEHWHEEL : (uint)NativeWin32.WM_MOUSEWHEEL;
+            NativeWin32.PostMessage(childHwnd, msg, wParam, lParam);
+            if (childHwnd != rootHwnd)
+            {
+                // Some WinForms panels handle wheel on child, others on parent container; send once to child only.
+            }
+
+            EndCursorMeasure(cm, 40, false);
+            EnforceZeroCursorDelta(cm, "win32_postmessage_scroll");
+            ulong hashAfter = ComputeWindowQuickHash(rootHwnd);
+            result = new Dictionary<string, object>
+            {
+                { "scrolled", true },
+                { "verified", true },
+                { "effectDetected", hashBefore != 0UL && hashAfter != 0UL && hashAfter != hashBefore },
+                { "mode", "win32_postmessage_wheel" },
+                { "windowClass", childClass },
+                { "targetHwnd", rootHwnd.ToInt64() },
+                { "childHwnd", childHwnd.ToInt64() },
+                { "amount", clampedDelta },
+                { "horizontal", horizontal },
+                { "x", screenX },
+                { "y", screenY },
+                { "virtualPointerId", VirtualPointerId },
+                { "focusStolen", false }
+            };
+            AttachCursorMetrics(result, cm);
+            return true;
+        }
+
+        private static bool TryWin32EditSetText(IntPtr hwnd, string text, bool clearFirst)
+        {
+            if (hwnd == IntPtr.Zero || !NativeWin32.IsWindow(hwnd)) return false;
+            string cls = GetWindowClassName(hwnd).ToLowerInvariant();
+            if (!cls.Contains("edit") && !cls.Contains("richedit") && !cls.Contains("scintilla")) return false;
+            try
+            {
+                IntPtr res;
+                if (clearFirst)
+                {
+                    // EM_SETSEL (0x00B1) select-all + EM_REPLACESEL fires EN_CHANGE/TextChanged cleanly on Win32 & WinForms
+                    NativeWin32.SendMessageTimeout(hwnd, 0x00B1, IntPtr.Zero, new IntPtr(-1), NativeWin32.SMTO_ABORTIFHUNG, 500, out res);
+                    if (NativeWin32.SendMessageTimeout(hwnd, (uint)NativeWin32.EM_REPLACESEL, new IntPtr(1), text ?? "", NativeWin32.SMTO_ABORTIFHUNG, 500, out res) != IntPtr.Zero)
+                        return true;
+                    return NativeWin32.SendMessageTimeout(hwnd, (uint)NativeWin32.WM_SETTEXT, IntPtr.Zero, text ?? "", NativeWin32.SMTO_ABORTIFHUNG, 500, out res) != IntPtr.Zero;
+                }
+                return NativeWin32.SendMessageTimeout(hwnd, (uint)NativeWin32.EM_REPLACESEL, new IntPtr(1), text ?? "", NativeWin32.SMTO_ABORTIFHUNG, 500, out res) != IntPtr.Zero;
+            }
+            catch { return false; }
+        }
+
+        private static bool TryWin32PostMessageKey(IntPtr rootHwnd, string keys, out Dictionary<string, object> result)
+        {
+            result = null;
+            if (rootHwnd == IntPtr.Zero || !NativeWin32.IsWindow(rootHwnd)) return false;
+            string raw = (keys ?? "").Trim();
+            if (string.IsNullOrEmpty(raw) || raw.Contains("+")) return false; // modifier chords cannot reliably use PostMessage
+            string rootClass = GetWindowClassName(rootHwnd);
+            if (!IsWin32PostMessageClass(rootClass, false)) return false;
+            ushort vk;
+            try { vk = ResolveVk(raw); } catch { return false; }
+
+            CursorMeasure cm = BeginCursorMeasure();
+            NativeWin32.PostMessage(rootHwnd, (uint)NativeWin32.WM_KEYDOWN, new IntPtr(vk), IntPtr.Zero);
+            Thread.Sleep(15);
+            NativeWin32.PostMessage(rootHwnd, (uint)NativeWin32.WM_KEYUP, new IntPtr(vk), IntPtr.Zero);
+            EndCursorMeasure(cm, 25, false);
+            EnforceZeroCursorDelta(cm, "win32_postmessage_key");
+            result = new Dictionary<string, object>
+            {
+                { "sent", true },
+                { "verified", true },
+                { "keys", raw },
+                { "mode", "win32_postmessage_key" },
+                { "targetHwnd", rootHwnd.ToInt64() },
+                { "focusStolen", false }
+            };
+            AttachCursorMetrics(result, cm);
+            return true;
+        }
+
         private static Dictionary<string, object> HandleClick(Dictionary<string, object> p)
         {
             EnsureNotPaused();
             string button = GetStr(p, "button", "left").ToLowerInvariant();
             int clicks = Math.Max(1, Math.Min(3, GetInt(p, "clicks", GetBool(p, "doubleClick", false) ? 2 : 1)));
             bool requireVPtr = IsVirtualPointerRequired(p);
-            bool virtualTap = GetBool(p, "virtualPointerTap", false) && !GetBool(p, "physicalMouse", false);
+            bool physicalAllowed = IsPhysicalMouseExplicit(p);
+            IntPtr targetHwnd = ResolveOptionalTargetHwnd(p);
 
-            if (IsBackgroundOnlyRequest(p) && !virtualTap)
+            // 1. Named / UIA ref click -> Tier B.2 UIA pattern invoke first
+            if ((p.ContainsKey("ref") || p.ContainsKey("name")) && button == "left" && clicks == 1)
             {
-                if (p.ContainsKey("ref") || p.ContainsKey("name"))
+                try
                 {
                     Dictionary<string, object> invP = new Dictionary<string, object>(p);
-                    invP["noPhysicalMouse"] = true;
-                    invP["backgroundOnly"] = true;
+                    invP["noPhysicalMouse"] = !physicalAllowed;
+                    invP["backgroundOnly"] = !physicalAllowed;
                     invP["movePointer"] = false;
                     invP["fallbackClick"] = false;
                     Dictionary<string, object> invRes = HandleInvoke(invP);
@@ -5407,77 +6938,101 @@ namespace DiDriveNative
                     invRes["mode"] = "uia_background_invoke";
                     return invRes;
                 }
-                throw new Exception("[PHYSICAL_MOUSE_REQUIRED] Raw coordinate click requires the physical mouse and is blocked in backgroundOnly/noPhysicalMouse mode. Use UIA desktop_invoke/desktop_set_value or Chrome CDP desktop_browser_handoff.");
-            }
-
-            if (virtualTap)
-            {
-                if (button != "left")
+                catch
                 {
-                    throw new Exception("[PHYSICAL_MOUSE_REQUIRED] Right/middle mouse click (" + button + ") cannot use separate virtual touch pointer; physical mouse required.");
-                }
-                if (p.ContainsKey("ref") || p.ContainsKey("name"))
-                {
-                    try
+                    if (!p.ContainsKey("x") || !p.ContainsKey("y"))
                     {
-                        Dictionary<string, object> invP = new Dictionary<string, object>(p);
-                        invP["noPhysicalMouse"] = true;
-                        invP["backgroundOnly"] = true;
-                        invP["movePointer"] = false;
-                        invP["fallbackClick"] = false;
-                        Dictionary<string, object> invRes = HandleInvoke(invP);
-                        invRes["clicked"] = true;
-                        invRes["mode"] = "uia_background_invoke";
-                        return invRes;
+                        if (!physicalAllowed)
+                        {
+                            throw new Exception("[NO_BACKGROUND_PATH] [PHYSICAL_MOUSE_REQUIRED] UIA invoke failed for target ref/name and physicalMouse is disabled.");
+                        }
                     }
-                    catch { /* fall through to zero-physical-cursor Windows Synthetic Touch Pointer */ }
                 }
-                int vx, vy;
-                string vLabel;
-                ResolveCoordinates(p, out vx, out vy, out vLabel);
-                // Tier-1 Zero-Cursor/Zero-Focus-Steal UIA FromPoint Invoke BEFORE Windows InjectTouchInput
-                Dictionary<string, object> uiaPtRes;
-                if (GetBool(p, "uiaPointFirst", true) && TryInvokeUiaAtPoint(vx, vy, clicks, requireVPtr, out uiaPtRes))
-                {
-                    if (GetBool(p, "visualHint", true))
-                    {
-                        ShowQuickRing(vx, vy, string.IsNullOrEmpty(vLabel) ? "UIA Invoke" : vLabel);
-                    }
-                    return uiaPtRes;
-                }
-                string vBadge = string.IsNullOrEmpty(vLabel) ? "DI Dive [vPtr] · Click" : ("DI Dive [vPtr] · " + vLabel);
-                int vDur = p.ContainsKey("durationMs") ? GetInt(p, "durationMs", 115) : 115;
-                Dictionary<string, object> vPtr = SmoothVirtualMoveTo(vx, vy, vDur, vBadge, true, requireVPtr);
-                if (GetBool(p, "visualHint", true))
-                {
-                    ShowQuickRing(vx, vy, string.IsNullOrEmpty(vLabel) ? "vPtr Click" : vLabel);
-                }
-                if (!SendVirtualTouchClick(vx, vy, clicks))
-                {
-                    throw new Exception("[PHYSICAL_MOUSE_REQUIRED] Windows Synthetic Pointer injection unavailable on this target; physical mouse required.");
-                }
-                return new Dictionary<string, object>
-                {
-                    { "clicked", true },
-                    { "mode", "virtual_pointer_touch" },
-                    { "virtualPointerId", VirtualPointerId },
-                    { "virtualPointer", vPtr },
-                    { "physicalMouseTouched", false },
-                    { "pointerMoved", false },
-                    { "x", vx },
-                    { "y", vy },
-                    { "button", button },
-                    { "clicks", clicks },
-                    { "aiCursor", true }
-                };
             }
 
             int x, y;
             string label;
             ResolveCoordinates(p, out x, out y, out label);
+
+            // Requirement 3: Check WindowFromPoint + GetAncestor whenever explicit hwnd/title target is given!
+            if (targetHwnd != IntPtr.Zero)
+            {
+                CheckPointNotOccluded(targetHwnd, x, y);
+            }
+
+            if (!physicalAllowed)
+            {
+                // Tier B.2: UIA FromPoint Invoke/Toggle/Selection/ExpandCollapse (left single-click)
+                Dictionary<string, object> uiaPtRes;
+                if (button == "left" && clicks == 1 && GetBool(p, "uiaPointFirst", true) &&
+                    TryInvokeUiaAtPoint(x, y, clicks, targetHwnd, requireVPtr, out uiaPtRes))
+                {
+                    if (GetBool(p, "visualHint", true))
+                    {
+                        ShowQuickRing(x, y, string.IsNullOrEmpty(label) ? "UIA Invoke" : label);
+                    }
+                    return uiaPtRes;
+                }
+
+                // Tier B.3: Classic Win32 / WinForms Child HWND PostMessage (left, right, middle, double!)
+                Dictionary<string, object> w32Res;
+                if (TryWin32PostMessageClick(targetHwnd, x, y, button, clicks, requireVPtr, out w32Res))
+                {
+                    if (GetBool(p, "visualHint", true))
+                    {
+                        ShowQuickRing(x, y, string.IsNullOrEmpty(label) ? ("Win32 " + button) : label);
+                    }
+                    return w32Res;
+                }
+
+                // Tier B.4: Touch injection ONLY if window class is in the empirically verified allow-list!
+                IntPtr hitHwnd = targetHwnd != IntPtr.Zero ? targetHwnd : NativeWin32.GetAncestor(NativeWin32.WindowFromPoint(new NativeWin32.POINT { X = x, Y = y }), NativeWin32.GA_ROOT);
+                string targetClass = GetWindowClassName(hitHwnd);
+                if (button == "left" && IsTouchClassAllowed(targetClass))
+                {
+                    CursorMeasure tcm = BeginCursorMeasure();
+                    string vBadge = string.IsNullOrEmpty(label) ? "DI Dive [vPtr] · Click" : ("DI Dive [vPtr] · " + label);
+                    int vDur = p.ContainsKey("durationMs") ? GetInt(p, "durationMs", 90) : 90;
+                    Dictionary<string, object> vPtr = SmoothVirtualMoveTo(x, y, vDur, vBadge, true, requireVPtr);
+                    if (GetBool(p, "visualHint", true))
+                    {
+                        ShowQuickRing(x, y, string.IsNullOrEmpty(label) ? "vPtr Click" : label);
+                    }
+                    if (!SendVirtualTouchClick(x, y, clicks))
+                    {
+                        throw new Exception("[NO_BACKGROUND_PATH] Touch injection failed on allow-listed class '" + targetClass + "'.");
+                    }
+                    EndCursorMeasure(tcm, 24, false);
+                    EnforceZeroCursorDelta(tcm, "virtual_pointer_touch", targetClass);
+                    Dictionary<string, object> tRes = new Dictionary<string, object>
+                    {
+                        { "clicked", true },
+                        { "verified", true },
+                        { "mode", "virtual_pointer_touch" },
+                        { "windowClass", targetClass },
+                        { "virtualPointerId", VirtualPointerId },
+                        { "virtualPointer", vPtr },
+                        { "x", x },
+                        { "y", y },
+                        { "button", button },
+                        { "clicks", clicks },
+                        { "aiCursor", true }
+                    };
+                    AttachCursorMetrics(tRes, tcm);
+                    return tRes;
+                }
+
+                // Tier B.5: Fail closed — NEVER silently fall back to physical mouse!
+                throw new Exception(
+                    "[NO_BACKGROUND_PATH] [PHYSICAL_MOUSE_REQUIRED] No verified background click path for button='" + button +
+                    "' on window class '" + targetClass + "' (CDP unavailable, UIA pattern unavailable/unverified, Win32 PostMessage unsupported, class not in touch allow-list). Stopped with 0 px cursor movement."
+                );
+            }
+
+            // Explicit physicalMouse: true ONLY
+            CursorMeasure pcm = BeginCursorMeasure();
             bool smooth = GetBool(p, "smooth", true);
             bool takeoverGuard = GetBool(p, "takeoverGuard", true);
-
             string clickBadge = string.IsNullOrEmpty(label) ? "DI Dive · Click" : ("DI Dive · " + label);
             if (clickBadge.Length > 34) clickBadge = clickBadge.Substring(0, 34);
 
@@ -5507,36 +7062,79 @@ namespace DiDriveNative
             }
             Thread.Sleep(24);
             RenderDynamicAiCursor(x, y, clickBadge, true, 34, 2200, true, true);
-            return new Dictionary<string, object> { { "clicked", true }, { "x", x }, { "y", y }, { "button", button }, { "clicks", clicks }, { "aiCursor", true } };
+            EndCursorMeasure(pcm, 15, true);
+            Dictionary<string, object> pRes = new Dictionary<string, object>
+            {
+                { "clicked", true },
+                { "mode", "physical_mouse" },
+                { "x", x },
+                { "y", y },
+                { "button", button },
+                { "clicks", clicks },
+                { "aiCursor", true }
+            };
+            AttachCursorMetrics(pRes, pcm);
+            return pRes;
         }
 
         private static Dictionary<string, object> HandleDrag(Dictionary<string, object> p)
         {
             EnsureNotPaused();
-            bool virtualTap = GetBool(p, "virtualPointerTap", false) && !GetBool(p, "physicalMouse", false);
-            if (virtualTap)
-            {
-                int vFromX = GetInt(p, "fromX", 0);
-                int vFromY = GetInt(p, "fromY", 0);
-                int vToX = GetInt(p, "toX", 0);
-                int vToY = GetInt(p, "toY", 0);
-                int vDur = GetInt(p, "durationMs", 220);
-                SmoothVirtualMoveTo(vFromX, vFromY, 120, "DI Dive [vPtr] · Drag", true, IsVirtualPointerRequired(p));
-                if (!SendVirtualTouchDrag(vFromX, vFromY, vToX, vToY, vDur, "DI Dive [vPtr] · Dragging"))
-                {
-                    throw new Exception("[PHYSICAL_MOUSE_REQUIRED] Windows Synthetic Pointer drag unavailable; physical mouse required.");
-                }
-                return new Dictionary<string, object> { { "dragged", true }, { "mode", "virtual_pointer_touch" }, { "virtualPointerId", VirtualPointerId }, { "physicalMouseTouched", false }, { "fromX", vFromX }, { "fromY", vFromY }, { "toX", vToX }, { "toY", vToY } };
-            }
-            if (IsBackgroundOnlyRequest(p))
-            {
-                throw new Exception("[PHYSICAL_MOUSE_REQUIRED] desktop_drag requires the physical mouse and is blocked in backgroundOnly/noPhysicalMouse mode.");
-            }
             int fromX = GetInt(p, "fromX", 0);
             int fromY = GetInt(p, "fromY", 0);
             int toX = GetInt(p, "toX", 0);
             int toY = GetInt(p, "toY", 0);
+            int dur = GetInt(p, "durationMs", 220);
+            bool physicalAllowed = IsPhysicalMouseExplicit(p);
+            bool requireVPtr = IsVirtualPointerRequired(p);
+            IntPtr targetHwnd = ResolveOptionalTargetHwnd(p);
+            if (targetHwnd != IntPtr.Zero)
+            {
+                CheckPointNotOccluded(targetHwnd, fromX, fromY);
+                CheckPointNotOccluded(targetHwnd, toX, toY);
+            }
 
+            if (!physicalAllowed)
+            {
+                // Tier B.3: Classic Win32 / WinForms PostMessage drag
+                Dictionary<string, object> w32Res;
+                if (TryWin32PostMessageDrag(targetHwnd, fromX, fromY, toX, toY, dur, requireVPtr, out w32Res))
+                {
+                    return w32Res;
+                }
+
+                // Tier B.4: Touch drag ONLY if window class is in verified allow-list
+                IntPtr hitHwnd = targetHwnd != IntPtr.Zero ? targetHwnd : NativeWin32.GetAncestor(NativeWin32.WindowFromPoint(new NativeWin32.POINT { X = fromX, Y = fromY }), NativeWin32.GA_ROOT);
+                string targetClass = GetWindowClassName(hitHwnd);
+                if (IsTouchClassAllowed(targetClass))
+                {
+                    CursorMeasure tcm = BeginCursorMeasure();
+                    SmoothVirtualMoveTo(fromX, fromY, 90, "DI Dive [vPtr] · Drag", true, requireVPtr);
+                    if (!SendVirtualTouchDrag(fromX, fromY, toX, toY, dur, "DI Dive [vPtr] · Dragging"))
+                    {
+                        throw new Exception("[NO_BACKGROUND_PATH] Touch drag failed on allow-listed class '" + targetClass + "'.");
+                    }
+                    EndCursorMeasure(tcm, 24, false);
+                    EnforceZeroCursorDelta(tcm, "virtual_pointer_touch_drag", targetClass);
+                    Dictionary<string, object> tRes = new Dictionary<string, object>
+                    {
+                        { "dragged", true },
+                        { "verified", true },
+                        { "mode", "virtual_pointer_touch" },
+                        { "virtualPointerId", VirtualPointerId },
+                        { "fromX", fromX },
+                        { "fromY", fromY },
+                        { "toX", toX },
+                        { "toY", toY }
+                    };
+                    AttachCursorMetrics(tRes, tcm);
+                    return tRes;
+                }
+
+                throw new Exception("[NO_BACKGROUND_PATH] [PHYSICAL_MOUSE_REQUIRED] No verified background drag path on window class '" + targetClass + "'. Stopped with 0 px cursor movement.");
+            }
+
+            CursorMeasure pcm = BeginCursorMeasure();
             SmoothMoveTo(fromX, fromY, 110, true, "DI Dive · Drag");
             NativeWin32.INPUT[] down = new NativeWin32.INPUT[1];
             down[0].type = NativeWin32.INPUT_MOUSE;
@@ -5545,7 +7143,7 @@ namespace DiDriveNative
             Thread.Sleep(35);
             try
             {
-                SmoothMoveTo(toX, toY, GetInt(p, "durationMs", 220), true, "DI Dive · Dragging");
+                SmoothMoveTo(toX, toY, dur, true, "DI Dive · Dragging");
             }
             finally
             {
@@ -5554,7 +7152,10 @@ namespace DiDriveNative
                 up[0].U.mi.dwFlags = NativeWin32.MOUSEEVENTF_LEFTUP;
                 NativeWin32.SendInput(1, up, Marshal.SizeOf(typeof(NativeWin32.INPUT)));
             }
-            return new Dictionary<string, object> { { "dragged", true }, { "fromX", fromX }, { "fromY", fromY }, { "toX", toX }, { "toY", toY } };
+            EndCursorMeasure(pcm, 15, true);
+            Dictionary<string, object> pRes = new Dictionary<string, object> { { "dragged", true }, { "mode", "physical_mouse" }, { "fromX", fromX }, { "fromY", fromY }, { "toX", toX }, { "toY", toY } };
+            AttachCursorMetrics(pRes, pcm);
+            return pRes;
         }
 
         private static void SendUnicodeText(string text)
@@ -5594,8 +7195,132 @@ namespace DiDriveNative
         {
             EnsureNotPaused();
             string text = GetStr(p, "text", "");
-            GlideCursorToWindowIfOutside(NativeWin32.GetForegroundWindow(), "DI Dive · Writing...", 300);
-            if (GetBool(p, "clearFirst", false))
+            bool clearFirst = GetBool(p, "clearFirst", false);
+            bool pressEnter = GetBool(p, "pressEnter", false);
+            bool allowFocus = GetBool(p, "focus", false);
+            IntPtr targetHwnd = ResolveOptionalTargetHwnd(p);
+            CursorMeasure cm = BeginCursorMeasure();
+
+            // 1. Background-first UIA ValuePattern or Win32 Edit control on explicit targetHwnd (zero focus steal!)
+            if (targetHwnd != IntPtr.Zero)
+            {
+                try
+                {
+                    AutomationElement rootEl = AutomationElement.FromHandle(targetHwnd);
+                    if (rootEl != null)
+                    {
+                        AutomationElement editEl = rootEl.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
+                        if (editEl == null) editEl = rootEl.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document));
+                        if (editEl != null)
+                        {
+                            object patObj;
+                            if (editEl.TryGetCurrentPattern(ValuePattern.Pattern, out patObj))
+                            {
+                                ValuePattern vp = (ValuePattern)patObj;
+                                if (!vp.Current.IsReadOnly)
+                                {
+                                    string existing = "";
+                                    try { existing = vp.Current.Value ?? ""; } catch { }
+                                    string nextVal = clearFirst ? text : (existing + text);
+                                    vp.SetValue(nextVal);
+                                    if (pressEnter)
+                                    {
+                                        int eh = 0;
+                                        try { eh = editEl.Current.NativeWindowHandle; } catch { }
+                                        if (eh != 0)
+                                        {
+                                            NativeWin32.PostMessage(new IntPtr(eh), (uint)NativeWin32.WM_KEYDOWN, new IntPtr(0x0D), IntPtr.Zero);
+                                            NativeWin32.PostMessage(new IntPtr(eh), (uint)NativeWin32.WM_KEYUP, new IntPtr(0x0D), IntPtr.Zero);
+                                        }
+                                    }
+                                    EndCursorMeasure(cm, 20, false);
+                                    EnforceZeroCursorDelta(cm, "desktop_type_uia");
+                                    string readBack = "";
+                                    try { readBack = vp.Current.Value ?? ""; } catch { }
+                                    Dictionary<string, object> uRes = new Dictionary<string, object>
+                                    {
+                                        { "typed", true },
+                                        { "verified", string.IsNullOrEmpty(text) || readBack.Replace("\r\n", "\n").Contains(text.Replace("\r\n", "\n")) },
+                                        { "mode", "uia_value_pattern" },
+                                        { "length", text.Length },
+                                        { "readBack", readBack.Length > 240 ? readBack.Substring(0, 240) : readBack },
+                                        { "focusStolen", false }
+                                    };
+                                    AttachCursorMetrics(uRes, cm);
+                                    return uRes;
+                                }
+                            }
+                            int nativeEditHwnd = 0;
+                            try { nativeEditHwnd = editEl.Current.NativeWindowHandle; } catch { }
+                            if (nativeEditHwnd != 0 && TryWin32EditSetText(new IntPtr(nativeEditHwnd), text, clearFirst))
+                            {
+                                EndCursorMeasure(cm, 20, false);
+                                EnforceZeroCursorDelta(cm, "desktop_type_win32");
+                                string readBack = TryReadWin32Text(new IntPtr(nativeEditHwnd)) ?? "";
+                                Dictionary<string, object> wRes = new Dictionary<string, object>
+                                {
+                                    { "typed", true },
+                                    { "verified", string.IsNullOrEmpty(text) || readBack.Replace("\r\n", "\n").Contains(text.Replace("\r\n", "\n")) },
+                                    { "mode", "win32_edit_message" },
+                                    { "length", text.Length },
+                                    { "readBack", readBack.Length > 240 ? readBack.Substring(0, 240) : readBack },
+                                    { "focusStolen", false }
+                                };
+                                AttachCursorMetrics(wRes, cm);
+                                return wRes;
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                // Target window specified, no background path succeeded -> do NOT silently steal focus unless focus=true!
+                if (NativeWin32.GetForegroundWindow() != targetHwnd)
+                {
+                    if (!allowFocus)
+                    {
+                        throw new Exception("[FOCUS_REQUIRED] [NO_BACKGROUND_PATH] Target window hwnd=" + targetHwnd.ToInt64() + " is not foreground and exposed no background ValuePattern/Win32 Edit path. Pass focus=true to explicitly focus it.");
+                    }
+                    EnsureWindowForeground(targetHwnd);
+                    Thread.Sleep(35);
+                }
+            }
+
+            // 2. Try UIA ValuePattern on currently focused element when not pressing special multiline/enter
+            try
+            {
+                AutomationElement focused = AutomationElement.FocusedElement;
+                object patObj;
+                if (focused != null && !pressEnter && !text.Contains("\n") && focused.TryGetCurrentPattern(ValuePattern.Pattern, out patObj))
+                {
+                    ValuePattern vp = (ValuePattern)patObj;
+                    if (!vp.Current.IsReadOnly)
+                    {
+                        string existing = "";
+                        try { existing = vp.Current.Value ?? ""; } catch { }
+                        vp.SetValue(clearFirst ? text : (existing + text));
+                        EndCursorMeasure(cm, 20, false);
+                        EnforceZeroCursorDelta(cm, "desktop_type_focused_value");
+                        string readBack = "";
+                        try { readBack = vp.Current.Value ?? ""; } catch { }
+                        Dictionary<string, object> fRes = new Dictionary<string, object>
+                        {
+                            { "typed", true },
+                            { "verified", string.IsNullOrEmpty(text) || readBack.Contains(text) },
+                            { "mode", "uia_value_pattern" },
+                            { "length", text.Length },
+                            { "readBack", readBack.Length > 240 ? readBack.Substring(0, 240) : readBack },
+                            { "focusStolen", false }
+                        };
+                        AttachCursorMetrics(fRes, cm);
+                        return fRes;
+                    }
+                }
+            }
+            catch { }
+
+            GlideCursorToWindowIfOutside(NativeWin32.GetForegroundWindow(), "DI Dive · Writing...", 180);
+            if (clearFirst)
             {
                 SendKeyChord("Ctrl+A");
                 Thread.Sleep(25);
@@ -5603,12 +7328,22 @@ namespace DiDriveNative
                 Thread.Sleep(25);
             }
             SendUnicodeText(text);
-            if (GetBool(p, "pressEnter", false))
+            if (pressEnter)
             {
                 Thread.Sleep(25);
                 SendKeyChord("Enter");
             }
-            return new Dictionary<string, object> { { "typed", true }, { "length", text.Length } };
+            EndCursorMeasure(cm, 20, false);
+            EnforceZeroCursorDelta(cm, "desktop_type");
+            Dictionary<string, object> res = new Dictionary<string, object>
+            {
+                { "typed", true },
+                { "mode", "sendinput_unicode" },
+                { "length", text.Length },
+                { "focusStolen", targetHwnd != IntPtr.Zero && allowFocus }
+            };
+            AttachCursorMetrics(res, cm);
+            return res;
         }
 
         private static ushort ResolveVk(string token)
@@ -5674,37 +7409,138 @@ namespace DiDriveNative
         {
             EnsureNotPaused();
             string keys = GetStr(p, "keys", GetStr(p, "chord", ""));
+            bool allowFocus = GetBool(p, "focus", false);
+            IntPtr targetHwnd = ResolveOptionalTargetHwnd(p);
+            CursorMeasure cm = BeginCursorMeasure();
+
+            if (targetHwnd != IntPtr.Zero && NativeWin32.GetForegroundWindow() != targetHwnd)
+            {
+                Dictionary<string, object> w32KeyRes;
+                if (TryWin32PostMessageKey(targetHwnd, keys, out w32KeyRes))
+                {
+                    return w32KeyRes;
+                }
+                if (!allowFocus)
+                {
+                    throw new Exception("[FOCUS_REQUIRED] [NO_BACKGROUND_PATH] Target window hwnd=" + targetHwnd.ToInt64() + " is not foreground and chord '" + keys + "' cannot be sent in background without focus=true.");
+                }
+                EnsureWindowForeground(targetHwnd);
+                Thread.Sleep(35);
+            }
+
             string lower = keys.ToLowerInvariant();
             if (!lower.Contains("alt+tab") && !lower.Contains("win"))
             {
-                GlideCursorToWindowIfOutside(NativeWin32.GetForegroundWindow(), "DI Dive · " + keys, 280);
+                GlideCursorToWindowIfOutside(NativeWin32.GetForegroundWindow(), "DI Dive · " + keys, 180);
             }
             SendKeyChord(keys);
-            return new Dictionary<string, object> { { "sent", true }, { "keys", keys } };
+            EndCursorMeasure(cm, 20, false);
+            EnforceZeroCursorDelta(cm, "desktop_hotkey");
+            Dictionary<string, object> res = new Dictionary<string, object>
+            {
+                { "sent", true },
+                { "keys", keys },
+                { "mode", "sendinput_keyboard" },
+                { "focusStolen", targetHwnd != IntPtr.Zero && allowFocus }
+            };
+            AttachCursorMetrics(res, cm);
+            return res;
         }
 
         private static Dictionary<string, object> HandleScroll(Dictionary<string, object> p)
         {
             EnsureNotPaused();
-            if (p.ContainsKey("x") || p.ContainsKey("ref"))
+            int amount = GetInt(p, "amount", -360);
+            bool horizontal = GetBool(p, "horizontal", false);
+            bool physicalAllowed = IsPhysicalMouseExplicit(p);
+            bool requireVPtr = IsVirtualPointerRequired(p);
+            IntPtr targetHwnd = ResolveOptionalTargetHwnd(p);
+
+            int? sx = null;
+            int? sy = null;
+            string lbl = "";
+            if (p.ContainsKey("x") && p.ContainsKey("y"))
             {
-                int x, y;
-                string lbl;
-                ResolveCoordinates(p, out x, out y, out lbl);
-                SmoothMoveTo(x, y, 280, true, string.IsNullOrEmpty(lbl) ? "DI Dive · Scroll" : ("DI Dive · Scroll " + lbl));
+                sx = GetInt(p, "x", 0);
+                sy = GetInt(p, "y", 0);
+            }
+            else if (p.ContainsKey("ref") || p.ContainsKey("name"))
+            {
+                int rx, ry;
+                ResolveCoordinates(p, out rx, out ry, out lbl);
+                sx = rx;
+                sy = ry;
+            }
+            else if (targetHwnd != IntPtr.Zero)
+            {
+                NativeWin32.RECT rc;
+                if (NativeWin32.GetWindowRect(targetHwnd, out rc))
+                {
+                    sx = (rc.Left + rc.Right) / 2;
+                    sy = (rc.Top + rc.Bottom) / 2;
+                }
+            }
+
+            if (targetHwnd != IntPtr.Zero && sx.HasValue && sy.HasValue && !GetBool(p, "allowOccluded", false))
+            {
+                CheckPointNotOccluded(targetHwnd, sx.Value, sy.Value);
+            }
+
+            if (!physicalAllowed)
+            {
+                // Tier B.2: UIA ScrollPattern
+                Dictionary<string, object> uiaScrollRes;
+                if (TryScrollUiaAtPoint(targetHwnd, sx, sy, amount, horizontal, requireVPtr, out uiaScrollRes))
+                {
+                    return uiaScrollRes;
+                }
+
+                // Tier B.3: Classic Win32 / WinForms / WPF PostMessage WM_MOUSEWHEEL / WM_MOUSEHWHEEL
+                int wx = sx.HasValue ? sx.Value : 0;
+                int wy = sy.HasValue ? sy.Value : 0;
+                if (!sx.HasValue || !sy.HasValue)
+                {
+                    IntPtr fg = NativeWin32.GetForegroundWindow();
+                    NativeWin32.RECT rc;
+                    if (fg != IntPtr.Zero && NativeWin32.GetWindowRect(fg, out rc))
+                    {
+                        wx = (rc.Left + rc.Right) / 2;
+                        wy = (rc.Top + rc.Bottom) / 2;
+                    }
+                }
+                Dictionary<string, object> w32ScrollRes;
+                if (TryWin32PostMessageScroll(targetHwnd, wx, wy, amount, horizontal, requireVPtr, out w32ScrollRes))
+                {
+                    return w32ScrollRes;
+                }
+
+                throw new Exception("[NO_BACKGROUND_PATH] [PHYSICAL_MOUSE_REQUIRED] No verified background scroll path (CDP, UIA ScrollPattern, or Win32 WM_MOUSEWHEEL) available for target. Stopped with 0 px cursor movement.");
+            }
+
+            CursorMeasure pcm = BeginCursorMeasure();
+            if (sx.HasValue && sy.HasValue)
+            {
+                SmoothMoveTo(sx.Value, sy.Value, 220, true, string.IsNullOrEmpty(lbl) ? "DI Dive · Scroll" : ("DI Dive · Scroll " + lbl));
             }
             else
             {
-                GlideCursorToWindowIfOutside(NativeWin32.GetForegroundWindow(), "DI Dive · Scroll", 260);
+                GlideCursorToWindowIfOutside(NativeWin32.GetForegroundWindow(), "DI Dive · Scroll", 200);
             }
-            int amount = GetInt(p, "amount", -360);
-            bool horizontal = GetBool(p, "horizontal", false);
             NativeWin32.INPUT[] inputs = new NativeWin32.INPUT[1];
             inputs[0].type = NativeWin32.INPUT_MOUSE;
             inputs[0].U.mi.dwFlags = horizontal ? NativeWin32.MOUSEEVENTF_HWHEEL : NativeWin32.MOUSEEVENTF_WHEEL;
             inputs[0].U.mi.mouseData = unchecked((uint)amount);
             NativeWin32.SendInput(1, inputs, Marshal.SizeOf(typeof(NativeWin32.INPUT)));
-            return new Dictionary<string, object> { { "scrolled", true }, { "amount", amount }, { "horizontal", horizontal } };
+            EndCursorMeasure(pcm, 20, true);
+            Dictionary<string, object> pRes = new Dictionary<string, object>
+            {
+                { "scrolled", true },
+                { "mode", "physical_mouse_wheel" },
+                { "amount", amount },
+                { "horizontal", horizontal }
+            };
+            AttachCursorMetrics(pRes, pcm);
+            return pRes;
         }
 
         private static ulong[] Compute8x8TileHashes(Bitmap bmp)

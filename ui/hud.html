@@ -1816,6 +1816,11 @@
           stopExtras();
           if (state.voiceSessionActive || state.listening || state.nativeCaptureAbort) stopActiveVoiceCapture(true);
           showAlert('DI Dive is OFF (Kill Switch active). All automation is halted across every process until you click "OFF — Turn ON".');
+        } else if (state.paused) {
+          const pd = state.pauseDetails || {};
+          const ruleText = pd.category || pd.ruleId ? ((pd.category || 'safety') + ':' + (pd.ruleId || state.pauseReason || 'paused')) : (state.pauseReason || 'manual_pause');
+          const winText = pd.windowTitle ? (' — Window: "' + pd.windowTitle + '"' + (pd.processName ? ' [' + pd.processName + ']' : '')) : '';
+          showAlert('SAFETY PAUSED (' + ruleText + ')' + winText + '. Human only: click "OFF — Turn ON" to resume.');
         }
 
         document.getElementById('modeSummary').textContent = ({auto: 'Auto', ask: 'Ask', read_only: 'Read-only'})[state.mode] || 'Permission mode';
@@ -2123,6 +2128,8 @@
             connectActivityStream();
           }
           state.paused = Boolean(health.paused ?? (health.safety && health.safety.paused));
+          state.pauseReason = String(health.pauseReason || (health.safety && health.safety.pauseReason) || '');
+          state.pauseDetails = health.pauseDetails || (health.safety && health.safety.pauseDetails) || null;
           state.killSwitch = Boolean(health.killSwitch ?? health.killSwitchLatched ?? (health.safety && health.safety.killSwitch));
           const modeVal = health.mode || health.autonomyMode || (health.safety && health.safety.mode);
           if (modeVal) state.mode = modeVal;
@@ -2142,7 +2149,7 @@
             if (revMismatch) mismatchParts.push('HUD expects ' + EXPECTED_VOICE_REVISION + ', backend reports ' + (health.voicePipelineRevision || 'legacy'));
             const mismatchDetail = health.compatibilityMessage || health.restartReason || mismatchParts.join(' · ');
             showAlert('Version mismatch: ' + mismatchDetail + '. Restart DI Dive from its desktop shortcut to load the updated runtime.');
-          } else if (!state.killSwitch) {
+          } else if (!state.killSwitch && !state.paused) {
             showAlert('');
           }
           updateStatusUI();
@@ -2807,8 +2814,11 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
         try {
           const res = await apiFetch('/api/safety', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
+            headers: {
+              'Content-Type': 'application/json',
+              'X-DI-Dive-Human-UI': '1'
+            },
+            body: JSON.stringify({ ...payload, humanInitiated: true })
           });
           logConsole('POST /api/safety', res);
           await pollHealthAndTelemetry();
