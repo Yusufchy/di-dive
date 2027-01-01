@@ -22,7 +22,7 @@ Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/Yusufchy/di-dive/releases/download/v0.7.0/DI-Dive-Setup-x64-0.7.0.exe
     # Placeholder SHA256 — replaced automatically from release SHA256SUMS-windows.txt before submitting to winget-pkgs
-    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    InstallerSha256: 74DAB93626C7613213218796C5D3D5AF3EA8509A5541E06D26758327D730AE28
     InstallerSwitches:
       Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
       SilentWithProgress: /SILENT /SUPPRESSMSGBOXES /NORESTART /SP-
