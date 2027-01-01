@@ -209,6 +209,219 @@ function mapDomRectToScreen(domRect, viewportMeta = {}) {
   return { x, y, width, height, cx, cy, chromeTopOffset, dpr };
 }
 
+/**
+ * Exact inverse of `mapDomRectToScreen`: maps a physical desktop screen point `(screenX, screenY)`
+ * into CSS viewport coordinates `(clientX, clientY)` for zero-focus-steal Tier-0 Chrome CDP clicks.
+ */
+function mapScreenPointToDom(screenX, screenY, viewportMeta = {}) {
+  const sx = Number(screenX);
+  const sy = Number(screenY);
+  if (!Number.isFinite(sx) || !Number.isFinite(sy)) {
+    return { inViewport: false, reason: 'invalid_coordinates', clientX: null, clientY: null, dpr: 1, chromeTopOffset: 0 };
+  }
+  const meta = viewportMeta && typeof viewportMeta === 'object' ? viewportMeta : {};
+  const rawDpr = Number(meta.dpiScale ?? meta.dpr ?? meta.devicePixelRatio ?? 1);
+  const dpr = Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1;
+
+  const winX = Number(meta.windowX ?? meta.screenX ?? meta.bounds?.x ?? 0);
+  const winY = Number(meta.windowY ?? meta.screenY ?? meta.bounds?.y ?? 0);
+  const safeWinX = Number.isFinite(winX) ? winX : 0;
+  const safeWinY = Number.isFinite(winY) ? winY : 0;
+
+  const innerW = Number(meta.innerWidth ?? meta.windowInnerWidth ?? 0);
+  const innerH = Number(meta.innerHeight ?? meta.windowInnerHeight ?? 0);
+
+  const hasViewportScreenX = meta.viewportScreenX !== undefined && meta.viewportScreenX !== null && Number.isFinite(Number(meta.viewportScreenX));
+  const hasViewportScreenY = meta.viewportScreenY !== undefined && meta.viewportScreenY !== null && Number.isFinite(Number(meta.viewportScreenY));
+
+  let originY;
+  let chromeTopOffset = 0;
+  if (hasViewportScreenY) {
+    originY = Number(meta.viewportScreenY);
+    chromeTopOffset = Math.max(0, Math.round(originY - safeWinY));
+  } else {
+    const outerH = Number(meta.outerHeight ?? meta.windowOuterHeight ?? meta.bounds?.height);
+    const frameBottomBorder = Number.isFinite(Number(meta.frameBottomBorder)) && Number(meta.frameBottomBorder) > 0
+      ? Math.round(Number(meta.frameBottomBorder))
+      : 0;
+    if (Number.isFinite(outerH) && outerH > 0 && innerH > 0) {
+      chromeTopOffset = Math.max(0, Math.max(0, outerH - Math.round(innerH * dpr)) - frameBottomBorder);
+    } else if (Number.isFinite(Number(meta.chromeTopOffset))) {
+      chromeTopOffset = Math.max(0, Math.round(Number(meta.chromeTopOffset)));
+    }
+    originY = safeWinY + chromeTopOffset;
+  }
+
+  let originX;
+  if (hasViewportScreenX) {
+    originX = Number(meta.viewportScreenX);
+  } else {
+    const outerW = Number(meta.outerWidth ?? meta.windowOuterWidth ?? meta.bounds?.width);
+    const frameLeftBorder = Number.isFinite(outerW) && outerW > 0 && innerW > 0
+      ? Math.max(0, Math.round((outerW - Math.round(innerW * dpr)) / 2))
+      : 0;
+    originX = safeWinX + frameLeftBorder;
+  }
+
+  const clientX = Math.round((sx - originX) / dpr);
+  const clientY = Math.round((sy - originY) / dpr);
+  const inViewport =
+    innerW > 0 && innerH > 0
+      ? clientX >= 0 && clientY >= 0 && clientX < innerW && clientY < innerH
+      : clientX >= 0 && clientY >= 0;
+
+  return {
+    inViewport,
+    reason: inViewport ? 'ok' : 'outside_viewport',
+    clientX,
+    clientY,
+    dpr,
+    chromeTopOffset,
+    originX,
+    originY
+  };
+}
+
+/**
+ * Tier-0 Zero-Focus-Steal Chrome Auto-CDP Click Helper.
+ * Routes eligible Chrome/Chromium viewport clicks directly through a connected local
+ * VionixAI Chrome Extension hub (:17380-:17410) with ZERO physical mouse touch,
+ * ZERO Windows touch cursor hiding, and ZERO foreground focus theft.
+ */
+async function tryAutoChromeCdpClick({
+  x = null,
+  y = null,
+  selector = null,
+  activeWindow = null,
+  preferredBrand = null,
+  preferredPort = null,
+  timeoutMs = 2200,
+  fetchImpl = globalThis.fetch,
+  callChromeToolImpl = null
+} = {}) {
+  if (!isBrowserWindow(activeWindow)) {
+    return { matched: false, reason: 'not_browser_window' };
+  }
+  const invoker = typeof callChromeToolImpl === 'function' ? callChromeToolImpl : callChromeTool;
+  const cleanSelector = typeof selector === 'string' && selector.trim() ? selector.trim() : null;
+
+  if (cleanSelector) {
+    try {
+      const res = await invoker({
+        toolName: 'chrome_click',
+        args: { selector: cleanSelector },
+        preferredBrand,
+        preferredPort,
+        timeoutMs,
+        fetchImpl
+      });
+      return {
+        matched: true,
+        mode: 'chrome_cdp_auto_click',
+        strategy: 'selector',
+        hub: res.hub || null,
+        selector: cleanSelector,
+        data: res.data,
+        physicalMouseTouched: false,
+        pointerMoved: false,
+        focusStolen: false
+      };
+    } catch (err) {
+      return { matched: false, reason: err?.message || 'chrome_selector_click_failed' };
+    }
+  }
+
+  const sx = Number(x);
+  const sy = Number(y);
+  if (!Number.isFinite(sx) || !Number.isFinite(sy)) {
+    return { matched: false, reason: 'missing_coordinates' };
+  }
+
+  const bounds = activeWindow?.bounds && typeof activeWindow.bounds === 'object' ? activeWindow.bounds : null;
+  const expr = `(() => {
+    const sx = ${JSON.stringify(sx)};
+    const sy = ${JSON.stringify(sy)};
+    const winBounds = ${JSON.stringify(bounds)};
+    const dpr = window.devicePixelRatio || 1;
+    const winX = winBounds && Number.isFinite(winBounds.x) ? winBounds.x : (window.screenX * dpr);
+    const winY = winBounds && Number.isFinite(winBounds.y) ? winBounds.y : (window.screenY * dpr);
+    const outerW = winBounds && Number.isFinite(winBounds.width) ? winBounds.width : (window.outerWidth * dpr);
+    const outerH = winBounds && Number.isFinite(winBounds.height) ? winBounds.height : (window.outerHeight * dpr);
+    const innerW = window.innerWidth;
+    const innerH = window.innerHeight;
+    const frameLeft = Math.max(0, Math.round((outerW - Math.round(innerW * dpr)) / 2));
+    const chromeTop = Math.max(0, outerH - Math.round(innerH * dpr) - frameLeft);
+    const cx = Math.round((sx - (winX + frameLeft)) / dpr);
+    const cy = Math.round((sy - (winY + chromeTop)) / dpr);
+    if (cx < 0 || cy < 0 || cx >= innerW || cy >= innerH) {
+      return { matched: false, reason: 'outside_viewport', cx, cy, innerW, innerH };
+    }
+    let el = document.elementFromPoint(cx, cy);
+    while (el && el.shadowRoot) {
+      const inner = el.shadowRoot.elementFromPoint(cx, cy);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    if (!el || el === document.documentElement || el === document.body) {
+      return { matched: false, reason: 'non_interactive_root', cx, cy };
+    }
+    const target = el.closest('button, a, [role="button"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="option"], input, select, textarea, label, [contenteditable="true"], [tabindex]') || el;
+    const rect = target.getBoundingClientRect();
+    const common = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 1 };
+    try { target.dispatchEvent(new PointerEvent('pointerdown', common)); } catch {}
+    try { target.dispatchEvent(new MouseEvent('mousedown', common)); } catch {}
+    try { target.dispatchEvent(new PointerEvent('pointerup', { ...common, buttons: 0 })); } catch {}
+    try { target.dispatchEvent(new MouseEvent('mouseup', { ...common, buttons: 0 })); } catch {}
+    if (typeof target.click === 'function') target.click();
+    if (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(target.tagName)) {
+      try { target.focus({ preventScroll: true }); } catch {}
+    }
+    return {
+      matched: true,
+      cx,
+      cy,
+      tag: String(target.tagName || '').toLowerCase(),
+      role: target.getAttribute ? (target.getAttribute('role') || '') : '',
+      label: String(target.getAttribute?.('aria-label') || target.innerText || target.textContent || '').trim().slice(0, 80),
+      rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) }
+    };
+  })()`;
+
+  try {
+    const res = await invoker({
+      toolName: 'chrome_evaluate',
+      args: { expression: expr },
+      preferredBrand,
+      preferredPort,
+      timeoutMs,
+      fetchImpl
+    });
+    const payload = res?.data && typeof res.data === 'object'
+      ? (res.data.result && typeof res.data.result === 'object' ? res.data.result : res.data)
+      : null;
+    if (payload && payload.matched === true) {
+      return {
+        matched: true,
+        mode: 'chrome_cdp_auto_click',
+        strategy: 'viewport_element_from_point',
+        hub: res.hub || null,
+        clientX: payload.cx,
+        clientY: payload.cy,
+        tag: payload.tag || null,
+        role: payload.role || null,
+        label: payload.label || '',
+        rect: payload.rect || null,
+        physicalMouseTouched: false,
+        pointerMoved: false,
+        focusStolen: false
+      };
+    }
+    return { matched: false, reason: payload?.reason || 'chrome_dom_unmatched' };
+  } catch (err) {
+    return { matched: false, reason: err?.message || 'chrome_cdp_unavailable' };
+  }
+}
+
 function resolveHubToken(hub) {
   const tokenPath = hub && hub.tokenPath ? String(hub.tokenPath) : '';
   if (!tokenPath) return null;
@@ -623,6 +836,8 @@ module.exports = {
   isBrowserWindow,
   normalizeChromeToolArgs,
   mapDomRectToScreen,
+  mapScreenPointToDom,
+  tryAutoChromeCdpClick,
   resolveHubToken,
   sanitizeChromeHubForOutput,
   sanitizeChromeFederationReport,

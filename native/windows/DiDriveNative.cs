@@ -5286,6 +5286,105 @@ namespace DiDriveNative
             }
         }
 
+        private static bool TryInvokeUiaAtPoint(int x, int y, int clicks, bool requireVPtr, out Dictionary<string, object> result)
+        {
+            result = null;
+            if (clicks != 1) return false;
+            try
+            {
+                AutomationElement el = AutomationElement.FromPoint(new System.Windows.Point(x, y));
+                if (el == null) return false;
+                TreeWalker walker = TreeWalker.ControlViewWalker;
+                AutomationElement current = el;
+                for (int depth = 0; depth < 4 && current != null; depth++)
+                {
+                    if (current == AutomationElement.RootElement) break;
+                    System.Windows.Rect rect = current.Current.BoundingRectangle;
+                    bool tooBroadContainer = !rect.IsEmpty && rect.Width > 480 && rect.Height > 220;
+                    ControlType ct = current.Current.ControlType;
+                    bool isNonInteractiveShell = ct == ControlType.Window || ct == ControlType.Pane || ct == ControlType.Document;
+                    if (!tooBroadContainer && !isNonInteractiveShell)
+                    {
+                        string elName = "";
+                        try { elName = current.Current.Name ?? ""; } catch { }
+                        string badge = string.IsNullOrEmpty(elName) ? "DI Dive [UIA] · Invoke" : ("DI Dive [UIA] · " + elName);
+                        if (badge.Length > 34) badge = badge.Substring(0, 34);
+
+                        object patObj;
+                        if (current.TryGetCurrentPattern(InvokePattern.Pattern, out patObj))
+                        {
+                            Dictionary<string, object> vPtr = SmoothVirtualMoveTo(x, y, 95, badge, true, requireVPtr);
+                            ((InvokePattern)patObj).Invoke();
+                            result = new Dictionary<string, object>
+                            {
+                                { "clicked", true },
+                                { "invoked", true },
+                                { "mode", "uia_point_invoke" },
+                                { "pattern", "InvokePattern" },
+                                { "virtualPointerId", VirtualPointerId },
+                                { "virtualPointer", vPtr },
+                                { "physicalMouseTouched", false },
+                                { "pointerMoved", false },
+                                { "focusStolen", false },
+                                { "x", x },
+                                { "y", y },
+                                { "name", elName },
+                                { "aiCursor", true }
+                            };
+                            return true;
+                        }
+                        if (current.TryGetCurrentPattern(TogglePattern.Pattern, out patObj))
+                        {
+                            Dictionary<string, object> vPtr = SmoothVirtualMoveTo(x, y, 95, badge, true, requireVPtr);
+                            ((TogglePattern)patObj).Toggle();
+                            result = new Dictionary<string, object>
+                            {
+                                { "clicked", true },
+                                { "invoked", true },
+                                { "mode", "uia_point_invoke" },
+                                { "pattern", "TogglePattern" },
+                                { "virtualPointerId", VirtualPointerId },
+                                { "virtualPointer", vPtr },
+                                { "physicalMouseTouched", false },
+                                { "pointerMoved", false },
+                                { "focusStolen", false },
+                                { "x", x },
+                                { "y", y },
+                                { "name", elName },
+                                { "aiCursor", true }
+                            };
+                            return true;
+                        }
+                        if (current.TryGetCurrentPattern(SelectionItemPattern.Pattern, out patObj))
+                        {
+                            Dictionary<string, object> vPtr = SmoothVirtualMoveTo(x, y, 95, badge, true, requireVPtr);
+                            ((SelectionItemPattern)patObj).Select();
+                            result = new Dictionary<string, object>
+                            {
+                                { "clicked", true },
+                                { "invoked", true },
+                                { "mode", "uia_point_invoke" },
+                                { "pattern", "SelectionItemPattern" },
+                                { "virtualPointerId", VirtualPointerId },
+                                { "virtualPointer", vPtr },
+                                { "physicalMouseTouched", false },
+                                { "pointerMoved", false },
+                                { "focusStolen", false },
+                                { "x", x },
+                                { "y", y },
+                                { "name", elName },
+                                { "aiCursor", true }
+                            };
+                            return true;
+                        }
+                    }
+                    try { current = walker.GetParent(current); } catch { break; }
+                }
+            }
+            catch { }
+            return false;
+        }
+
         private static Dictionary<string, object> HandleClick(Dictionary<string, object> p)
         {
             EnsureNotPaused();
@@ -5336,6 +5435,16 @@ namespace DiDriveNative
                 int vx, vy;
                 string vLabel;
                 ResolveCoordinates(p, out vx, out vy, out vLabel);
+                // Tier-1 Zero-Cursor/Zero-Focus-Steal UIA FromPoint Invoke BEFORE Windows InjectTouchInput
+                Dictionary<string, object> uiaPtRes;
+                if (GetBool(p, "uiaPointFirst", true) && TryInvokeUiaAtPoint(vx, vy, clicks, requireVPtr, out uiaPtRes))
+                {
+                    if (GetBool(p, "visualHint", true))
+                    {
+                        ShowQuickRing(vx, vy, string.IsNullOrEmpty(vLabel) ? "UIA Invoke" : vLabel);
+                    }
+                    return uiaPtRes;
+                }
                 string vBadge = string.IsNullOrEmpty(vLabel) ? "DI Dive [vPtr] · Click" : ("DI Dive [vPtr] · " + vLabel);
                 int vDur = p.ContainsKey("durationMs") ? GetInt(p, "durationMs", 115) : 115;
                 Dictionary<string, object> vPtr = SmoothVirtualMoveTo(vx, vy, vDur, vBadge, true, requireVPtr);

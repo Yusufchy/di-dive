@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
 
 PackageIdentifier: DigitalIntelligenceReview.DIDive
-PackageVersion: 0.6.0
+PackageVersion: 0.7.0
 Platform:
   - Windows.Desktop
 MinimumOSVersion: 10.0.17763.0
@@ -20,7 +20,7 @@ Protocols:
 ReleaseDate: 2027-01-01
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/Yusufchy/di-dive/releases/download/v0.6.0/DI-Dive-Setup-x64-0.6.0.exe
+    InstallerUrl: https://github.com/Yusufchy/di-dive/releases/download/v0.7.0/DI-Dive-Setup-x64-0.7.0.exe
     # Placeholder SHA256 — replaced automatically from release SHA256SUMS-windows.txt before submitting to winget-pkgs
     InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
     InstallerSwitches:

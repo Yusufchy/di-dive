@@ -596,6 +596,108 @@ function isWorkerWarm() {
   );
 }
 
+function resolveLocalBnOnnxModelDir() {
+  const candidates = [
+    process.env.DI_DIVE_BN_ONNX_MODEL ? path.resolve(process.env.DI_DIVE_BN_ONNX_MODEL) : null,
+    path.join(root, 'assets', 'stt-bn-onnx'),
+    path.join(root, 'assets', 'moonshine-base-bn'),
+    path.join(root, 'assets', 'sherpa-onnx-bn')
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    try {
+      if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+        const files = fs.readdirSync(dir);
+        if (files.some((f) => /\.onnx$/i.test(f))) {
+          return { ready: true, dir, files: files.filter((f) => /\.(?:onnx|txt|json)$/i.test(f)).slice(0, 8) };
+        }
+      }
+    } catch (_e) {}
+  }
+  return { ready: false, dir: path.join(root, 'assets', 'stt-bn-onnx'), files: [] };
+}
+
+let _cachedTtsVoices = null;
+function probeInstalledTtsVoicesReadOnly({ refresh = false } = {}) {
+  if (_cachedTtsVoices && !refresh) return _cachedTtsVoices;
+  const info = { platform: process.platform, voices: [], hasBengaliVoice: false, hasEnglishVoice: false };
+  try {
+    if (process.platform === 'win32') {
+      const cmd =
+        "Add-Type -AssemblyName System.Speech; " +
+        "(New-Object System.Speech.Synthesis.SpeechSynthesizer).GetInstalledVoices() | " +
+        "ForEach-Object { @{ name=$_.VoiceInfo.Name; culture=$_.VoiceInfo.Culture.Name; gender=$_.VoiceInfo.Gender.ToString() } } | ConvertTo-Json -Compress";
+      const out = execFileSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', cmd],
+        { encoding: 'utf8', windowsHide: true, timeout: 3500 }
+      ).trim();
+      if (out) {
+        const parsed = JSON.parse(out);
+        const list = Array.isArray(parsed) ? parsed : [parsed];
+        info.voices = list.filter((v) => v && v.name);
+      }
+    }
+  } catch (_e) {}
+  info.hasBengaliVoice = info.voices.some((v) => /^bn(?:-|$)/i.test(String(v.culture || '')) || /bangla|bengali/i.test(String(v.name || '')));
+  info.hasEnglishVoice = info.voices.some((v) => /^en(?:-|$)/i.test(String(v.culture || '')));
+  _cachedTtsVoices = info;
+  return info;
+}
+
+function getVoiceCapabilityProfile({ hostStatus = null, refreshTts = false } = {}) {
+  const whisperDir = resolveLocalModelDir();
+  const whisperReady = isValidWhisperModelDir(whisperDir);
+  const whisperTier = path.basename(whisperDir || '');
+  const bnOnnx = resolveLocalBnOnnxModelDir();
+  const tts = probeInstalledTtsVoicesReadOnly({ refresh: refreshTts });
+  const hasGeminiKey = Boolean(String(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim());
+  const hasOpenAiKey = Boolean(String(process.env.OPENAI_API_KEY || '').trim());
+  const multimodalPrimary = Boolean(hostStatus?.supportsAudioInput);
+
+  const recommendedBnRoute = multimodalPrimary
+    ? 'multimodal_host_direct_audio'
+    : bnOnnx.ready
+      ? 'local_onnx_bn_stt'
+      : hasOpenAiKey || hasGeminiKey
+        ? 'cloud_realtime_stt_with_browser_smart_live'
+        : 'browser_smart_live_bn_bd';
+
+  const guidance = [];
+  if (!bnOnnx.ready && !multimodalPrimary && !hasOpenAiKey && !hasGeminiKey) {
+    guidance.push('Use HUD Voice: Smart Live (Chrome bn-BD streaming) for real-time Bengali on text-only hosts, or place a quantized sherpa-onnx/moonshine-base-bn ONNX model in assets/stt-bn-onnx/.');
+  }
+  if (process.platform === 'win32' && !tts.hasBengaliVoice) {
+    guidance.push('Windows Bengali TTS voice pack is not installed (only English voices detected); install Windows Bangla (Bangladesh) Speech pack in Settings -> Time & Language -> Speech for native spoken Bengali playback.');
+  }
+
+  return {
+    whisper: {
+      ready: whisperReady,
+      modelTier: whisperTier,
+      dir: whisperDir,
+      suitableForRawBengaliCpu: /large-v3|medium/i.test(whisperTier)
+    },
+    bengaliOnnx: {
+      ready: bnOnnx.ready,
+      dir: bnOnnx.dir,
+      files: bnOnnx.files,
+      supportedEngines: ['sherpa-onnx', 'moonshine-base-bn']
+    },
+    cloudSttKeys: {
+      geminiConfigured: hasGeminiKey,
+      openaiConfigured: hasOpenAiKey
+    },
+    tts: {
+      hasBengaliVoice: tts.hasBengaliVoice,
+      hasEnglishVoice: tts.hasEnglishVoice,
+      installedVoiceCount: tts.voices.length,
+      cultures: [...new Set(tts.voices.map((v) => v.culture).filter(Boolean))]
+    },
+    recommendedBengaliRoute: recommendedBnRoute,
+    guidance
+  };
+}
+
 function getVoiceEngineStatus() {
   const nativeVoiceAvailable = isNativeVoiceAvailable();
   return {
@@ -635,5 +737,8 @@ module.exports = {
   warmupLocalWorker,
   stopLocalWorker,
   isWorkerWarm,
-  getVoiceEngineStatus
+  getVoiceEngineStatus,
+  resolveLocalBnOnnxModelDir,
+  probeInstalledTtsVoicesReadOnly,
+  getVoiceCapabilityProfile
 };

@@ -53,7 +53,8 @@ const {
   normalizeChromeToolArgs,
   callChromeTool,
   fetchChromeTelemetry,
-  sanitizeChromeFederationReport
+  sanitizeChromeFederationReport,
+  tryAutoChromeCdpClick
 } = require('./chrome-federation');
 const { createMcpDispatcher } = require('./mcp-protocol');
 const voiceEngine = require('./voice-engine');
@@ -199,7 +200,9 @@ class DiDriveHub {
     telemetry = null,
     autonomyMode = process.env.DI_DRIVE_AUTONOMY_MODE || AUTONOMY_MODES.AUTO,
     toolsetProfile = 'all',
-    antigravityHostEnabled = undefined
+    antigravityHostEnabled = undefined,
+    autoChromeCdpClick = undefined,
+    chromeCdpClicker = null
   } = {}) {
     this.host = host;
     this._requestedPort = port === 0 ? 0 : Number(port) || HUB_PORT;
@@ -270,6 +273,10 @@ class DiDriveHub {
     this.requireVirtualPointer = /^(?:1|true)$/i.test(String(process.env.DI_DIVE_REQUIRE_VIRTUAL_POINTER || '').trim());
     this.virtualPointerTapDefault = String(process.env.DI_DIVE_VIRTUAL_POINTER_TAP || '1') !== '0';
     this.virtualPointerId = 'di-dive-vptr-1';
+    this.autoChromeCdpClick = autoChromeCdpClick !== undefined
+      ? Boolean(autoChromeCdpClick)
+      : (!nativeBridge && String(process.env.DI_DIVE_AUTO_CHROME_CDP || '1') !== '0');
+    this._chromeCdpClicker = typeof chromeCdpClicker === 'function' ? chromeCdpClicker : tryAutoChromeCdpClick;
     this._approvalGrants = new Map();
     this._desktopActionMutex = new DesktopMutex();
     this.startedAt = Date.now();
@@ -1216,9 +1223,10 @@ class DiDriveHub {
     };
   }
 
-  async _getActiveWindowCached() {
+  async _getActiveWindowCached(maxAgeMs = 1500) {
     const now = Date.now();
-    if (this._activeWindowCache.win && now - this._activeWindowCache.ts < 1500) {
+    const ttl = Number.isFinite(Number(maxAgeMs)) ? Math.max(0, Number(maxAgeMs)) : 1500;
+    if (ttl > 0 && this._activeWindowCache.win && now - this._activeWindowCache.ts < ttl) {
       return this._activeWindowCache.win;
     }
     if (!this.native || !this.native.isReady || typeof this.native.call !== 'function') {
@@ -1908,11 +1916,72 @@ class DiDriveHub {
           );
         }
         const button = String(params.button || 'left').toLowerCase();
+        const clickCount = Math.max(1, Math.min(3, Number(params.clicks ?? (params.doubleClick ? 2 : 1)) || 1));
         if (isVirtualPointerMode && button !== 'left') {
           throw Object.assign(
             new Error(`[PHYSICAL_MOUSE_REQUIRED] ${button} click cannot use separate virtual touch pointer; physical mouse required.`),
             { errorCode: 'PHYSICAL_MOUSE_REQUIRED' }
           );
+        }
+        // Tier-0 Zero-Focus-Steal Chrome Auto-CDP Smart Routing:
+        // When clicking inside a Chrome/Chromium browser window (single left click, not explicitly physicalMouse),
+        // route directly via federated Chrome CDP before falling back to Tier-1 UIA FromPoint or Tier-1.5 InjectTouchInput.
+        const allowAutoCdp = Boolean(
+          this.autoChromeCdpClick &&
+          params.autoChromeCdp !== false &&
+          params.physicalMouse !== true &&
+          button === 'left' &&
+          clickCount === 1 &&
+          (params.selector || (Number.isFinite(Number(params.x)) && Number.isFinite(Number(params.y))))
+        );
+        if (allowAutoCdp) {
+          try {
+            // Always query fresh active window (0ms cache) so fast Alt-Tab away from Chrome never misroutes clicks!
+            const activeWin = await this._getActiveWindowCached(0);
+            if (isBrowserWindow(activeWin) && !checkWindowSafety(activeWin).blocked) {
+              const cdpRes = await this._chromeCdpClicker({
+                x: params.x,
+                y: params.y,
+                selector: params.selector || null,
+                activeWindow: activeWin,
+                preferredBrand: params.preferredBrand || null,
+                preferredPort: params.chromePort || null,
+                timeoutMs: Math.min(2200, timeoutMs)
+              });
+              if (cdpRes && cdpRes.matched) {
+                if (this.native && this.native.isReady && Number.isFinite(Number(params.x)) && Number.isFinite(Number(params.y))) {
+                  this.native.call('virtual_pointer_move', {
+                    x: Number(params.x),
+                    y: Number(params.y),
+                    durationMs: 90,
+                    badge: cdpRes.label ? `DI Dive [CDP] · ${cdpRes.label.slice(0, 18)}` : 'DI Dive [CDP] · Click',
+                    requireVirtualPointer: false
+                  }, 1200).catch(() => {});
+                }
+                return {
+                  clicked: true,
+                  mode: 'chrome_cdp_auto_click',
+                  strategy: cdpRes.strategy || 'viewport_element_from_point',
+                  hub: cdpRes.hub || null,
+                  tag: cdpRes.tag || null,
+                  role: cdpRes.role || null,
+                  label: cdpRes.label || '',
+                  clientX: cdpRes.clientX ?? null,
+                  clientY: cdpRes.clientY ?? null,
+                  x: Number.isFinite(Number(params.x)) ? Number(params.x) : null,
+                  y: Number.isFinite(Number(params.y)) ? Number(params.y) : null,
+                  button,
+                  clicks: clickCount,
+                  virtualPointerId: this.virtualPointerId,
+                  physicalMouseTouched: false,
+                  pointerMoved: false,
+                  focusStolen: false
+                };
+              }
+            }
+          } catch (_cdpErr) {
+            // Fall through cleanly to Tier-1 UIA FromPoint -> Tier-1.5 Virtual Pointer Touch
+          }
         }
         const useVirtualTap = Boolean(
           (isVirtualPointerMode || this.virtualPointerTapDefault) &&
@@ -3600,6 +3669,7 @@ class DiDriveHub {
         autonomyMode: this.autonomyMode,
         killSwitchHotkey: 'Ctrl+Alt+Shift+P',
         nativeReady: this.native.isReady,
+        nativePid: this.native?.pid || null,
         memoryReady: Boolean(this.memoryEngine),
         cognitiveMemory: this.memoryEngine ? this.memoryEngine.getSummary().counts : null,
         activeWindow: activeWindow
@@ -4209,11 +4279,17 @@ class DiDriveHub {
           providerHealth:getAllProviderHealth(),
           voiceEngine:voiceStatus,
           captureState:voiceStatus.captureState,
+          voiceCapabilityProfile: typeof voiceEngine.getVoiceCapabilityProfile === 'function'
+            ? voiceEngine.getVoiceCapabilityProfile({ hostStatus })
+            : null,
           firstFrameReceived:Boolean(voiceStatus.firstFrameReceived),
           nativeVoiceAvailable:Boolean(voiceStatus.nativeVoiceAvailable),
           voiceStates:voiceEngine.VOICE_STATES,
           voiceDiagnostics:{
             captureState:voiceStatus.captureState,
+          voiceCapabilityProfile: typeof voiceEngine.getVoiceCapabilityProfile === 'function'
+            ? voiceEngine.getVoiceCapabilityProfile({ hostStatus })
+            : null,
             firstFrameReceived:Boolean(voiceStatus.firstFrameReceived),
             nativeVoiceAvailable:Boolean(voiceStatus.nativeVoiceAvailable),
             localModelReady:Boolean(voiceStatus.localModelReady),

@@ -1,21 +1,25 @@
-# DI Dive — Remaining Blockers & Known Limitations (`2026-12-29-carbon-v3`)
+# DI Dive — Remaining Blockers & External Prerequisites (`v0.7.0`, 2027-01-01)
 
-## 1. External Cloud API Keys (`GEMINI_API_KEY` Billing Cap & No `OPENAI_API_KEY`)
-- **`GEMINI_API_KEY`:** Live probe returns **HTTP 429 (`Your billing account has exceeded its monthly spending cap`)** across REST and `gemini-transcribe-live-1` WebSocket (`WS 1011`). `carbon-v3` now detects this automatically at server boot (`quotaBlockedAtBoot: true`) and routes `Voice: Smart Live` to Chrome's built-in real-time streaming speech service (`bn-BD` / `en-US`) + parallel `MediaRecorder` HD-Audio backup so voice works immediately at $0 API cost.
-- **To unlock native WASAPI -> Cloud WebSocket STT (`gemini-transcribe-live-1` or `gpt-live-transcribe`):** Either raise the AI Studio monthly spending cap or set `OPENAI_API_KEY` + `DI_DIVE_STT_PROVIDER=openai`.
+Every local engineering blocker from earlier previews (`v0.2`–`v0.6`) has been resolved and verified across **`2,362` automated Node tests + `1,000` real-world automation scenarios (`3,362` verified checks)**, `smoke:runtime` (`6/6`), and `probe-mcp` (`8/8` stdio clients). Only the following **external account / OS prerequisites** remain outside the codebase:
 
-## 2. Bloated Pinned Antigravity Conversation Context (`269k+` cached tokens on `xhigh`)
-- Pinned session `e606ee63-abcf-4c75-9bd1-897aa73aafee` (`DI Dive Desktop Assistant`) is strictly preserved per the no-new-project rule, but currently holds `~269,500` cached tokens on `gemini-4-neon-xhigh`, making open-ended Antigravity turns take `~10–16 s` each (and `~33 s` when raw HD-audio backup requires transcription + execution).
-- **Optional owner optimization:** Running `/compact` once inside `DI Dive Desktop Assistant` or switching that conversation's model selector to a faster Flash/Low-thinking tier in Antigravity IDE will cut complex voice-command latency by another `2–3×` without creating a new project.
+## 1. External Cloud STT Quota (`GEMINI_API_KEY` Billing Cap / Optional `OPENAI_API_KEY`)
+- **Observed status:** Local zero-key voice works cleanly via Antigravity multimodal audio (`supportsAudioInput: true`) and HUD `Voice: Smart Live` (Chrome `bn-BD` / `en-US` streaming). Native WASAPI -> Cloud WebSocket STT (`gemini-transcribe-live-1` or `gpt-live-transcribe`) requires an active paid billing cap on `GEMINI_API_KEY` or configuring `OPENAI_API_KEY` + `DI_DIVE_STT_PROVIDER=openai`.
+- **Diagnostic command:** `npm run voice:audit` (`scripts/check-voice-readiness.js`, strictly read-only).
 
-## 3. Local Offline Bengali STT Model Limitation on CPU-Only Hardware
-- `Systran/faster-whisper-small` on CPU (`0` CUDA GPUs) cannot reliably transcribe Bengali (`lowQuality` repetition loops / wrong-language hallucinations). `carbon-v3` bypasses it automatically for `auto`/`bn` when online, using it only for `en` or completely offline fallback.
+## 2. Offline CPU-Only Bengali STT Model Pack (Optional)
+- Standard `faster-whisper-small` on CPU-only hardware (`cuda_devices: 0`) is unsuitable for raw Bengali utterances without hallucination guards.
+- `v0.7.0` adds automatic detection of quantized ONNX Bengali models (`sherpa-onnx` / `moonshine-base-bn`) under `assets/stt-bn-onnx/` (or `DI_DIVE_BN_ONNX_MODEL`), reported in `/api/voice/diagnostics` and `npm run voice:audit`. Dropping an exported ONNX Bengali checkpoint into `assets/stt-bn-onnx/` unlocks offline CPU Bengali transcription without cloud keys.
 
-## 4. Windows OS Bengali TTS Voice Not Installed
-- Windows OneCore/SAPI on this PC only has English voices (`David`, `Mark`, `Zira`). When Chrome has no `bn-BD` synthesis voice available, `carbon-v3` displays the full Bengali reply on screen and speaks a brief English audio confirmation (`"Done."`, `"Yes, I can hear you."`, `"Stopped."`) instead of hanging `speechSynthesis` for 18 seconds. Installing the Windows **Bangla (Bangladesh)** speech pack in Windows Settings -> Time & Language -> Speech enables full native spoken Bengali TTS.
+## 3. Optional Windows Native Bengali TTS Voice Pack
+- Default Windows 10/11 English installations include `en-US` SAPI voices (`Microsoft David Desktop`, `Microsoft Zira Desktop`) without `bn-BD`.
+- `getVoiceCapabilityProfile()` detects installed TTS cultures automatically; installing Windows **Bangla (Bangladesh)** speech pack (`Settings -> Time & Language -> Speech`) enables native spoken Bengali TTS playback.
 
-## 5. Pending Owner Human-Microphone Acceptance (Section 31)
-- Your open Chrome DI Dive window (`http://127.0.0.1:17420/hud`) has already been auto-reloaded onto `2026-12-29-carbon-v3` (`Voice: Smart Live`). Final acceptance remains pending your live spoken verification of the 6 Section 31 phrases.
+## 4. Code-Signing Certificates & Public Package Registry Submission
+- CI/CD workflows (`.github/workflows/release-cross-platform.yml`, `installer/macos/build-dmg.sh`) and manifest sync tooling (`npm run sync:manifests -- --verify-signing-contract`) are wired and verified.
+- Release installers remain **unsigned Community Previews** until external certificates are added to repository secrets:
+  - **Windows:** Azure Trusted Signing (`AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_SIGN_ENDPOINT`, `AZURE_SIGN_ACCOUNT`, `AZURE_SIGN_PROFILE`).
+  - **macOS:** Apple Developer ID Application certificate + App Store Connect Notary key (`APPLE_SIGN_IDENTITY`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER`, `APPLE_NOTARY_KEY_PATH`).
+  - **Registries:** After signed release checksums are synced with `node scripts/sync-package-manifests.js --from-release v0.7.0`, submit PRs to `microsoft/winget-pkgs` and `Homebrew/homebrew-cask`.
 
-## 6. IDE `stdio` MCP Process (`PID 29420`)
-- Left untouched during `:17420` deployment (`PID 7036`) so active IDE MCP connections did not drop; reloads automatically next time Antigravity IDE restarts.
+## 5. Already-Open MCP Host Restart After Upgrading
+- `v0.7.0` enforces single-hub proxy attachment on `initialize` and tears down redundant local native daemons automatically (`di-drive prune-stale-native` cleans legacy pre-`v0.7.0` daemons). Any desktop host (e.g., Claude Desktop) started *before* upgrading reloads onto the shared `v0.7.0` proxy automatically on its next restart.

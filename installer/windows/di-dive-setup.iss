@@ -2,18 +2,18 @@
 ; Installs silently to %LocalAppData%\DIDive with ZERO UAC prompt.
 ; Build via:
 ;   node scripts/build-sea.js --stage --bundle-node
-;   ISCC.exe /DMyAppVersion=0.6.0 /DMyAppNumericVersion=0.6.0.0 installer\windows\di-dive-setup.iss
+;   ISCC.exe /DMyAppVersion=0.7.0 /DMyAppNumericVersion=0.7.0.0 installer\windows\di-dive-setup.iss
 
 #ifndef MyAppName
   #define MyAppName "DI Dive"
 #endif
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.6.0"
+  #define MyAppVersion "0.7.0"
 #endif
 
 #ifndef MyAppNumericVersion
-  #define MyAppNumericVersion "0.6.0.0"
+  #define MyAppNumericVersion "0.7.0.0"
 #endif
 
 #ifndef MyAppPublisher

@@ -108,6 +108,93 @@ async function isHealthyHubRunning(targetPort, opts = {}) {
   return status.health;
 }
 
+function listNativeDaemonsReadOnly({ hubNativePid = null } = {}) {
+  const result = {
+    platform: process.platform,
+    count: 0,
+    hubNativePid: hubNativePid ? Number(hubNativePid) : null,
+    staleCount: 0,
+    daemons: []
+  };
+  try {
+    if (process.platform === 'win32') {
+      const psCmd =
+        "Get-CimInstance Win32_Process -Filter \"Name='di-drive-native.exe'\" | " +
+        "Select-Object ProcessId,ParentProcessId,@{N='StartedAt';E={$_.CreationDate.ToString('o')}} | ConvertTo-Json -Compress";
+      const raw = execFileSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', psCmd],
+        { encoding: 'utf8', windowsHide: true, timeout: 4000 }
+      ).trim();
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const rows = Array.isArray(parsed) ? parsed : [parsed];
+        for (const r of rows) {
+          if (!r || !Number.isFinite(Number(r.ProcessId))) continue;
+          const pid = Number(r.ProcessId);
+          result.daemons.push({
+            pid,
+            parentPid: Number(r.ParentProcessId) || null,
+            startedAt: r.StartedAt || null,
+            isSharedHubNative: Boolean(result.hubNativePid && pid === result.hubNativePid)
+          });
+        }
+      }
+    } else if (process.platform === 'darwin') {
+      const raw = execFileSync('pgrep', ['-fl', 'di-drive-macos'], { encoding: 'utf8', timeout: 2500 }).trim();
+      for (const line of raw.split(/\r?\n/)) {
+        const m = line.trim().match(/^(\d+)\s+/);
+        if (!m) continue;
+        const pid = Number(m[1]);
+        result.daemons.push({
+          pid,
+          parentPid: null,
+          startedAt: null,
+          isSharedHubNative: Boolean(result.hubNativePid && pid === result.hubNativePid)
+        });
+      }
+    }
+  } catch (_e) {}
+  result.count = result.daemons.length;
+  result.staleCount = result.hubNativePid
+    ? result.daemons.filter((d) => !d.isSharedHubNative).length
+    : Math.max(0, result.count - 1);
+  return result;
+}
+
+function pruneStaleNativeDaemons({ keepPids = [], dryRun = false } = {}) {
+  const keepSet = new Set(
+    (Array.isArray(keepPids) ? keepPids : [keepPids])
+      .map((p) => Number(p))
+      .filter((p) => Number.isFinite(p) && p > 0)
+  );
+  const snap = listNativeDaemonsReadOnly({ hubNativePid: [...keepSet][0] || null });
+  const targets = snap.daemons.filter((d) => !keepSet.has(d.pid));
+  const killed = [];
+  const failed = [];
+  for (const t of targets) {
+    if (dryRun) {
+      killed.push({ pid: t.pid, parentPid: t.parentPid, dryRun: true });
+      continue;
+    }
+    try {
+      process.kill(t.pid);
+      killed.push({ pid: t.pid, parentPid: t.parentPid, dryRun: false });
+    } catch (err) {
+      failed.push({ pid: t.pid, error: err?.message || String(err) });
+    }
+  }
+  return {
+    ok: failed.length === 0,
+    dryRun: Boolean(dryRun),
+    beforeCount: snap.count,
+    keepPids: [...keepSet],
+    prunedCount: killed.length,
+    killed,
+    failed
+  };
+}
+
 async function runDoctorReadOnly({
   stateDir = null,
   hubHost = null,
@@ -147,6 +234,8 @@ async function runDoctorReadOnly({
   } catch (_e) {}
 
   const clientConnectors = listHostConnectorStatuses();
+  const hubNativePid = liveHubHealth && typeof liveHubHealth === 'object' ? (liveHubHealth.nativePid || null) : null;
+  const nativeDaemons = listNativeDaemonsReadOnly({ hubNativePid });
 
   return {
     service: SERVICE_NAME,
@@ -161,6 +250,7 @@ async function runDoctorReadOnly({
     hudUrl: `http://${resolvedHost}:${resolvedPort}/hud`,
     toolCount: TOOLS.length,
     sharedHubProxyEligible: Boolean(hubCompatibility.running && hubCompatibility.compatible && tokenReady),
+    nativeDaemons,
     nativeBinary: {
       path: OUT_EXE,
       built: fs.existsSync(OUT_EXE)
@@ -202,7 +292,9 @@ async function runDoctorReadOnly({
 module.exports = {
   checkRunningHubCompatibility,
   isHealthyHubRunning,
-  runDoctorReadOnly
+  runDoctorReadOnly,
+  listNativeDaemonsReadOnly,
+  pruneStaleNativeDaemons
 };
 
 function parseArgValue(flagName, defaultValue = null) {
@@ -332,6 +424,36 @@ if (subcmd === 'hud') {
   return;
 }
 
+if (subcmd === 'prune-stale-native') {
+  const { HUB_HOST, HUB_PORT } = require('./config');
+  const port = Number(parseArgValue('port', HUB_PORT)) || HUB_PORT;
+  const dryRun = process.argv.includes('--dry-run');
+  (async () => {
+    const compat = await checkRunningHubCompatibility(port, { host: HUB_HOST, timeoutMs: 1200 });
+    const keepPids = [];
+    if (compat.running && compat.health?.nativePid) {
+      keepPids.push(Number(compat.health.nativePid));
+    }
+    if (compat.running && keepPids.length === 0) {
+      console.log(JSON.stringify({
+        ok: false,
+        hubRunning: true,
+        hubVersion: compat.runningVersion,
+        reason: 'hub_native_pid_unknown_refusing_blind_prune',
+        dryRun
+      }, null, 2));
+      process.exitCode = 1;
+      return;
+    }
+    const report = pruneStaleNativeDaemons({ keepPids, dryRun });
+    console.log(JSON.stringify({ hubRunning: compat.running, hubVersion: compat.runningVersion, ...report }, null, 2));
+  })().catch((err) => {
+    console.error(`[di-drive prune-stale-native] Error: ${err.message}`);
+    process.exit(1);
+  });
+  return;
+}
+
 if (subcmd === 'voice') {
   const { HUB_HOST, HUB_PORT, STATE_DIR, getHubToken } = require('./config');
   const { DiDriveHub } = require('./hub');
@@ -434,6 +556,15 @@ function ensureLocalNativeStarted() {
   hub.native.start().catch((err) => log('native daemon warm-up failed:', err.message));
 }
 
+async function stopLocalNativeIfAttached() {
+  if (!localNativeStarted) return;
+  localNativeStarted = false;
+  try {
+    await hub.native.stop();
+    log('stopped redundant local native daemon after attaching to shared hub (single-hub invariant).');
+  } catch (_e) {}
+}
+
 if (enableHttp) {
   hub.start({ startHttp: true, startNative: false }).catch((err) => {
     log(`HTTP endpoint skipped (${err.message}); continuing over stdio.`);
@@ -462,13 +593,13 @@ async function cleanExit(code = 0) {
 
 let autoDaemonChecked = false;
 function ensureBackgroundSidebarDaemon(port) {
-  if (autoDaemonChecked || process.platform !== 'win32') return;
-  if (process.env.NODE_ENV === 'test' || process.env.DI_DRIVE_NO_AUTO_DAEMON === '1' || process.env.DI_DRIVE_DOCK === '0') return;
+  if (autoDaemonChecked || process.platform !== 'win32') return Promise.resolve(false);
+  if (process.env.NODE_ENV === 'test' || process.env.DI_DRIVE_NO_AUTO_DAEMON === '1' || process.env.DI_DRIVE_DOCK === '0') return Promise.resolve(false);
   // Skip inside unit/e2e test runners (`node --test`)
-  if (process.execArgv && process.execArgv.some((a) => a === '--test' || a.startsWith('--test-'))) return;
+  if (process.execArgv && process.execArgv.some((a) => a === '--test' || a.startsWith('--test-'))) return Promise.resolve(false);
   autoDaemonChecked = true;
 
-  checkRunningHubCompatibility(port, { timeoutMs: 550 })
+  return checkRunningHubCompatibility(port, { timeoutMs: 550 })
     .then((compat) => {
       if (compat.running) {
         if (!compat.compatible) {
@@ -477,20 +608,30 @@ function ensureBackgroundSidebarDaemon(port) {
             `expected v${compat.expectedVersion} (restartRequired=true).`
           );
         }
-        return;
+        return false;
       }
       try {
         const { spawn } = require('node:child_process');
+        const daemonEnv = {
+          ...process.env,
+          DI_DIVE_VIRTUAL_POINTER_TAP: process.env.DI_DIVE_VIRTUAL_POINTER_TAP ?? '1',
+          DI_DIVE_BACKGROUND_INPUT_ONLY: process.env.DI_DIVE_BACKGROUND_INPUT_ONLY ?? 'virtual_pointer',
+          DI_DIVE_REQUIRE_VIRTUAL_POINTER: process.env.DI_DIVE_REQUIRE_VIRTUAL_POINTER ?? '1'
+        };
         const child = spawn(process.execPath, [__filename, 'hud', `--port=${port}`], {
           cwd: path.resolve(__dirname, '..'),
+          env: daemonEnv,
           detached: true,
           stdio: 'ignore',
           windowsHide: true
         });
         child.unref();
-      } catch (_e) {}
+        return true;
+      } catch (_e) {
+        return false;
+      }
     })
-    .catch(() => {});
+    .catch(() => false);
 }
 
 let initProxyPromise = null;
@@ -500,21 +641,30 @@ async function handleStdioRequest(msg) {
     sharedProxy.setClientInfo(msg.params?.clientInfo);
     if (!enableHttp && !standaloneStdio) {
       initProxyPromise = sharedProxy
-        .probeAndAttach({ timeoutMs: 3000 })
-        .then((probe) => {
+        .probeAndAttach({ timeoutMs: 2000 })
+        .then(async (probe) => {
           if (probe.eligible) {
             log(`shared-hub proxy attached -> ${probe.url} (v${probe.runningVersion}, avoiding duplicate native daemon)`);
-          } else {
-            ensureLocalNativeStarted();
-            ensureBackgroundSidebarDaemon(httpPort);
+            await stopLocalNativeIfAttached();
+            return probe;
+          }
+          // Single-hub enforcement: never eagerly spawn a duplicate local di-drive-native.exe during initialize!
+          // Launch the shared background daemon once and poll briefly so concurrent clients converge on one hub.
+          const spawned = await ensureBackgroundSidebarDaemon(httpPort);
+          if (spawned) {
+            for (let attempt = 0; attempt < 8; attempt++) {
+              await new Promise((r) => setTimeout(r, 250));
+              const retry = await sharedProxy.probeAndAttach({ timeoutMs: 700 }).catch(() => null);
+              if (retry && retry.eligible) {
+                log(`shared-hub proxy attached after daemon boot -> ${retry.url} (v${retry.runningVersion}, 0 duplicate daemons)`);
+                await stopLocalNativeIfAttached();
+                return retry;
+              }
+            }
           }
           return probe;
         })
-        .catch(() => {
-          ensureLocalNativeStarted();
-          ensureBackgroundSidebarDaemon(httpPort);
-          return { eligible: false };
-        });
+        .catch(() => ({ eligible: false }));
       // Await quickly so initialize finishes with proxy state resolved (ECONNREFUSED returns in <15ms)
       await initProxyPromise;
     } else {
@@ -536,6 +686,7 @@ async function handleStdioRequest(msg) {
       const retryProbe = await sharedProxy.probeAndAttach({ timeoutMs: 1500 }).catch(() => null);
       if (retryProbe && retryProbe.eligible) {
         log(`shared-hub proxy attached -> ${retryProbe.url} (v${retryProbe.runningVersion}, avoiding duplicate native daemon)`);
+        await stopLocalNativeIfAttached();
       }
     }
     if (sharedProxy.isAttached()) {
@@ -551,7 +702,7 @@ async function handleStdioRequest(msg) {
         inFlightProxyRequests.delete(msg.id);
       }
     }
-    // Fallback to local native engine if shared hub is offline/incompatible
+    // Fallback to local native engine ONLY when shared hub is genuinely offline/incompatible
     ensureLocalNativeStarted();
   }
 
