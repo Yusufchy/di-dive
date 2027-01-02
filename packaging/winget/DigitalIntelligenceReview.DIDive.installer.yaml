@@ -23,7 +23,7 @@ Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/Yusufchy/di-dive/releases/download/v0.10.0/DI-Dive-Setup-x64-0.10.0.exe
     # Placeholder SHA256 (64 zeros) — replaced automatically from release SHA256SUMS-windows.txt via sync-package-manifests.js --from-release v0.10.0
-    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    InstallerSha256: 826B4926492CA955DDF96DE2D1B02540BFB70554045D7502A838A4CAAE361742
     InstallerSwitches:
       Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
       SilentWithProgress: /SILENT /SUPPRESSMSGBOXES /NORESTART /SP-
