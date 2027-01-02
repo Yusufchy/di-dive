@@ -1671,7 +1671,6 @@ function runHandlerWithTimeout(handlerFn, frozenCtx, timeoutMs) {
         durationMs: Date.now() - started
       });
     }, boundedMs);
-    timer.unref?.();
 
     const finish = (outcome) => {
       if (settled) return;

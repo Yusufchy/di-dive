@@ -775,15 +775,12 @@ describe('3. Default-FAIL Step Contract & Decoupled Verifier (StepContractRunner
     assert.ok(!JSON.stringify(cbRes).includes('secret_token_abcdef1234'), 'secrets in step errors must be scrubbed');
     assert.ok(!JSON.stringify(cbRes).includes('tok_1234567890'));
 
-    // Verifier timeout -> INCONCLUSIVE (never hangs or verifies)
+    // Verifier timeout -> INCONCLUSIVE (never hangs or verifies), including never-settling Promise with 0 ref'd handles (Node 18/20/22 CI regression)
     const timeoutRes = await runner.runContract(
       { steps: [{ id: 's_slow', title: 'Slow verify' }] },
       {
         executeStep: async () => ({ ok: true }),
-        verifyStep: async () => {
-          await sleep(250);
-          return true;
-        }
+        verifyStep: () => new Promise(() => {})
       }
     );
     assert.strictEqual(timeoutRes.verified, false);

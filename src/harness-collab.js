@@ -1407,7 +1407,6 @@ function runWithTimeout(promiseFactory, timeoutMs, label) {
       err.code = 'VERIFIER_TIMEOUT';
       reject(err);
     }, ms);
-    timer.unref?.();
 
     Promise.resolve()
       .then(() => promiseFactory())

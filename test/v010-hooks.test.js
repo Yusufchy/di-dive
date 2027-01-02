@@ -642,6 +642,15 @@ describe('DI Dive v0.10.0 Deterministic Lifecycle Hook Plane (src/harness-hooks.
         })
       });
 
+      // Never-resolving promise with ZERO ref'd handles (Node 18/20/22 event-loop regression guard!)
+      engine.registerHandler({
+        id: 'prog-timeout-never-resolves',
+        event: 'PreToolUse',
+        action: 'warn',
+        timeoutMs: 50,
+        handler: () => new Promise(() => {})
+      });
+
       // Crashing sync handler with failClosed: false -> caught safely, secret in error scrubbed
       engine.registerHandler({
         id: 'prog-crash-observer',
@@ -663,6 +672,11 @@ describe('DI Dive v0.10.0 Deterministic Lifecycle Hook Plane (src/harness-hooks.
       assert.equal(timeoutTrace.outcome, 'timeout');
       assert.equal(timeoutTrace.timedOut, true);
       assert.ok(timeoutTrace.durationMs < 1000, 'Timeout handler must abort promptly');
+
+      const neverTrace = res1.hookTrace.find((t) => t.ruleId === 'prog-timeout-never-resolves');
+      assert.equal(neverTrace.outcome, 'timeout');
+      assert.equal(neverTrace.timedOut, true);
+      assert.ok(neverTrace.durationMs < 1000, 'Never-resolving handler must still time out cleanly');
 
       const crashTrace = res1.hookTrace.find((t) => t.ruleId === 'prog-crash-observer');
       assert.equal(crashTrace.outcome, 'error');
@@ -695,7 +709,7 @@ describe('DI Dive v0.10.0 Deterministic Lifecycle Hook Plane (src/harness-hooks.
       const reload = engine.loadFromDisk();
       assert.equal(reload.ok, true);
       assert.equal(reload.loaded, 1);
-      assert.equal(engine.listRules({ includeProgrammatic: true }).length, 5);
+      assert.equal(engine.listRules({ includeProgrammatic: true }).length, 6);
       assert.equal(engine.listRules({ includeProgrammatic: false }).length, 1);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
