@@ -48,6 +48,11 @@ const {
 const { auditCompletedTask } = require('./workflow-continuity');
 const { runSwarmOrchestration } = require('./swarm-engine');
 const { resolveUserFolder, getWorkspaceOverview } = require('./workspace-ops');
+const {
+  compactToolOutput,
+  compactSessionHistory,
+  estimateTokens
+} = require('./harness-session');
 
 const DEFAULT_AGENT_MODEL = 'gemini-4-neon';
 const FAST_AGENT_MODEL = 'gemini-helium';
@@ -1848,11 +1853,12 @@ function buildAgentSystemPrompt(language) {
 
 function summarizeToolResultForModel(toolName, result) {
   if (!result || typeof result !== 'object') return { ok: true, result };
-  if (typeof result.base64 === 'string' && result.base64.length > 256) {
-    const copy = { ...result, base64: `[omitted ${result.base64.length} base64 chars]` };
-    return { ok: true, tool: toolName, result: copy };
-  }
-  return { ok: true, tool: toolName, result };
+  const compacted = compactToolOutput(toolName, result, {
+    textOnlyHost: true,
+    maxUiElements: 60,
+    maxStringLength: 3500
+  });
+  return { ok: true, tool: toolName, result: compacted.compacted };
 }
 
       const captions = {
@@ -3229,6 +3235,26 @@ async function runNaturalCommand(
       parts: [{ text: cleanPrompt }]
     }
   ];
+  const sessionEvents = [
+    {
+      type: 'session_start',
+      payload: {
+        goal: cleanPrompt,
+        host: selectedModel,
+        autonomyMode: hub?.autonomyMode || 'auto',
+        paused: Boolean(hub?.paused),
+        killSwitchLatched: Boolean(hub?.killSwitchLatched)
+      }
+    },
+    {
+      type: 'user_turn',
+      payload: {
+        text: cleanPrompt,
+        isGoal: true
+      }
+    }
+  ];
+  let lastCompactionMeta = null;
 
   const steps = [];
   let lastScreenshot = null;
@@ -3246,6 +3272,37 @@ async function runNaturalCommand(
         ? `অটোমেশন তাৎক্ষণিকভাবে বন্ধ করা হয়েছে (${hub.pauseReason || 'stopped'})।`
         : `Stopped immediately (${hub.pauseReason || 'cancelled'}).`;
       break;
+    }
+
+    // v0.10.0 3-Tier Context Auto-Compaction on long multi-step turns (never drops negative constraints or safety state)
+    if (contents.length > 5 && estimateTokens(contents) > 4800) {
+      const compacted = compactSessionHistory(sessionEvents, {
+        maxTokenBudget: 2800,
+        keepRecentTurns: 2,
+        host: selectedModel
+      });
+      if (compacted && compacted.capsule) {
+        lastCompactionMeta = {
+          tierApplied: compacted.tierApplied,
+          bytesSaved: compacted.bytesSaved,
+          estimatedTokensSaved: compacted.estimatedTokensSaved,
+          constraintsPreserved: compacted.constraintsPreserved,
+          ts: new Date().toISOString()
+        };
+        if (hub && typeof hub === 'object') {
+          hub._lastHarnessCompaction = lastCompactionMeta;
+        }
+        const recentTail = contents.slice(-2);
+        const capsuleTurn = {
+          role: 'user',
+          parts: [
+            {
+              text: `[DI Dive Context Compaction Capsule — Tier ${compacted.tierApplied}]: ${JSON.stringify(compacted.capsule)}`
+            }
+          ]
+        };
+        contents.splice(0, contents.length, contents[0], capsuleTurn, ...recentTail);
+      }
     }
 
     if (stepCounter >= boundedSteps) break;
@@ -3390,6 +3447,11 @@ async function runNaturalCommand(
           lastScreenshot = toolResult;
         }
         const summary = summarizeStepResult(toolName, toolResult);
+        const compactedResp = summarizeToolResultForModel(toolName, toolResult);
+        sessionEvents.push(
+          { type: 'tool_call', payload: { stepId: `step_${stepCounter}`, toolName, params: toolArgs } },
+          { type: 'tool_result', payload: { stepId: `step_${stepCounter}`, toolName, ok: true, result: compactedResp.result } }
+        );
         steps.push({
           step: stepCounter,
           tool: toolName,
@@ -3414,12 +3476,16 @@ async function runNaturalCommand(
         responseParts.push({
           functionResponse: {
             name: toolName,
-            response: summarizeToolResultForModel(toolName, toolResult)
+            response: compactedResp
           }
         });
       } catch (err) {
         const durationMs = Date.now() - t0;
         const errMsg = scrubKey(err?.message || String(err), resolvedKey);
+        sessionEvents.push(
+          { type: 'tool_call', payload: { stepId: `step_${stepCounter}`, toolName, params: toolArgs } },
+          { type: 'tool_result', payload: { stepId: `step_${stepCounter}`, toolName, ok: false, error: errMsg } }
+        );
         steps.push({
           step: stepCounter,
           tool: toolName,
@@ -3542,6 +3608,7 @@ async function runNaturalCommand(
     durationMs: totalDurationMs,
     steps,
     screenshot: lastScreenshot,
+    ...(lastCompactionMeta ? { compaction: lastCompactionMeta } : {}),
     summary: summaryText,
     replyText: summaryText
   };

@@ -628,7 +628,7 @@ describe('DI Dive Dual-Path Verification: (Path 1) Voice -> Docked/Selected Prim
         entry.client.sendNotification('notifications/initialized', {});
 
         const listed = await entry.client.sendRpc('tools/list', {});
-        assert.equal(listed.result.tools.length, 27);
+        assert.equal(listed.result.tools.length, 28);
 
         const st = await entry.client.sendRpc('tools/call', {
           name: 'desktop_status',

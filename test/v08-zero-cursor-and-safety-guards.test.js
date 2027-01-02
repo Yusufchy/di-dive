@@ -73,7 +73,7 @@ describe('v0.8.0 Zero-Physical-Mouse, Verification, Targeting, Safety & Child-Se
       fs.rmSync(dir, { recursive: true, force: true });
     }
 
-    assert.equal(TOOLS.length, 27);
+    assert.equal(TOOLS.length, 28);
     for (const toolName of ['desktop_click', 'desktop_move', 'desktop_drag', 'desktop_scroll', 'desktop_type', 'desktop_hotkey']) {
       const schema = TOOLS.find((t) => t.name === toolName);
       assert.ok(schema, `missing tool ${toolName}`);

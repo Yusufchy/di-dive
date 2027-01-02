@@ -545,7 +545,7 @@ describe('Next-Gen Chrome Federation: normalizeChromeToolArgs & mapDomRectToScre
 // ============================================================================
 describe('Next-Gen Tools & Hub: desktop_smart_paste, desktop_select_file & Batch verifyAfter', () => {
   it('registers Tool #23 desktop_smart_paste & Tool #24 desktop_select_file with strict schemas and aliases', () => {
-    assert.equal(TOOLS.length, 27);
+    assert.equal(TOOLS.length, 28);
     const smartPaste = TOOLS.find((t) => t.name === 'desktop_smart_paste');
     const selectFile = TOOLS.find((t) => t.name === 'desktop_select_file');
     assert.ok(smartPaste && selectFile);

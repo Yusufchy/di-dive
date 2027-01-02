@@ -173,6 +173,7 @@ const DANGEROUS_LAUNCH_PATTERNS = Object.freeze([
 
 const READ_ONLY_TOOLS = new Set([
   'desktop_status',
+  'desktop_tool_search',
   'desktop_list_windows',
   'desktop_ui_tree',
   'desktop_find_elements',

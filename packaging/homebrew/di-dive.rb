@@ -1,7 +1,7 @@
 cask "di-dive" do
-  version "0.9.0"
-  # Placeholder SHA256 (64 zeros) — updated automatically from release SHA256SUMS-macos.txt on tagged releases via sync-package-manifests.js --from-release v0.9.0
-  sha256 "272861c1ba9ddd6e82e7718e3795c880f29978ed551c1fc283ca4dd4e79179c4"
+  version "0.10.0"
+  # Placeholder SHA256 (64 zeros) — updated automatically from release SHA256SUMS-macos.txt on tagged releases via sync-package-manifests.js --from-release v0.10.0
+  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
 
   url "https://github.com/Yusufchy/di-dive/releases/download/v#{version}/DI-Dive-Universal.dmg",
       verified: "github.com/Yusufchy/di-dive/"

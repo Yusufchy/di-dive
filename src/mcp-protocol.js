@@ -20,6 +20,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { TOOLS, TOOLSETS, getToolByName, getToolsForProfile, normalizeParams, validateToolArgs } = require('./tools');
 const { spotlightUntrustedText } = require('./security');
+const { detectClientProfile } = require('./harness-collab');
 
 const COMPANION_APP_URI = 'ui://di-dive/companion.html';
 const COMPANION_APP_HTML_PATH = path.resolve(__dirname, '..', 'ui', 'companion-app.html');
@@ -289,11 +290,14 @@ function createMcpDispatcher({
   instructions,
   toolsetProfile = 'all',
   executeTool,
-  onProgressNotification
+  onProgressNotification,
+  onClientInitialize
 }) {
   const activeTools = getToolsForProfile(toolsetProfile);
   const activeToolMap = new Map(activeTools.map((t) => [t.name, t]));
   const inFlightRequests = new Map();
+  let activeClientInfo = null;
+  let activeHostProfile = null;
 
   async function readResource(uri) {
     if (uri === 'didrive://status') {
@@ -358,11 +362,29 @@ function createMcpDispatcher({
     switch (method) {
       case 'initialize': {
         const requested = params.protocolVersion;
+        const negotiatedProtocol = SUPPORTED_PROTOCOLS.includes(requested) ? requested : SUPPORTED_PROTOCOLS[0];
+        if (params && params.clientInfo && typeof params.clientInfo === 'object') {
+          activeClientInfo = {
+            name: String(params.clientInfo.name || '').slice(0, 120),
+            version: String(params.clientInfo.version || '').slice(0, 64)
+          };
+          const detected = detectClientProfile({ clientInfo: activeClientInfo });
+          activeHostProfile = detected ? detected.id : null;
+          if (typeof onClientInitialize === 'function') {
+            try {
+              onClientInitialize({
+                clientInfo: activeClientInfo,
+                hostProfile: activeHostProfile,
+                protocolVersion: negotiatedProtocol
+              });
+            } catch (_e) {}
+          }
+        }
         return {
           jsonrpc: '2.0',
           id,
           result: {
-            protocolVersion: SUPPORTED_PROTOCOLS.includes(requested) ? requested : SUPPORTED_PROTOCOLS[0],
+            protocolVersion: negotiatedProtocol,
             capabilities: {
               tools: { listChanged: true },
               resources: { subscribe: false, listChanged: false },
@@ -432,7 +454,11 @@ function createMcpDispatcher({
             : null;
         try {
           const callTimeout = Math.max(30000, Number(prepared.timeoutMs) || 30000);
-          const result = await executeTool(name, prepared, callTimeout, { onProgress, signal: ctrl.signal });
+          const result = await executeTool(name, prepared, callTimeout, {
+            onProgress,
+            signal: ctrl.signal,
+            ...(activeClientInfo ? { clientInfo: activeClientInfo, hostProfile: activeHostProfile } : {})
+          });
           return { jsonrpc: '2.0', id, result: formatToolResult(name, result, rawArgs) };
         } catch (err) {
           return {
@@ -481,6 +507,7 @@ function createMcpDispatcher({
     handleRequest,
     handleNotification,
     activeTools,
+    getClientContext: () => ({ clientInfo: activeClientInfo, hostProfile: activeHostProfile }),
     RESOURCES,
     PROMPTS,
     TOOLSETS

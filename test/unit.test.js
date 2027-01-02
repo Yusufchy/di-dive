@@ -81,7 +81,8 @@ const EXPECTED_TOOL_NAMES = [
   'desktop_select_file',
   'desktop_capture_system_audio',
   'desktop_ocr_region',
-  'desktop_request_confirm'
+  'desktop_request_confirm',
+  'desktop_tool_search'
 ];
 
 function makeMockNativeBridge(overrides = {}) {
@@ -241,10 +242,10 @@ describe('Package & 27-Tool MCP 2025-11-25 Catalog', () => {
     assert.ok(PKG.engines && PKG.engines.node && PKG.engines.node.includes('18'));
   });
 
-  it('exposes exactly 27 unique desktop_* tools matching ARCHITECTURE.md with valid MCP 2025-11-25 annotations', () => {
-    assert.equal(TOOLS.length, 27);
+  it('exposes exactly 28 unique desktop_* tools matching ARCHITECTURE.md with valid MCP 2025-11-25 annotations', () => {
+    assert.equal(TOOLS.length, 28);
     const names = TOOLS.map((t) => t.name);
-    assert.equal(new Set(names).size, 27, 'All tool names must be unique');
+    assert.equal(new Set(names).size, 28, 'All tool names must be unique');
     assert.deepEqual(names, EXPECTED_TOOL_NAMES);
 
     for (const tool of TOOLS) {
@@ -263,8 +264,8 @@ describe('Package & 27-Tool MCP 2025-11-25 Catalog', () => {
   });
 
   it('filters toolset profiles accurately via getToolsForProfile', () => {
-    assert.equal(getToolsForProfile('all').length, 27);
-    assert.equal(getToolsForProfile().length, 27);
+    assert.equal(getToolsForProfile('all').length, 28);
+    assert.equal(getToolsForProfile().length, 28);
 
     const core = getToolsForProfile('core');
     assert.equal(core.length, TOOLSETS.core.length);
@@ -308,7 +309,7 @@ describe('MCP 2025-11-25 Protocol Dispatcher', () => {
     toolsetProfile: 'all',
     executeTool: async (name, params) => {
       executed.push({ name, params });
-      if (name === 'desktop_status') return { ok: true, paused: false, toolCount: 27 };
+      if (name === 'desktop_status') return { ok: true, paused: false, toolCount: 28 };
       if (name === 'desktop_list_windows') return { count: 1, windows: [{ hwnd: 1, title: 'Editor' }] };
       if (name === '_hub_telemetry') return { totalCalls: 5, uiaEfficiencyPct: 100 };
       if (name === '_hub_chrome_federation') return { onlineCount: 1, hubs: [] };
@@ -350,7 +351,7 @@ describe('MCP 2025-11-25 Protocol Dispatcher', () => {
     }
   });
 
-  it('handles initialize, ping, and tools/list with 27 tools', async () => {
+  it('handles initialize, ping, and tools/list with 28 tools', async () => {
     const init = await dispatcher.handleRequest({
       jsonrpc: '2.0',
       id: 1,
@@ -368,7 +369,7 @@ describe('MCP 2025-11-25 Protocol Dispatcher', () => {
     assert.deepEqual(ping.result, {});
 
     const list = await dispatcher.handleRequest({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
-    assert.equal(list.result.tools.length, 27);
+    assert.equal(list.result.tools.length, 28);
   });
 
   it('serves all 6 didrive:// resources + MCP App ui://di-dive/companion.html and all 5 playbooks/prompts', async () => {
@@ -846,8 +847,8 @@ describe('Real-Time Voice Live (Gemini Live 1)', () => {
       assert.equal(cfg.modelResource, 'models/gemini-live-1');
       assert.deepEqual(cfg.responseModalities, ['AUDIO']);
       assert.equal(cfg.apiKeyConfigured, true);
-      assert.equal(cfg.functionDeclarations.length, 27);
-      assert.equal(buildDesktopToolDeclarations(TOOLS).length, 27);
+      assert.equal(cfg.functionDeclarations.length, 28);
+      assert.equal(buildDesktopToolDeclarations(TOOLS).length, 28);
       assert.ok(cfg.functionDeclarations.some((d) => d.name === 'desktop_ui_tree'));
       assert.ok(cfg.functionDeclarations.some((d) => d.name === 'desktop_safety'));
 
@@ -997,7 +998,7 @@ describe('Hub HTTP Security & HUD Serving', () => {
     const body = await res.json();
     assert.equal(body.ok, true);
     assert.equal(body.service, 'di-dive');
-    assert.equal(body.toolCount, 27);
+    assert.equal(body.toolCount, 28);
     assert.ok(body.securityTransparency, '/health must expose securityTransparency disclosure');
     assert.equal(body.securityTransparency.bindAddress, '127.0.0.1');
     assert.equal(body.securityTransparency.defaultModeEnv, 'DI_DIVE_AUTONOMY_MODE');
@@ -1050,7 +1051,7 @@ describe('Hub HTTP Security & HUD Serving', () => {
     });
     assert.equal(validMcp.status, 200);
     const data = await validMcp.json();
-    assert.equal(data.result.tools.length, 27);
+    assert.equal(data.result.tools.length, 28);
   });
 
   it('GET /hud injects Bearer token on loopback, blocks foreign Origin & DNS-rebinding Host, and meets WCAG >=24px buttons', async () => {
@@ -2057,7 +2058,7 @@ describe('Hybrid PC Agent Runner, Guided Demo & Desktop Shortcut', () => {
       assert.ok(hudHtml.includes('bridge-only'));
       assert.ok(hudHtml.includes('!matchedVoice && shortPrefix !== \'en\''));
       const toolOpts = [...hudHtml.matchAll(/<option value="(desktop_[a-z_]+)">/g)].map((m) => m[1]);
-      assert.equal(new Set(toolOpts).size, 27, `Expected all 27 desktop_* tools in HUD toolSelect, got ${new Set(toolOpts).size}`);
+      assert.equal(new Set(toolOpts).size, 28, `Expected all 28 desktop_* tools in HUD toolSelect, got ${new Set(toolOpts).size}`);
     } finally {
       if (hub2) await hub2.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });

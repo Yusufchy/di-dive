@@ -9,9 +9,9 @@
   <a href="https://digitalintelligence.review"><img src="https://img.shields.io/badge/Published%20by-Digital%20Intelligence%20Review-0f172a.svg" alt="Digital Intelligence Review" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0284c7.svg" alt="MIT License" /></a>
   <a href="package.json"><img src="https://img.shields.io/badge/Node.js-%3E%3D18%20%C2%B7%200%20Deps-16a34a.svg" alt="Node.js >= 18, Zero Dependencies" /></a>
-  <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/MCP-2025--11--25-4f46e5.svg" alt="MCP 2025-11-25" /></a>
-  <a href="test/v08-zero-cursor-and-safety-guards.test.js"><img src="https://img.shields.io/badge/Tests-2%2C370%20Node%20%2B%2057%20Real--Window%200px-15803d.svg" alt="2,370 Automated Node Tests + 57 Real-Window Zero-Pixel Cursor Actions Passing" /></a>
-  <a href="https://github.com/Yusufchy/di-dive/releases/latest"><img src="https://img.shields.io/badge/1--Click%20Installers-Windows%20%26%20macOS-0284c7.svg" alt="1-Click Installers for Windows and macOS" /></a>
+  <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/MCP-2025--11--25%20%2B%20A2A--v1-4f46e5.svg" alt="MCP 2025-11-25 and A2A-v1" /></a>
+  <a href="docs/V010-REAL-VERIFICATION.md"><img src="https://img.shields.io/badge/Tests-125%2C900%20Stress%20%2B%202%2C586%20Unit%20(0%20Fail)-15803d.svg" alt="125,900 Stress Cases and 2,586 Unit Tests Passing" /></a>
+  <a href="https://github.com/Yusufchy/di-dive/releases/tag/v0.10.0"><img src="https://img.shields.io/badge/Release-v0.10.0%20Windows%20%26%20macOS-0284c7.svg" alt="DI Dive v0.10.0 Installers for Windows and macOS" /></a>
 </p>
 
 <p align="center">
@@ -21,7 +21,7 @@
   &nbsp;&middot;&nbsp;
   <a href="#a-to-z-install--usage-guide"><strong>60-Second Install</strong></a>
   &nbsp;&middot;&nbsp;
-  <a href="#27-native-desktop-mcp-2025-11-25-tools"><strong>27 MCP Tools</strong></a>
+  <a href="#28-native-desktop-mcp-2025-11-25-tools"><strong>28 MCP Tools</strong></a>
   &nbsp;&middot;&nbsp;
   <a href="#frequently-asked-questions"><strong>FAQ</strong></a>
 </p>
@@ -46,8 +46,8 @@ ChatGPT Skydive locks computer use inside ChatGPT Desktop and streams live scree
 | **Screen Privacy** | **`100%` local loopback (`127.0.0.1:17420`)** — `0 bytes` leave localhost for Tier-0 CDP and Tier-1 UIA tasks | Streams desktop frames to cloud infrastructure |
 | **Extra API Key Cost** | **`$0` extra API key cost** — routes through already signed-in local coding hosts and local STT; cloud vision is opt-in | Requires paid subscription tier |
 | **Safety & Kill Switch** | **`6`-layer fail-closed local safety** + OS hardware kill switch (`Ctrl+Alt+Shift+P` / Double-`Esc`), mouse-takeover abort (`> 80 px`), and `<<<UNTRUSTED_...>>>` Spotlighting | Cloud-managed policy guardrails |
-| **Open Source & Audit** | **`100%` MIT open-source**, `0` runtime npm dependencies, **`2,370` automated Node tests + `1,000` real-world automation scenarios + `57` real Windows 11 zero-pixel cursor actions (`WinForms`, `WPF`, `Chromium`, `Electron`, `WinUI`)** ([`test/real-windows-zero-cursor.test.js`](test/real-windows-zero-cursor.test.js), [`test/v08-zero-cursor-and-safety-guards.test.js`](test/v08-zero-cursor-and-safety-guards.test.js)) | Closed-source proprietary binary |
-| **Zero-Physical-Mouse Ladder, Verification & Child-Session PiP (`v0.8.0`)** | **Default `no_physical_mouse` mode + Real `GetCursorPos`/`GetLastInputInfo` measurement (`0 px` verified)** -> **B.1 Chrome/Electron Direct CDP -> B.2 UIA Patterns -> B.3 Win32 `PostMessage` -> B.4 Allow-List Touch -> B.5 `NO_BACKGROUND_PATH`** + **Verified Smart Paste read-back + `TARGET_OCCLUDED` guard + `WDA_EXCLUDEFROMCAPTURE` overlays + Human-Only Resume + Windows Child-Session PiP prototype** | Physical-cursor cloud video session only |
+| **Open Source & Audit** | **`100%` MIT open-source (`v0.10.0`)**, `0` runtime npm dependencies, **`28` MCP Tools**, **`125,900` deterministic stress/security cases (incl. `12,700` 1,000x-per-feature harness cases) + `2,586` automated Node unit tests (`0` failures)** + zero-mock real-Windows desktop suites ([`docs/V010-REAL-VERIFICATION.md`](docs/V010-REAL-VERIFICATION.md), [`docs/HARNESS-1000X-AUDIT-REPORT.md`](docs/HARNESS-1000X-AUDIT-REPORT.md)) | Closed-source proprietary binary |
+| **Multi-Model Collaboration Harness (`v0.10.0`)** | **Model-Agnostic MCP Execution Harness & Multi-Model Collaboration Sidecar** synthesized from **`150` verified tools/platforms**: Deferred Tool Search (`desktop_tool_search`, saves `65.4%` baseline / up to `95.9%` per query), Deterministic Lifecycle Hooks (`~/.di-dive/hooks.json`), Append-Only Hash-Chained Durable Sessions (`wake(sessionId)`) + 3-Tier Auto-Compaction, Read-Parallel (`<=4`)/Write-Sequential FIFO Scheduler, 8 Model Profiles, Default-FAIL Verifier & `/.well-known/agent-card.json` (`A2A-v1`), Core Multi-Step Self-Healing (`6/6` faults recovered), and Unified Dual-Source Continual Learning (`AutoDream`, `0% -> 100%` first-try success) | Single-vendor cloud session without multi-model harness or local continual memory |
 
 ---
 
@@ -121,7 +121,9 @@ npm run build:native && npm run install-hosts
 npm run hud               # Open Dive Deck HUD & Companion at http://127.0.0.1:17420/hud
 npm run doctor            # Verify Win64 native binary, MCP server, safety gates & Chrome bridges
 npm run test:audit-1000   # Run the 1,107-test 5-pillar production audit matrix
-npm run test:unit         # Run full 1,207-test unit + audit suite (0 physical cursor movement)
+npm run test:unit         # Run full 2,586-test unit + harness + security suite (0 physical cursor movement)
+npm run test:v010-1000x   # Run 12,700-case 1,000x-per-feature v0.10.0 harness audit
+npm run test:stress-100k  # Run 125,900-case master multi-methodology stress audit (Domains D1–D9)
 npm run uninstall-hosts   # Remove di-dive (and legacy di-drive) MCP entries cleanly (preserves all other servers)
 ```
 
@@ -202,7 +204,7 @@ startup_timeout_sec = 30
 
 ---
 
-## 27 Native Desktop MCP 2025-11-25 Tools
+## 28 Native Desktop MCP 2025-11-25 Tools
 
 | # | Tool | Tier | Mode | Capability |
 | ---: | :--- | :---: | :---: | :--- |
@@ -233,10 +235,11 @@ startup_timeout_sec = 30
 | 25 | `desktop_capture_system_audio` | Tier 1.5 | Write | Opt-in bounded (`1–60s`) WASAPI Loopback `16 kHz` mono WAV capture for voice notes & system audio (sensitive-window blocked). |
 | 26 | `desktop_ocr_region` | Tier 1.5 | Read | Offline CPU-only Windows WinRT Local OCR (`Windows.Media.Ocr`) / macOS Vision OCR with Spotlighting & CaMeL taint scanning (`$0` cloud cost). |
 | 27 | `desktop_request_confirm` | Core | Read | Non-bypassable `WS_EX_TOPMOST` physical-input-only Confirm HUD gate rejecting synthetic `LLMHF_INJECTED` / `LLKHF_INJECTED` input. |
+| 28 | `desktop_tool_search` | Core | Read | Progressive deferred tool discovery (EN/BN/Banglish synonyms, risk tier, category) saving `65.4%` baseline / up to `95.9%` per-query schema tokens while preserving prompt-cache prefix invariance. |
 
 ---
 
-## 6-Layer Local Safety & 3,362-Check Verification Audit
+## 6-Layer Local Safety & 128,486-Check Verification Audit
 
 1. **OS Hardware Kill Switch (`Ctrl+Alt+Shift+P` & Double-`Esc`):** Win32 `RegisterHotKey` inside `di-dive-native.exe` halts desktop and federated Chrome writes immediately across processes (`~/.di-dive/safety-state.json`).
 2. **Physical Mouse-Takeover Abort:** Moving the physical mouse `> 80 px` off an active trajectory aborts pointer motion and latches safety pause.
@@ -245,7 +248,7 @@ startup_timeout_sec = 30
 5. **Spotlighting & Prompt-Injection Defense:** Wraps untrusted UIA, window, file, and clipboard text inside `<<<UNTRUSTED_...>>>` boundaries and flags instruction-override patterns.
 6. **Loopback Boundary & Redacted Audit Log:** Binds strictly to `127.0.0.1:17420` with per-user 256-bit Bearer ACL (`~/.di-dive/token`), `Host`/`Origin` guards, and secret-scrubbed `~/.di-dive/audit.jsonl`.
 
-Audit specification & evidence: [`test/thousand-audit-matrix.test.js`](test/thousand-audit-matrix.test.js) · [`docs/THOUSAND_TEST_AUDIT_REPORT.md`](docs/THOUSAND_TEST_AUDIT_REPORT.md) · [`docs/FIX-REPORT-2027-01.md`](docs/FIX-REPORT-2027-01.md) · [`docs/FIX-REPORT-2027-01-B.md`](docs/FIX-REPORT-2027-01-B.md) · [`docs/FIX-REPORT-2027-01-C.md`](docs/FIX-REPORT-2027-01-C.md) · [`docs/ELECTRON-REMOTE-DEBUGGING.md`](docs/ELECTRON-REMOTE-DEBUGGING.md) · [`SECURITY.md`](SECURITY.md) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Audit specification & evidence: [`docs/V010-REAL-VERIFICATION.md`](docs/V010-REAL-VERIFICATION.md) · [`docs/HARNESS-1000X-AUDIT-REPORT.md`](docs/HARNESS-1000X-AUDIT-REPORT.md) · [`docs/MULTI-MODEL-HARNESS-BLUEPRINT-2027.md`](docs/MULTI-MODEL-HARNESS-BLUEPRINT-2027.md) · [`docs/HARNESS-RESEARCH-PART1-AI-LABS-AGENTS.md`](docs/HARNESS-RESEARCH-PART1-AI-LABS-AGENTS.md) · [`docs/HARNESS-RESEARCH-PART2-TOOLS-PLATFORMS.md`](docs/HARNESS-RESEARCH-PART2-TOOLS-PLATFORMS.md) · [`docs/STRESS-100K-REPORT.md`](docs/STRESS-100K-REPORT.md) · [`SECURITY.md`](SECURITY.md) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ---
 
@@ -260,7 +263,7 @@ OpenAI ChatGPT Skydive streams desktop video frames to a proprietary cloud model
 <details>
 <summary><strong>Zero-API-Key Local Host Routing: Do I need a separate paid API key to use DI Dive?</strong></summary>
 <br />
-No. All 27 MCP tools, Tier-0 Chrome CDP bridges, Tier-1 Windows UIA inspection/actuation, 8×8 tile delta screenshots, click-through overlays, and Dive Deck HUD routing through your already signed-in local AI coding host (Claude Code, OpenAI Codex CLI, Google Antigravity IDE, Gemini CLI, DeepSeek Harness, Windsurf, or VS Code) work at <strong>$0 extra API key cost</strong>. Supplying a cloud key is strictly optional for standalone cropped-region vision grounding (<code>desktop_vision_locate</code>) or cloud voice transcription.
+No. All 28 MCP tools, Tier-0 Chrome CDP bridges, Tier-1 Windows UIA inspection/actuation, 8×8 tile delta screenshots, click-through overlays, and Dive Deck HUD routing through your already signed-in local AI coding host (Claude Code, OpenAI Codex CLI, Google Antigravity IDE, Gemini CLI, DeepSeek Harness, Windsurf, or VS Code) work at <strong>$0 extra API key cost</strong>. Supplying a cloud key is strictly optional for standalone cropped-region vision grounding (<code>desktop_vision_locate</code>) or cloud voice transcription.
 </details>
 
 <details>

@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
 
 PackageIdentifier: DigitalIntelligenceReview.DIDive
-PackageVersion: 0.9.0
+PackageVersion: 0.10.0
 Platform:
   - Windows.Desktop
 MinimumOSVersion: 10.0.17763.0
@@ -21,9 +21,9 @@ Protocols:
 ReleaseDate: 2027-01-02
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/Yusufchy/di-dive/releases/download/v0.9.0/DI-Dive-Setup-x64-0.9.0.exe
-    # Placeholder SHA256 (64 zeros) — replaced automatically from release SHA256SUMS-windows.txt via sync-package-manifests.js --from-release v0.9.0
-    InstallerSha256: EB8B3A0A0911E372ADBC5A4C9111CC33D64D25F73FDB7477BC4996FD4AF8D221
+    InstallerUrl: https://github.com/Yusufchy/di-dive/releases/download/v0.10.0/DI-Dive-Setup-x64-0.10.0.exe
+    # Placeholder SHA256 (64 zeros) — replaced automatically from release SHA256SUMS-windows.txt via sync-package-manifests.js --from-release v0.10.0
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
     InstallerSwitches:
       Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
       SilentWithProgress: /SILENT /SUPPRESSMSGBOXES /NORESTART /SP-

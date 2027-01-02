@@ -641,7 +641,7 @@ describe('Pillar 1 — All 27 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Eng
       assert.equal(res.json.result.protocolVersion, proto);
       assert.equal(res.json.result.capabilities.tools.listChanged, true);
       assert.equal(res.json.result.serverInfo.name, 'di-dive');
-      assert.ok(res.json.result.instructions.includes('27 native tools'));
+      assert.ok(res.json.result.instructions.includes('28 native tools'));
     });
   }
 
@@ -756,7 +756,7 @@ describe('Pillar 1 — All 27 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Eng
     assert.equal(Array.isArray(res.json), true);
     assert.equal(res.json.length, 2);
     assert.equal(res.json[0].id, 'b1');
-    assert.equal(res.json[1].result.tools.length, 27);
+    assert.equal(res.json[1].result.tools.length, 28);
   });
 
   test('P1.RPC: progressToken emits notifications/progress frames to callback', async () => {
@@ -784,7 +784,7 @@ describe('Pillar 1 — All 27 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Eng
   });
 
   const profileExpectations = [
-    ['all', 27],
+    ['all', 28],
     ['core', TOOLSETS.core.length],
     ['uia', TOOLSETS.uia.length],
     ['input', TOOLSETS.input.length],
@@ -876,7 +876,7 @@ describe('Pillar 1 — All 27 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Eng
       aliasIn: { probeChrome: false, title: 'Notepad' },
       aliasCheck: (n) => n.probeChrome === false && n.titleContains === 'Notepad',
       validArgs: { probeChrome: false },
-      verifyOk: (r) => r.service === 'di-dive' && r.toolCount === 27,
+      verifyOk: (r) => r.service === 'di-dive' && r.toolCount === 28,
       errorArgs: null
     },
     {
@@ -1086,10 +1086,18 @@ describe('Pillar 1 — All 27 desktop_* MCP 2025-11-25 Tools & 4-Tier Hybrid Eng
       validArgs: { title: 'Confirm Export', detail: 'Verify physical confirmation modal.', riskTier: 'tier_c', dryRun: true },
       verifyOk: (r) => r.ok === true && r.approved === false && r.physicalInputVerified === false && typeof r.syntheticRejectedCount === 'number',
       errorArgs: { title: '', detail: 'Missing title' }
+    },
+    {
+      name: 'desktop_tool_search',
+      aliasIn: { q: 'screenshot', limit: 3 },
+      aliasCheck: (n) => n.query === 'screenshot' && n.maxResults === 3,
+      validArgs: { query: 'screenshot', maxResults: 3, includeSchema: false },
+      verifyOk: (r) => r.ok === true && r.totalCatalogTools === 28 && Array.isArray(r.matches) && r.matches.length >= 1,
+      errorArgs: { maxResults: 999 }
     }
   ];
 
-  assert.equal(TOOL_MATRIX.length, 27);
+  assert.equal(TOOL_MATRIX.length, 28);
 
   for (const item of TOOL_MATRIX) {
     test(`P1.Tool[${item.name}]: schema & MCP 2025-11-25 annotations are complete and strictly typed`, () => {
@@ -4667,9 +4675,10 @@ describe('Pillar 4 — 6-Layer Security, Cross-Process Kill Switch & Prompt-Inje
     ['desktop_select_file', { filePath: 'C:\\temp\\sample.txt' }, true, false],
     ['desktop_capture_system_audio', { durationSec: 5 }, true, false],
     ['desktop_ocr_region', { hwnd: 101 }, false, false],
-    ['desktop_request_confirm', { title: 'Confirm', detail: 'Verify', dryRun: true }, false, false]
+    ['desktop_request_confirm', { title: 'Confirm', detail: 'Verify', dryRun: true }, false, false],
+    ['desktop_tool_search', { query: 'screenshot', maxResults: 3 }, false, false]
   ];
-  assert.equal(AUTONOMY_TOOL_SAMPLES.length, 27);
+  assert.equal(AUTONOMY_TOOL_SAMPLES.length, 28);
 
   for (const [toolName, sampleParams, isMutating] of AUTONOMY_TOOL_SAMPLES) {
     test(`P4.Autonomy.ReadOnly[${toolName}]: allowed=${!isMutating} in read_only mode`, () => {

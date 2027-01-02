@@ -141,7 +141,7 @@ test('D.10-D.12 & A-E static native invariants: breadcrumb trail completely remo
 });
 
 test('A.5: desktop_click({ dryRun: true }) is read-only, allowed in read_only mode, preserves 27 tools, and formats crosshair PNG crop in MCP protocol', async () => {
-  assert.equal(TOOLS.length, 27, 'Must preserve exact 27-tool contract');
+  assert.equal(TOOLS.length, 28, 'Must preserve exact 28-tool contract (27 existing + desktop_tool_search)');
   assert.equal(isWriteTool('desktop_click', { dryRun: true, x: 100, y: 100 }), false);
   assert.equal(isWriteTool('desktop_click', { x: 100, y: 100 }), true);
 

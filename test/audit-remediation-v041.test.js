@@ -126,7 +126,7 @@ describe('Codex Audit Remediation v0.4.1 Regression Suite', () => {
       assert.equal(health.protocolVersion, PROTOCOL_VERSION);
       assert.equal(health.runtimeCompatible, true);
       assert.equal(health.restartRequired, false);
-      assert.equal(health.toolCount, 27);
+      assert.equal(health.toolCount, 28);
       assert.ok(typeof health.captureState === 'string');
     } finally {
       await hub.stop();
@@ -235,7 +235,7 @@ describe('Codex Audit Remediation v0.4.1 Regression Suite', () => {
   });
 
   it('AUD-015, AUD-016, AUD-017: enforces strict JSON Schema validation, Spotlighting delimiter escaping, and extended path blocks', () => {
-    assert.equal(TOOLS.length, 27);
+    assert.equal(TOOLS.length, 28);
     assert.equal(validateToolArgs('desktop_click', { x: 'not-a-number' }).ok, false);
     assert.equal(validateToolArgs('desktop_click', { x: 'not-a-number' }).code, -32602);
     assert.equal(validateToolArgs('desktop_ocr_region', { region: { x: 0, y: 0, width: -10, height: 100 } }).ok, false);

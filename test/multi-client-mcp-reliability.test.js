@@ -548,7 +548,7 @@ describe('Multi-Client MCP Reliability, Read-Only Doctor & Skydive-Grade Control
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.equal(res.liveVerified, true);
     assert.equal(res.protocolVersion, '2025-11-25');
-    assert.equal(res.toolCount, 27);
+    assert.equal(res.toolCount, 28);
     assert.equal(res.safetyCallOk, true);
     assert.equal(res.readOnlyWriteBlocked, true);
   });

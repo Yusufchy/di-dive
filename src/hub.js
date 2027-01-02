@@ -123,6 +123,25 @@ const {
   evaluatePostcondition,
   runWriteWithSelfHealing
 } = require('./self-healing');
+const { ToolSearchIndex, getCoreToolNames } = require('./harness-tool-search');
+const { LifecycleHookEngine, HOOK_EVENTS } = require('./harness-hooks');
+const {
+  DurableSessionStore,
+  compactToolOutput,
+  compactSessionHistory,
+  generateSessionId
+} = require('./harness-session');
+const {
+  PROFILE_IDS,
+  detectClientProfile,
+  detectClientProfileId,
+  listModelProfiles,
+  shapeToolResponseForModel,
+  HarnessExecutionScheduler,
+  StepContractRunner,
+  buildAgentCapabilityCard,
+  getCollabHarnessSummary
+} = require('./harness-collab');
 const { listHostConnectorStatuses, connectHostTarget } = require('../scripts/install');
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
@@ -340,6 +359,18 @@ class DiDriveHub {
     this._nameFingerprints = new Map();
     this._windowMetaCache = new Map();
 
+    // v0.10.0 Multi-Model Collaboration Harness planes (lazy-initialized so stdio proxy startup stays instant)
+    this._toolSearchIndex = null;
+    this._hookEngine = null;
+    this._sessionStore = null;
+    this._harnessScheduler = null;
+    this._stepContractRunner = null;
+    this._knownSessionIds = new Set();
+    this._activeClientInfo = null;
+    this._activeClientProfile = null;
+    this._activeSessionId = null;
+    this._lastHarnessCompaction = null;
+
     this.native = nativeBridge || new NativeBridge({ stateDir: this.stateDir });
     this._wireNativeEvents();
 
@@ -347,11 +378,157 @@ class DiDriveHub {
       serverInfo: { name: SERVICE_NAME, version: VERSION },
       instructions: DEFAULT_INSTRUCTIONS,
       toolsetProfile: this.toolsetProfile,
+      onClientInitialize: ({ clientInfo, hostProfile }) => {
+        this._activeClientInfo = clientInfo || null;
+        this._activeClientProfile = hostProfile || null;
+        try {
+          this.hookEngine.evaluate(HOOK_EVENTS.SESSION_START, {
+            host: hostProfile || clientInfo?.name || 'mcp',
+            autonomyMode: this.autonomyMode,
+            paused: this.paused,
+            killSwitchLatched: this.killSwitchLatched,
+            safetyCleared: true
+          }).catch(() => {});
+        } catch (_e) {}
+      },
       executeTool: (name, params, timeoutMs, opts) =>
         this.executeTool(name, params, timeoutMs, { ...(opts || {}), callerSource: 'mcp_agent' })
     });
 
     this._server = null;
+  }
+
+  get toolSearchIndex() {
+    if (!this._toolSearchIndex) {
+      this._toolSearchIndex = new ToolSearchIndex(TOOLS);
+    }
+    return this._toolSearchIndex;
+  }
+
+  get hookEngine() {
+    if (!this._hookEngine) {
+      this._hookEngine = new LifecycleHookEngine({ stateDir: this.stateDir, autoLoad: true });
+    }
+    return this._hookEngine;
+  }
+
+  get sessionStore() {
+    if (!this._sessionStore) {
+      this._sessionStore = new DurableSessionStore({ stateDir: this.stateDir });
+    }
+    return this._sessionStore;
+  }
+
+  get harnessScheduler() {
+    if (!this._harnessScheduler) {
+      this._harnessScheduler = new HarnessExecutionScheduler({ maxReadConcurrency: 4 });
+    }
+    return this._harnessScheduler;
+  }
+
+  get stepContractRunner() {
+    if (!this._stepContractRunner) {
+      this._stepContractRunner = new StepContractRunner();
+    }
+    return this._stepContractRunner;
+  }
+
+  _resolveHarnessProfile(opts = {}) {
+    if (opts && typeof opts.hostProfile === 'string' && opts.hostProfile.trim()) {
+      return detectClientProfile(opts.hostProfile.trim());
+    }
+    if (opts && opts.clientInfo) {
+      return detectClientProfile({ clientInfo: opts.clientInfo });
+    }
+    if (this._activeClientProfile) {
+      return detectClientProfile(this._activeClientProfile);
+    }
+    const routerHost = this.hostRouter ? this.hostRouter.getStatus()?.activeHost : null;
+    if (routerHost) {
+      return detectClientProfile(routerHost);
+    }
+    return detectClientProfile('generic-mcp');
+  }
+
+  _ensureHarnessSession(opts = {}) {
+    if (!this.sessionStore) return null;
+    try {
+      const requestedId = typeof opts.sessionId === 'string' && opts.sessionId.trim() ? opts.sessionId.trim() : null;
+      const sid = requestedId || this._activeSessionId || generateSessionId('didive');
+      if (!this._knownSessionIds.has(sid)) {
+        const existed = fs.existsSync(this.sessionStore.getSessionPath(sid));
+        if (!existed) {
+          const profile = this._resolveHarnessProfile(opts);
+          this.sessionStore.startSession(sid, {
+            host: profile.id,
+            autonomyMode: this.autonomyMode,
+            paused: this.paused,
+            killSwitchLatched: this.killSwitchLatched,
+            ...(opts.goal ? { goal: String(opts.goal).slice(0, 240) } : {}),
+            ...(opts.activeProject ? { activeProject: String(opts.activeProject).slice(0, 260) } : {})
+          });
+        }
+        this._knownSessionIds.add(sid);
+      }
+      if (!requestedId || !this._activeSessionId) {
+        this._activeSessionId = sid;
+      }
+      return sid;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  getHarnessStatus({ clientInfo = null } = {}) {
+    const activeProfile = clientInfo
+      ? detectClientProfile(clientInfo)
+      : this._resolveHarnessProfile({});
+    const ts = this.toolSearchIndex.getStats();
+    const hookStatus = this.hookEngine.getStatus();
+    const sessionStats = this.sessionStore.getStats();
+    const sessions = this.sessionStore.listSessions({ limit: 25, includeEnded: true });
+    const resumableCount = sessions.filter((s) => s.resumable).length;
+    const scheduler = this.harnessScheduler.getStats();
+    return {
+      ok: true,
+      activeHostProfile: activeProfile.id,
+      activeHostProfileLabel: activeProfile.label,
+      activeClientInfo: this._activeClientInfo,
+      toolSearch: {
+        ...ts,
+        coreToolNames: getCoreToolNames()
+      },
+      hooks: hookStatus,
+      sessions: {
+        ...sessionStats,
+        activeSessionId: this._activeSessionId,
+        resumableCount,
+        sessions
+      },
+      scheduler,
+      collab: getCollabHarnessSummary({
+        scheduler: this.harnessScheduler,
+        activeClient: activeProfile.id
+      }),
+      modelProfiles: listModelProfiles(),
+      lastCompaction: this._lastHarnessCompaction
+    };
+  }
+
+  getAgentCapabilityCard() {
+    const activeProfile = this._resolveHarnessProfile({});
+    return buildAgentCapabilityCard({
+      port: this.port > 0 ? this.port : HUB_PORT,
+      version: VERSION,
+      tools: TOOLS,
+      runtimeState: {
+        autonomyMode: this.autonomyMode,
+        paused: this.paused,
+        killSwitchLatched: this.killSwitchLatched,
+        healingMode: this.healingMode,
+        activeHost: activeProfile.id
+      }
+    });
   }
 
   get url() {
@@ -1839,6 +2016,13 @@ class DiDriveHub {
       targetWindow: String(params.titleContains || params.title || ''),
       processName: String(params.processName || '')
     };
+    const explicitProfileHint = opts.hostProfile || opts.clientInfo || null;
+    const resolvedProfile = explicitProfileHint
+      ? detectClientProfile(opts.hostProfile || { clientInfo: opts.clientInfo })
+      : null;
+    let trackedSessionId = null;
+    let trackedCallId = null;
+    let trackedConsequential = false;
 
     try {
       const checkSafetyGates = () => {
@@ -1891,69 +2075,213 @@ class DiDriveHub {
 
       let gateCheck = checkSafetyGates();
       const write = gateCheck.write;
-      const needsDesktopLock =
-        !opts._holdsDesktopMutex &&
-        name !== 'desktop_safety' &&
-        name !== 'desktop_status' &&
-        name !== 'desktop_browser_handoff' &&
-        (write || name === 'desktop_focus_window' || name === 'desktop_batch_actions');
+      const runScheduled = async () => {
+        const needsDesktopLock =
+          !opts._holdsDesktopMutex &&
+          name !== 'desktop_safety' &&
+          name !== 'desktop_status' &&
+          name !== 'desktop_tool_search' &&
+          name !== 'desktop_browser_handoff' &&
+          (write || name === 'desktop_focus_window' || name === 'desktop_batch_actions');
 
-      let releaseMutex = null;
-      let result;
-      try {
-        if (needsDesktopLock && this._desktopActionMutex) {
-          releaseMutex = await this._desktopActionMutex.acquire(opts.signal || null);
-          // Re-verify Pause/Kill-Switch/Risk/Taint AFTER waiting in FIFO queue so Stop/Pause always wins immediately.
-          gateCheck = checkSafetyGates();
-        }
+        let releaseMutex = null;
+        try {
+          if (needsDesktopLock && this._desktopActionMutex) {
+            releaseMutex = await this._desktopActionMutex.acquire(opts.signal || null);
+            // Re-verify Pause/Kill-Switch/Risk/Taint AFTER waiting in FIFO queue so Stop/Pause always wins immediately.
+            gateCheck = checkSafetyGates();
+          }
 
-        // Gate 3: Sensitive Window Auto-Pause before reading sensitive content, capturing vision/screen, or mutating desktop state
-        if (TOOLS_REQUIRING_WINDOW_CHECK.has(name)) {
-          await this._enforceSensitiveWindowGuard(name, params, windowCtx);
-        }
+          // Gate 3: Sensitive Window Auto-Pause before reading sensitive content, capturing vision/screen, or mutating desktop state
+          if (TOOLS_REQUIRING_WINDOW_CHECK.has(name)) {
+            await this._enforceSensitiveWindowGuard(name, params, windowCtx);
+          }
 
-        opts.signal?.throwIfAborted();
-        // Consume single-use verified physical approval grant atomically once right before dispatch
-        if (this.autonomyMode === 'ask' && gateCheck.matchingGrant && isWriteTool(name, params)) {
-          this._consumeApprovalGrant(gateCheck.matchingGrant);
+          opts.signal?.throwIfAborted();
+
+          // Gate 4 (v0.10.0 Narrow-Only Lifecycle Hooks): PreToolUse runs STRICTLY AFTER Gates 0-3 pass.
+          // Hooks can ONLY narrow/restrict/observe and can NEVER bypass safety or block emergency kill/pause/resume.
+          let effectiveParams = params;
+          const isClearOverlayOnly = name === 'desktop_annotate' && effectiveParams && effectiveParams.clear === true;
+          const isEmergencySafetyControl =
+            name === 'desktop_safety' &&
+            ['status', 'kill', 'pause', 'resume', 'clear_kill_switch'].includes(String(effectiveParams.action || 'status').toLowerCase());
+          const isKillSwitchExemptControl =
+            this.killSwitchLatched && (name === 'desktop_status' || isClearOverlayOnly || name === 'desktop_safety');
+          if (this.hookEngine && !isEmergencySafetyControl && !isKillSwitchExemptControl && !opts._skipLifecycleHooks) {
+            const preHook = await this.hookEngine.evaluate(HOOK_EVENTS.PRE_TOOL_USE, {
+              toolName: name,
+              params: effectiveParams,
+              window: {
+                title: windowCtx.targetWindow || this._activeWindowCache?.win?.title || '',
+                processName: windowCtx.processName || this._activeWindowCache?.win?.processName || ''
+              },
+              autonomyMode: this.autonomyMode,
+              paused: this.paused,
+              killSwitchLatched: this.killSwitchLatched,
+              verifiedUserApproval: Boolean(gateCheck.matchingGrant),
+              safetyCleared: true,
+              host: resolvedProfile?.id || this._activeClientProfile || this.hostRouter?.getStatus()?.activeHost || 'local'
+            });
+            if (!preHook.allowed) {
+              throw Object.assign(
+                new Error(`[Harness Hook Veto] ${preHook.vetoReason || `Blocked by lifecycle hook "${preHook.vetoedBy || 'policy'}".`}`),
+                { errorCode: 'HOOK_VETOED', vetoedBy: preHook.vetoedBy || null }
+              );
+            }
+            if (preHook.enforcedPostcondition && typeof preHook.enforcedPostcondition === 'object') {
+              const callerPc =
+                effectiveParams.postcondition && typeof effectiveParams.postcondition === 'object'
+                  ? effectiveParams.postcondition
+                  : {};
+              const enforcedPc = preHook.enforcedPostcondition;
+              const mergedPc = {
+                ...callerPc,
+                ...enforcedPc
+              };
+              if (typeof callerPc.minChangedTiles === 'number' && typeof enforcedPc.minChangedTiles === 'number') {
+                mergedPc.minChangedTiles = Math.max(callerPc.minChangedTiles, enforcedPc.minChangedTiles);
+              }
+              if (callerPc.screenChanged === true || enforcedPc.screenChanged === true) {
+                mergedPc.screenChanged = true;
+              }
+              effectiveParams = {
+                ...effectiveParams,
+                postcondition: mergedPc
+              };
+            }
+          }
+
+          // Append to DurableSessionStore on mutating or explicitly tracked calls (never on noisy banner overlays)
+          const shouldTrackSession =
+            Boolean(this.sessionStore) &&
+            name !== 'desktop_annotate' &&
+            !opts._skipSessionLog &&
+            (gateCheck.write === true || Boolean(opts.sessionId) || opts.trackSession === true);
+          if (shouldTrackSession) {
+            trackedSessionId = this._ensureHarnessSession(opts);
+            if (trackedSessionId) {
+              trackedCallId = `${name}_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
+              trackedConsequential = Boolean(gateCheck.write);
+              try {
+                this.sessionStore.recordToolCall(trackedSessionId, {
+                  callId: trackedCallId,
+                  stepId: opts.stepId || trackedCallId,
+                  toolName: name,
+                  params: effectiveParams,
+                  consequential: trackedConsequential,
+                  host: resolvedProfile?.id || this._activeClientProfile || 'local'
+                });
+              } catch (_sessErr) {
+                trackedSessionId = null;
+              }
+            }
+          }
+
+          // Consume single-use verified physical approval grant atomically once right before dispatch
+          if (this.autonomyMode === 'ask' && gateCheck.matchingGrant && isWriteTool(name, effectiveParams)) {
+            this._consumeApprovalGrant(gateCheck.matchingGrant);
+          }
+          this._emitAutoLiveBanner(name, effectiveParams);
+          const dispatchOpts = {
+            ...opts,
+            _insideHarnessScheduler: true,
+            ...(releaseMutex ? { _holdsDesktopMutex: true } : {}),
+            ...(gateCheck.matchingGrant ? { _batchVerifiedApproval: true } : {})
+          };
+          const useSelfHealing =
+            shouldHealTool(name, effectiveParams) &&
+            effectiveParams.dryRun !== true &&
+            effectiveParams.healing?.enabled !== false &&
+            this.healingMode !== 'off' &&
+            !opts._insideSelfHealing;
+          if (useSelfHealing) {
+            return await runWriteWithSelfHealing({
+              hub: this,
+              toolName: name,
+              params: effectiveParams,
+              timeoutMs,
+              healingOptions: { ...(effectiveParams.healing || {}), healingMode: effectiveParams.healing?.healingMode || this.healingMode },
+              memoryEngine: this.memoryEngine,
+              signal: opts.signal || null,
+              dispatchOnce: async (attemptParams) =>
+                this._dispatchTool(name, attemptParams, timeoutMs, { ...dispatchOpts, _insideSelfHealing: true })
+            });
+          }
+          return await this._dispatchTool(name, effectiveParams, timeoutMs, dispatchOpts);
+        } finally {
+          if (releaseMutex) {
+            releaseMutex();
+          }
         }
-        this._emitAutoLiveBanner(name, params);
-        const dispatchOpts = {
-          ...opts,
-          ...(releaseMutex ? { _holdsDesktopMutex: true } : {}),
-          ...(gateCheck.matchingGrant ? { _batchVerifiedApproval: true } : {})
-        };
-        const useSelfHealing =
-          shouldHealTool(name, params) &&
-          params.dryRun !== true &&
-          params.healing?.enabled !== false &&
-          this.healingMode !== 'off' &&
-          !opts._insideSelfHealing;
-        if (useSelfHealing) {
-          result = await runWriteWithSelfHealing({
-            hub: this,
-            toolName: name,
-            params,
-            timeoutMs,
-            healingOptions: { ...(params.healing || {}), healingMode: params.healing?.healingMode || this.healingMode },
-            memoryEngine: this.memoryEngine,
-            signal: opts.signal || null,
-            dispatchOnce: async (attemptParams) =>
-              this._dispatchTool(name, attemptParams, timeoutMs, { ...dispatchOpts, _insideSelfHealing: true })
-          });
-        } else {
-          result = await this._dispatchTool(name, params, timeoutMs, dispatchOpts);
-        }
-      } finally {
-        if (releaseMutex) {
-          releaseMutex();
-        }
-      }
+      };
+
+      const bypassScheduler =
+        Boolean(opts._insideHarnessScheduler) ||
+        Boolean(opts._holdsDesktopMutex) ||
+        name === 'desktop_safety' ||
+        !this.harnessScheduler;
+
+      let result = bypassScheduler
+        ? await runScheduled()
+        : await this.harnessScheduler.schedule(name, params, runScheduled, { signal: opts.signal || null });
 
       const resWin = (result && (result.window || result.activeWindow)) || null;
       const targetWindow = (resWin && resWin.title) || windowCtx.targetWindow || '';
       const processName = (resWin && resWin.processName) || windowCtx.processName || '';
       const durationMs = Date.now() - started;
+
+      // PostToolUse lifecycle hooks (observe/warn/annotate/audit-tag; never weaken truth or throw uncaught)
+      const isFastSafetyPost =
+        name === 'desktop_safety' &&
+        ['kill', 'pause', 'resume', 'clear_kill_switch'].includes(String(params.action || 'status').toLowerCase()) &&
+        !this._hookEngine;
+      if (!isFastSafetyPost && this.hookEngine && !opts._skipLifecycleHooks) {
+        try {
+          await this.hookEngine.evaluate(HOOK_EVENTS.POST_TOOL_USE, {
+            toolName: name,
+            params,
+            result: result && typeof result === 'object' ? result : { value: result },
+            window: { title: targetWindow, processName },
+            autonomyMode: this.autonomyMode,
+            paused: this.paused,
+            killSwitchLatched: this.killSwitchLatched,
+            safetyCleared: true,
+            durationMs,
+            host: resolvedProfile?.id || this._activeClientProfile || 'local'
+          });
+        } catch (_postHookErr) {}
+      }
+
+      // Append sanitized, Tier-1 compacted tool_result to DurableSessionStore
+      if (trackedSessionId && trackedCallId && this.sessionStore) {
+        try {
+          const compactRes = compactToolOutput(name, result, { textOnlyHost: true });
+          this.sessionStore.recordToolResult(trackedSessionId, {
+            callId: trackedCallId,
+            stepId: opts.stepId || trackedCallId,
+            toolName: name,
+            ok: !(result && typeof result === 'object' && result.ok === false),
+            verified: Boolean(result && typeof result === 'object' && result.verified === true),
+            consequential: trackedConsequential,
+            durationMs,
+            result: compactRes.compacted
+          });
+        } catch (_sessResErr) {}
+      }
+
+      // Optional model-profile adaptive shaping when caller provides clientInfo / hostProfile / shapeForModel
+      // Preserves exact existing result shapes when omitted so 0 existing tests break!
+      if (
+        (resolvedProfile || opts.shapeForModel === true) &&
+        result &&
+        typeof result === 'object' &&
+        !Array.isArray(result) &&
+        (name !== 'desktop_safety' || opts.shapeForModel === true)
+      ) {
+        const targetProfile = resolvedProfile || this._resolveHarnessProfile(opts);
+        result = shapeToolResponseForModel(name, result, targetProfile);
+      }
 
       const auditReason =
         name === 'desktop_request_confirm' && result && typeof result === 'object'
@@ -1999,6 +2327,40 @@ class DiDriveHub {
           targetWindow = targetWindow || latest.window.title || '';
           processName = processName || latest.window.processName || '';
         }
+      }
+
+      // OnFailure lifecycle hooks (observe/tag failure without masking original error)
+      if (this.hookEngine && !opts._skipLifecycleHooks) {
+        try {
+          await this.hookEngine.evaluate(HOOK_EVENTS.ON_FAILURE, {
+            toolName: name,
+            params,
+            error: errMsg,
+            errorCode: err?.errorCode || err?.code || 'TOOL_ERROR',
+            window: { title: targetWindow, processName },
+            autonomyMode: this.autonomyMode,
+            paused: this.paused,
+            killSwitchLatched: this.killSwitchLatched,
+            host: resolvedProfile?.id || this._activeClientProfile || 'local'
+          });
+        } catch (_onFailErr) {}
+      }
+
+      // Close tracked tool_call in DurableSessionStore cleanly on failure so wake() sees the exact error
+      if (trackedSessionId && trackedCallId && this.sessionStore) {
+        try {
+          this.sessionStore.recordToolResult(trackedSessionId, {
+            callId: trackedCallId,
+            stepId: opts.stepId || trackedCallId,
+            toolName: name,
+            ok: false,
+            blocked: /Safety Block|HARD KILL SWITCH|PAUSED|Sensitive Window|Harness Hook Veto|CaMeL/i.test(errMsg),
+            consequential: trackedConsequential,
+            errorCode: err?.errorCode || err?.code || 'TOOL_ERROR',
+            error: errMsg,
+            durationMs
+          });
+        } catch (_sessErr) {}
       }
 
       this._recordAuditEntry({
@@ -2137,10 +2499,46 @@ class DiDriveHub {
             safetyBlocks: snap.safetyBlocks,
             killSwitchCount: snap.killSwitchCount
           },
+          harness: (() => {
+            const ts = this.toolSearchIndex.getStats();
+            const hs = this.hookEngine.getStatus();
+            const ss = this.sessionStore.getStats();
+            const activeProf = this._resolveHarnessProfile({});
+            return {
+              activeHostProfile: activeProf.id,
+              modelProfilesCount: PROFILE_IDS.length,
+              toolSearch: {
+                totalTools: ts.totalTools,
+                coreToolCount: ts.coreToolCount,
+                deferredToolCount: ts.deferredToolCount,
+                baselineTokensSaved: ts.baselineTokensSaved,
+                baselineSavingsPercent: ts.baselineSavingsPercent,
+                totalSearches: ts.totalSearches,
+                cumulativeTokensSaved: ts.cumulativeTokensSaved
+              },
+              hooks: {
+                totalRules: hs.totalRules,
+                enabledRules: hs.enabledRules,
+                totalEvaluations: hs.telemetry?.totalEvaluations || 0,
+                totalDenies: hs.telemetry?.totalDenies || 0
+              },
+              sessions: {
+                sessionCount: ss.sessionCount,
+                activeSessionId: this._activeSessionId,
+                totalAppends: ss.totalAppends,
+                totalWakes: ss.totalWakes
+              },
+              scheduler: this.harnessScheduler.getStats(),
+              agentCardPath: '/.well-known/agent-card.json'
+            };
+          })(),
           chromeHubs: chromeFederation ? chromeFederation.hubs : [],
           chromeFederation
         };
       }
+
+      case 'desktop_tool_search':
+        return this.toolSearchIndex.search(params);
 
       case 'desktop_list_windows': {
         const res = await this.native.call('list_windows', { filter: params.filter || '' }, timeoutMs);
@@ -4971,10 +5369,20 @@ class DiDriveHub {
       const origin = req.headers.origin;
       res.writeHead(204, {
         ...(origin ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {}),
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Authorization, Content-Type'
+        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+        'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-DI-Dive-Host-Profile'
       });
       res.end();
+      return;
+    }
+
+    // 1a. A2A-v1 Well-Known Read-Only Loopback Agent Capability Card (zero secrets, strict Host/Origin/loopback guard)
+    if (method === 'GET' && pathname === '/.well-known/agent-card.json') {
+      if (!this._isLoopbackRequest(req) || !this._isAllowedHostHeader(req) || !this._isAllowedOrigin(req)) {
+        sendJson(res, 403, { error: 'Forbidden' });
+        return;
+      }
+      sendJson(res, 200, this.getAgentCapabilityCard());
       return;
     }
 
@@ -5272,6 +5680,141 @@ class DiDriveHub {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/harness/status') {
+        const headerProfile = req.headers['x-di-dive-host-profile'] ? String(req.headers['x-di-dive-host-profile']).trim() : null;
+        sendJson(res, 200, this.getHarnessStatus({ clientInfo: headerProfile || null }), corsHeaders);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/harness/agent-card') {
+        sendJson(res, 200, this.getAgentCapabilityCard(), corsHeaders);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/harness/hooks') {
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            status: this.hookEngine.getStatus(),
+            rules: this.hookEngine.listRules()
+          },
+          corsHeaders
+        );
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/harness/hooks') {
+        const body = await readJsonBody(req);
+        if (
+          body &&
+          typeof body === 'object' &&
+          body.id &&
+          typeof body.enabled === 'boolean' &&
+          !body.event &&
+          (!body.action || body.action === 'toggle')
+        ) {
+          const updated = this.hookEngine.setRuleEnabled(String(body.id).trim(), body.enabled, {
+            persist: body.persist !== false
+          });
+          if (!updated || !updated.ok) {
+            sendJson(res, 404, { ok: false, error: `Hook rule "${body.id}" not found.` }, corsHeaders);
+            return;
+          }
+          sendJson(res, 200, { ok: true, rule: updated.rule, status: this.hookEngine.getStatus() }, corsHeaders);
+          return;
+        }
+        const registered = this.hookEngine.registerRule(body, {
+          persist: body?.persist !== false,
+          overwrite: body?.overwrite === true
+        });
+        sendJson(res, 200, { ok: true, rule: registered, status: this.hookEngine.getStatus() }, corsHeaders);
+        return;
+      }
+
+      if (method === 'DELETE' && pathname === '/api/harness/hooks') {
+        const id = String(parsedUrl.searchParams.get('id') || '').trim();
+        if (!id) {
+          sendJson(res, 400, { ok: false, error: 'Query parameter "id" is required.' }, corsHeaders);
+          return;
+        }
+        const removed = this.hookEngine.removeRule(id, { persist: true });
+        const wasRemoved = Boolean(removed && removed.ok && removed.removed);
+        sendJson(
+          res,
+          wasRemoved ? 200 : 404,
+          { ok: wasRemoved, deleted: wasRemoved ? id : null, status: this.hookEngine.getStatus() },
+          corsHeaders
+        );
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/harness/sessions') {
+        const limit = Math.max(1, Math.min(100, Number(parsedUrl.searchParams.get('limit')) || 25));
+        const includeEnded = parsedUrl.searchParams.get('includeEnded') !== '0';
+        const sessions = this.sessionStore.listSessions({ limit, includeEnded });
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            activeSessionId: this._activeSessionId,
+            count: sessions.length,
+            resumableCount: sessions.filter((s) => s.resumable).length,
+            stats: this.sessionStore.getStats(),
+            sessions
+          },
+          corsHeaders
+        );
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/harness/sessions/wake') {
+        const body = await readJsonBody(req);
+        const sessionId = String(body.sessionId || body.id || '').trim();
+        if (!sessionId) {
+          sendJson(res, 400, { ok: false, error: 'Field "sessionId" is required.' }, corsHeaders);
+          return;
+        }
+        const woke = this.sessionStore.wake(sessionId);
+        if (!woke.found) {
+          sendJson(res, 404, { ok: false, error: `Session "${sessionId}" not found.`, ...woke }, corsHeaders);
+          return;
+        }
+        this._activeSessionId = woke.sessionId;
+        try {
+          await this.hookEngine.evaluate(HOOK_EVENTS.SESSION_START, {
+            host: woke.host || this._activeClientProfile || 'local',
+            sessionId: woke.sessionId,
+            resumed: true,
+            autonomyMode: this.autonomyMode,
+            paused: this.paused,
+            killSwitchLatched: this.killSwitchLatched,
+            safetyCleared: true
+          });
+        } catch (_e) {}
+        sendJson(res, 200, { ok: true, ...woke }, corsHeaders);
+        return;
+      }
+
+      if (method === 'DELETE' && pathname === '/api/harness/sessions') {
+        const id = String(parsedUrl.searchParams.get('id') || parsedUrl.searchParams.get('sessionId') || '').trim();
+        if (!id) {
+          sendJson(res, 400, { ok: false, error: 'Query parameter "id" is required.' }, corsHeaders);
+          return;
+        }
+        const del = this.sessionStore.deleteSession(id);
+        if (del.ok) {
+          this._knownSessionIds.delete(id);
+          if (this._activeSessionId === id) {
+            this._activeSessionId = null;
+          }
+        }
+        sendJson(res, del.ok ? 200 : 404, del, corsHeaders);
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/tool') {
         const body = await readJsonBody(req);
         const tool = String(body.tool || '').trim();
@@ -5279,7 +5822,14 @@ class DiDriveHub {
           sendJson(res, 400, { ok: false, error: 'Missing "tool" parameter.' }, corsHeaders);
           return;
         }
-        const result = await this.executeTool(tool, body.params || {});
+        const headerProfile = req.headers['x-di-dive-host-profile'] ? String(req.headers['x-di-dive-host-profile']).trim() : null;
+        const toolOpts = {
+          ...(body.hostProfile || headerProfile ? { hostProfile: body.hostProfile || headerProfile } : {}),
+          ...(body.sessionId ? { sessionId: String(body.sessionId) } : {}),
+          ...(body.trackSession === true ? { trackSession: true } : {}),
+          ...(body.shapeForModel === true ? { shapeForModel: true } : {})
+        };
+        const result = await this.executeTool(tool, body.params || {}, 30000, toolOpts);
         sendJson(res, 200, { ok: true, tool, result }, corsHeaders);
         return;
       }

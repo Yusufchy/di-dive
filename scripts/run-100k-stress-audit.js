@@ -41,6 +41,7 @@ const cdpDirect = require('../src/cdp-direct');
 const telemetryMod = require('../src/telemetry');
 const configMod = require('../src/config');
 const mailIntentMod = require('../src/mail-intent');
+const v010Harness1000x = require('./run-v010-harness-1000x');
 
 const DEFAULT_SEED = 20270102;
 
@@ -3386,6 +3387,51 @@ async function runDomain8V090Parity(rec, seed) {
 }
 
 // ============================================================================
+// DOMAIN 9: v0.10.0 Multi-Model Collaboration Harness (12,700 real cases)
+//           Deferred Tool Search, Lifecycle Hooks, Durable Sessions, 3-Tier
+//           Compaction, 8-Profile Shaping, Read-Parallel/Write-Serial Scheduler,
+//           Default-FAIL Contracts, A2A Card & E2E Self-Healing/Learning/ASI06
+// ============================================================================
+
+async function runDomain9MultiModelHarness(rec, seed, tmpRoot) {
+  rec.startDomain(
+    'D9_MULTI_MODEL_HARNESS',
+    'v0.10.0 Multi-Model Collaboration Harness: Tool Search, Lifecycle Hooks, Durable Sessions, 3-Tier Compaction, 8-Profile Shaping, Scheduler, Contracts, A2A & E2E',
+    '1,000x-per-feature real functional/fuzz/property/adversarial suite (>= 12,000 real cases across all 8 harness features)'
+  );
+
+  // Thin recorder adapter forwarding all 8 feature suites directly into D9_MULTI_MODEL_HARNESS subsuites
+  let activePrefix = 'harness';
+  const adapter = {
+    seed: rec.seed,
+    startFeature(id) {
+      activePrefix = id.toLowerCase();
+    },
+    endFeature() {},
+    exec(subsuite, caseIdx, fn) {
+      rec.exec(`${activePrefix}:${subsuite}`, caseIdx, fn);
+    },
+    async execAsync(subsuite, caseIdx, fn) {
+      await rec.execAsync(`${activePrefix}:${subsuite}`, caseIdx, fn);
+    }
+  };
+
+  const d9Tmp = path.join(tmpRoot, 'd9-harness');
+  fs.mkdirSync(d9Tmp, { recursive: true });
+
+  v010Harness1000x.runFeature1ToolSearch(adapter, seed);
+  await v010Harness1000x.runFeature2LifecycleHooks(adapter, seed, d9Tmp);
+  v010Harness1000x.runFeature3DurableSession(adapter, seed, d9Tmp);
+  v010Harness1000x.runFeature4AutoCompaction(adapter, seed);
+  v010Harness1000x.runFeature5ModelShaping(adapter, seed);
+  await v010Harness1000x.runFeature6ConcurrencyScheduler(adapter, seed, d9Tmp);
+  await v010Harness1000x.runFeature7ContractsAndA2A(adapter, seed, d9Tmp);
+  await v010Harness1000x.runFeature8E2EInteraction(adapter, seed, d9Tmp);
+
+  rec.endDomain();
+}
+
+// ============================================================================
 // Main Audit Orchestrator
 // ============================================================================
 
@@ -3403,6 +3449,7 @@ async function runStressAudit({ seed = DEFAULT_SEED, failFast = false, progress 
     await runDomain6ToolsAndMcp(rec, seed, tmpRoot);
     await runDomain7RoutingFederationCompat(rec, seed, tmpRoot);
     await runDomain8V090Parity(rec, seed);
+    await runDomain9MultiModelHarness(rec, seed, tmpRoot);
   } finally {
     try {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -3413,7 +3460,7 @@ async function runStressAudit({ seed = DEFAULT_SEED, failFast = false, progress 
   const casesPerSec = totalDurationMs > 0 ? Math.round((rec.totalExecuted / totalDurationMs) * 1000) : 0;
 
   return {
-    ok: rec.totalFailed === 0 && rec.totalExecuted >= 100000,
+    ok: rec.totalFailed === 0 && rec.totalExecuted >= 125000,
     service: configMod.SERVICE_NAME,
     version: configMod.VERSION,
     nodeVersion: process.version,

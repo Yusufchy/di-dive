@@ -1090,7 +1090,7 @@
       </details><details class="drawer">
         <summary>
           <span class="summary-left">Tools &amp; Browser Hubs</span>
-          <span class="summary-meta">27 desktop tools</span>
+          <span class="summary-meta">28 desktop tools</span>
         </summary>
         <div class="drawer-body">
           <div class="row-wrap" style="justify-content: space-between;">
@@ -1116,6 +1116,7 @@
             <select id="toolSelect" class="select-field" aria-label="Select desktop tool">
               <optgroup label="Core &amp; Browser">
                 <option value="desktop_status">desktop_status</option>
+                <option value="desktop_tool_search">desktop_tool_search</option>
                 <option value="desktop_list_windows">desktop_list_windows</option>
                 <option value="desktop_focus_window">desktop_focus_window</option>
                 <option value="desktop_launch_app">desktop_launch_app</option>
@@ -1291,6 +1292,81 @@
           </div>
           <div id="learningIssuesBox" class="transcript-box" style="margin-top: 8px;" aria-live="polite">No unresolved code issues needing human review.</div>
         </div>
+      </details>
+
+      <details class="settings-card" id="harnessControlPanel" style="margin-top: 12px;">
+        <summary>
+          <span class="summary-left">Multi-Model Harness Control</span>
+          <span class="badge" id="harnessSummaryBadge">generic-mcp · 0 hooks · 0 sessions</span>
+        </summary>
+        <div style="padding-top: 10px; width: 100%;">
+          <div class="kpi-grid" style="margin-bottom: 10px;">
+            <div class="kpi-cell">
+              <div class="kpi-label">Active Host Profile</div>
+              <div class="kpi-value" id="harnessActiveProfile">generic-mcp</div>
+              <div class="kpi-sub" id="harnessProfileCount">8 profiles · MCP + A2A</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-label">ToolSearch Savings</div>
+              <div class="kpi-value" id="harnessTokenSavings">0%</div>
+              <div class="kpi-sub" id="harnessToolSearches">Searches: 0</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-label">Lifecycle Hooks</div>
+              <div class="kpi-value" id="harnessHooksCount">0</div>
+              <div class="kpi-sub" id="harnessHooksDenies">Denies: 0</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-label">Durable Sessions</div>
+              <div class="kpi-value" id="harnessSessionsCount">0</div>
+              <div class="kpi-sub" id="harnessSchedulerStats">Reads: 0 · Writes: 0</div>
+            </div>
+          </div>
+          <div class="row-wrap" style="justify-content: space-between; gap: 8px; margin-bottom: 8px;">
+            <span class="meta-chip" id="harnessAgentCardChip">A2A Card: /.well-known/agent-card.json</span>
+            <button type="button" id="btnRefreshHarness">Refresh Harness</button>
+          </div>
+          <div style="font-size: 12px; font-weight: 600; margin: 6px 0 4px;">Active Lifecycle Hooks</div>
+          <div class="audit-table-wrap" role="region" aria-label="Active deterministic lifecycle hooks">
+            <table class="audit-table">
+              <thead>
+                <tr>
+                  <th scope="col">ID</th>
+                  <th scope="col">Event</th>
+                  <th scope="col">Action</th>
+                  <th scope="col">Pattern</th>
+                  <th scope="col">State</th>
+                  <th scope="col">Controls</th>
+                </tr>
+              </thead>
+              <tbody id="harnessHooksTableBody">
+                <tr>
+                  <td colspan="6" style="color: var(--text-muted); font-family: var(--font-sans);">No lifecycle hooks configured.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div style="font-size: 12px; font-weight: 600; margin: 10px 0 4px;">Resumable Durable Sessions</div>
+          <div class="audit-table-wrap" role="region" aria-label="Resumable durable session logs">
+            <table class="audit-table">
+              <thead>
+                <tr>
+                  <th scope="col">Session ID</th>
+                  <th scope="col">Host</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Events</th>
+                  <th scope="col">Controls</th>
+                </tr>
+              </thead>
+              <tbody id="harnessSessionsTableBody">
+                <tr>
+                  <td colspan="5" style="color: var(--text-muted); font-family: var(--font-sans);">No durable sessions recorded yet.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div id="harnessStatusNote" class="transcript-box" style="margin-top: 8px;" aria-live="polite">Hooks are narrow-only and never bypass DI Dive core safety gates.</div>
+        </div>
       </details></div></section><section class="view-panel" role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden><div class="page-heading"><h2>Settings</h2><p>Set up your assistant and choose how it operates.</p></div><section class="glass-panel settings-card"><h3>Voice preferences</h3><p>Choose your microphone on the Assistant screen, then adjust the speech and reply settings below.</p><div class="utility-group">
           <button type="button" id="autoLangPill" class="subtle-btn" aria-live="polite" title="Switch speech recognition hint (Auto বাংলা+EN / English)">
             Auto · বাংলা + EN
@@ -1317,7 +1393,7 @@
           <div class="row-wrap" style="justify-content: space-between;">
             <div>
               <div style="font-weight: 500; font-size: 12.5px;" id="voiceApiState">Checking voice config…</div>
-              <div style="font-size: 11.5px; color: var(--text-muted);" id="voiceToolsCount">Tools: 27</div>
+              <div style="font-size: 11.5px; color: var(--text-muted);" id="voiceToolsCount">Tools: 28</div>
             </div>
             <div class="row-wrap">
               <span class="meta-chip" id="voiceModelBadge">gemini-live-1</span>
@@ -1570,6 +1646,20 @@
         btnResetLearning: document.getElementById('btnResetLearning'),
         learningTableBody: document.getElementById('learningTableBody'),
         learningIssuesBox: document.getElementById('learningIssuesBox'),
+        harnessControlPanel: document.getElementById('harnessControlPanel'),
+        harnessSummaryBadge: document.getElementById('harnessSummaryBadge'),
+        harnessActiveProfile: document.getElementById('harnessActiveProfile'),
+        harnessProfileCount: document.getElementById('harnessProfileCount'),
+        harnessTokenSavings: document.getElementById('harnessTokenSavings'),
+        harnessToolSearches: document.getElementById('harnessToolSearches'),
+        harnessHooksCount: document.getElementById('harnessHooksCount'),
+        harnessHooksDenies: document.getElementById('harnessHooksDenies'),
+        harnessSessionsCount: document.getElementById('harnessSessionsCount'),
+        harnessSchedulerStats: document.getElementById('harnessSchedulerStats'),
+        harnessHooksTableBody: document.getElementById('harnessHooksTableBody'),
+        harnessSessionsTableBody: document.getElementById('harnessSessionsTableBody'),
+        harnessStatusNote: document.getElementById('harnessStatusNote'),
+        btnRefreshHarness: document.getElementById('btnRefreshHarness'),
         disclosureCloudPolicy: document.getElementById('disclosureCloudPolicy'),
         disclosureKillSwitches: document.getElementById('disclosureKillSwitches'),
         disclosureAuditPath: document.getElementById('disclosureAuditPath'),
@@ -2182,6 +2272,159 @@
         } catch (_e) {}
       }
 
+      function renderHarnessControl(statusPayload, hooksPayload) {
+        if (!statusPayload || typeof statusPayload !== 'object') return;
+        const activeProf = String(statusPayload.activeHostProfile || 'generic-mcp');
+        const profileCount = Array.isArray(statusPayload.modelProfiles) ? statusPayload.modelProfiles.length : 8;
+        const ts = statusPayload.toolSearch || {};
+        const hs = statusPayload.hooks || {};
+        const ss = statusPayload.sessions || {};
+        const sched = statusPayload.scheduler || {};
+        const rules = Array.isArray(hooksPayload?.rules) ? hooksPayload.rules : [];
+        const sessions = Array.isArray(ss.sessions) ? ss.sessions : [];
+        const resumableCount = Number(ss.resumableCount ?? sessions.filter(function (s) { return s.resumable; }).length);
+        const savingsPct = Number(ts.baselineSavingsPercent || 0);
+
+        if (el.harnessActiveProfile) el.harnessActiveProfile.textContent = activeProf;
+        if (el.harnessProfileCount) el.harnessProfileCount.textContent = profileCount + ' profiles · MCP + A2A';
+        if (el.harnessTokenSavings) el.harnessTokenSavings.textContent = savingsPct + '%';
+        if (el.harnessToolSearches) {
+          el.harnessToolSearches.textContent = 'Saved: ' + String(ts.baselineTokensSaved || 0) + ' tok · Queries: ' + String(ts.totalSearches || 0);
+        }
+        if (el.harnessHooksCount) el.harnessHooksCount.textContent = String(hs.enabledRules ?? rules.length) + '/' + String(hs.totalRules ?? rules.length);
+        if (el.harnessHooksDenies) el.harnessHooksDenies.textContent = 'Denies: ' + String(hs.telemetry?.totalDenies || 0) + ' · Evals: ' + String(hs.telemetry?.totalEvaluations || 0);
+        if (el.harnessSessionsCount) el.harnessSessionsCount.textContent = String(resumableCount) + ' resumable';
+        if (el.harnessSchedulerStats) {
+          el.harnessSchedulerStats.textContent = 'Reads: ' + String(sched.totalReads || 0) + ' (max ' + String(sched.peakConcurrentReads || 0) + ') · Writes: ' + String(sched.totalWrites || 0);
+        }
+        if (el.harnessSummaryBadge) {
+          el.harnessSummaryBadge.textContent = activeProf + ' · ' + savingsPct + '% saved · ' + String(hs.enabledRules || 0) + ' hooks · ' + String(resumableCount) + ' sessions';
+        }
+
+        if (el.harnessHooksTableBody) {
+          el.harnessHooksTableBody.textContent = '';
+          if (!rules.length) {
+            const tr = document.createElement('tr');
+            const td = document.createElement('td');
+            td.colSpan = 6;
+            td.style.color = 'var(--text-muted)';
+            td.style.fontFamily = 'var(--font-sans)';
+            td.textContent = 'No lifecycle hooks configured.';
+            tr.appendChild(td);
+            el.harnessHooksTableBody.appendChild(tr);
+          } else {
+            rules.slice(0, 20).forEach(function (rule) {
+              const tr = document.createElement('tr');
+              const tdId = document.createElement('td'); tdId.textContent = String(rule.id || '');
+              const tdEv = document.createElement('td'); tdEv.textContent = String(rule.event || '');
+              const tdAct = document.createElement('td'); tdAct.textContent = String(rule.action || '');
+              const tdPat = document.createElement('td'); tdPat.textContent = String(rule.toolPattern || rule.windowPattern || '*');
+              const tdState = document.createElement('td');
+              const pill = document.createElement('span');
+              pill.className = 'audit-pill ' + (rule.enabled ? 'audit-pill-allowed' : 'audit-pill-blocked');
+              pill.textContent = rule.enabled ? 'ON' : 'OFF';
+              tdState.appendChild(pill);
+              const tdCtrl = document.createElement('td');
+              const btnToggle = document.createElement('button');
+              btnToggle.type = 'button';
+              btnToggle.textContent = rule.enabled ? 'Disable' : 'Enable';
+              btnToggle.addEventListener('click', function () {
+                apiFetch('/api/harness/hooks', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ id: rule.id, enabled: !rule.enabled })
+                }).then(loadHarnessStatus).catch(function () {});
+              });
+              const btnDel = document.createElement('button');
+              btnDel.type = 'button';
+              btnDel.textContent = 'Delete';
+              btnDel.style.marginLeft = '4px';
+              btnDel.addEventListener('click', function () {
+                apiFetch('/api/harness/hooks?id=' + encodeURIComponent(rule.id), { method: 'DELETE' })
+                  .then(loadHarnessStatus).catch(function () {});
+              });
+              tdCtrl.appendChild(btnToggle);
+              tdCtrl.appendChild(btnDel);
+              tr.appendChild(tdId);
+              tr.appendChild(tdEv);
+              tr.appendChild(tdAct);
+              tr.appendChild(tdPat);
+              tr.appendChild(tdState);
+              tr.appendChild(tdCtrl);
+              el.harnessHooksTableBody.appendChild(tr);
+            });
+          }
+        }
+
+        if (el.harnessSessionsTableBody) {
+          el.harnessSessionsTableBody.textContent = '';
+          if (!sessions.length) {
+            const tr = document.createElement('tr');
+            const td = document.createElement('td');
+            td.colSpan = 5;
+            td.style.color = 'var(--text-muted)';
+            td.style.fontFamily = 'var(--font-sans)';
+            td.textContent = 'No durable sessions recorded yet.';
+            tr.appendChild(td);
+            el.harnessSessionsTableBody.appendChild(tr);
+          } else {
+            sessions.slice(0, 15).forEach(function (sess) {
+              const tr = document.createElement('tr');
+              const tdId = document.createElement('td'); tdId.textContent = String(sess.sessionId || '');
+              const tdHost = document.createElement('td'); tdHost.textContent = String(sess.host || 'local');
+              const tdSt = document.createElement('td');
+              const pill = document.createElement('span');
+              pill.className = 'audit-pill ' + (sess.resumable ? 'audit-pill-allowed' : 'audit-pill-local');
+              pill.textContent = String(sess.status || (sess.resumable ? 'active' : 'ended'));
+              tdSt.appendChild(pill);
+              const tdEv = document.createElement('td'); tdEv.textContent = String(sess.eventCount || 0);
+              const tdCtrl = document.createElement('td');
+              const btnWake = document.createElement('button');
+              btnWake.type = 'button';
+              btnWake.textContent = 'Wake';
+              btnWake.addEventListener('click', function () {
+                apiFetch('/api/harness/sessions/wake', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ sessionId: sess.sessionId })
+                }).then(function (woke) {
+                  if (el.harnessStatusNote) {
+                    el.harnessStatusNote.textContent = 'Woke session ' + String(woke.sessionId || sess.sessionId) + ' (' + String(woke.eventCount || 0) + ' events, ' + String((woke.activeConstraints || []).length) + ' constraints).';
+                  }
+                  loadHarnessStatus();
+                }).catch(function () {});
+              });
+              const btnDel = document.createElement('button');
+              btnDel.type = 'button';
+              btnDel.textContent = 'Delete';
+              btnDel.style.marginLeft = '4px';
+              btnDel.addEventListener('click', function () {
+                apiFetch('/api/harness/sessions?id=' + encodeURIComponent(sess.sessionId), { method: 'DELETE' })
+                  .then(loadHarnessStatus).catch(function () {});
+              });
+              tdCtrl.appendChild(btnWake);
+              tdCtrl.appendChild(btnDel);
+              tr.appendChild(tdId);
+              tr.appendChild(tdHost);
+              tr.appendChild(tdSt);
+              tr.appendChild(tdEv);
+              tr.appendChild(tdCtrl);
+              el.harnessSessionsTableBody.appendChild(tr);
+            });
+          }
+        }
+      }
+
+      async function loadHarnessStatus() {
+        try {
+          const results = await Promise.all([
+            apiFetch('/api/harness/status'),
+            apiFetch('/api/harness/hooks')
+          ]);
+          renderHarnessControl(results[0], results[1]);
+        } catch (_e) {}
+      }
+
       function renderDiagnosticsPanel(diag) {
         if (!diag || typeof diag !== 'object') return;
         if (el.diagPipelineRev) {
@@ -2378,6 +2621,7 @@
 
         await loadAuditLog();
         await loadLearningDigest();
+        await loadHarnessStatus();
       }
 
       async function loadVoiceConfig() {
@@ -4102,6 +4346,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
         });
       }
       if (el.btnRefreshLearning) el.btnRefreshLearning.addEventListener('click', loadLearningDigest);
+      if (el.btnRefreshHarness) el.btnRefreshHarness.addEventListener('click', loadHarnessStatus);
       if (el.btnResetLearning) {
         el.btnResetLearning.addEventListener('click', function () {
           apiFetch('/api/learning/reset', { method: 'POST' }).then(loadLearningDigest).catch(function () {});
@@ -4110,6 +4355,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
 
       const TOOL_PARAM_PRESETS = {
         desktop_status: { probeChrome: true },
+        desktop_tool_search: { query: 'screenshot', maxResults: 5, includeSchema: false },
         desktop_list_windows: {},
         desktop_focus_window: { titleContains: 'Chrome', action: 'focus' },
         desktop_launch_app: { target: 'notepad.exe' },

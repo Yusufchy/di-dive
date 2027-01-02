@@ -1,13 +1,16 @@
 /**
- * Complete 27-Tool MCP 2025-11-25 Catalog for DI Drive (v0.1.0).
+ * Complete 28-Tool MCP 2025-11-25 Catalog for DI Dive (v0.10.0).
  * Zero external dependencies — pure Node.js (>= 18).
  *
- * Matches `docs/ARCHITECTURE.md` exactly with full MCP 2025-11-25 annotations
- * (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`),
- * toolset profile filtering, and parameter normalization.
+ * Matches `docs/ARCHITECTURE.md` & `docs/MULTI-MODEL-HARNESS-BLUEPRINT-2027.md` with full
+ * MCP 2025-11-25 annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`),
+ * toolset profile filtering, progressive deferred tool discovery (`desktop_tool_search`),
+ * and parameter normalization.
  */
 
 'use strict';
+
+const { getToolSearchDefinition } = require('./harness-tool-search');
 
 const POSTCONDITION_SCHEMA = Object.freeze({
   type: 'object',
@@ -1090,12 +1093,14 @@ const TOOLS = Object.freeze([
       },
       additionalProperties: false
     }
-  }
+  },
+  getToolSearchDefinition()
 ]);
 
 const TOOLSETS = Object.freeze({
   core: Object.freeze([
     'desktop_status',
+    'desktop_tool_search',
     'desktop_list_windows',
     'desktop_focus_window',
     'desktop_ui_tree',
@@ -1208,6 +1213,15 @@ function normalizeParams(name, rawArgs = {}) {
     if (args.text === undefined && args.value !== undefined) args.text = args.value;
   } else if (name === 'desktop_select_file') {
     if (!args.filePath && args.path) args.filePath = args.path;
+  } else if (name === 'desktop_tool_search') {
+    if (args.query === undefined && args.q !== undefined) {
+      args.query = args.q;
+      delete args.q;
+    }
+    if (args.maxResults === undefined && args.limit !== undefined) {
+      args.maxResults = args.limit;
+      delete args.limit;
+    }
   }
 
   return args;
