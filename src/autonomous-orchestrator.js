@@ -27,7 +27,7 @@ try {
  *   5. Strict Safety Constraint Adherence (Hard Kill Switch, Sensitive Window Auto-Pause, immediate halt on block)
  */
 
-const STOP_SIGNAL_RE = /\[HARD KILL SWITCH OFF\]|\[Sensitive Window Auto-Pause\]|\[Safety Block\]|\bDI Drive is PAUSED\b|\bDI Dive is OFF\b/i;
+const STOP_SIGNAL_RE = /\[HARD KILL SWITCH OFF\]|\[Sensitive Window Auto-Pause\]|\[Safety Block\]|\bDI (?:Drive|Dive) is (?:PAUSED|OFF)\b/i;
 const DEFAULT_COMMAND_TTL_MS = 20000;
 const MAX_SKILL_MEMORY_ENTRIES = 100;
 const SKILL_MEMORY_FILENAME = 'skill-memory.json';
@@ -679,16 +679,16 @@ const ASR_PHRASE_REPAIRS = [
 ];
 
 const NEGATION_POLARITY_RE =
-  /(?:\b(?:do\s+not|don['’]t|never|without|no\s+changes?|read[\s-]*only|draft\s+only|only\s+draft|not\s+public|staging\s+only)\b|(?:পাঠাবে|পাঠাবেন|পাঠাও|পাবলিশ\s+করবে|পাবলিশ\s+করবেন|সেন্ড\s+করবে|সাবমিট\s+করবে|রিস্টার্ট\s+করবে|ডিলিট\s+করবে|পরিবর্তন\s+করবে)\s+না|(?:শুধু|আগে)\s+ড্রাফট|मत\s+(?:भेजो|हटाओ|करो)|نہ\s+بھیجیں|no\s+(?:envíes|publiques|elimines)|ne\s+(?:pas\s+envoyer|pas\s+publier)|nicht\s+(?:senden|löschen))/giu;
+  /(?:\b(?:do\s+not|don['’]t|never|without|no\s+changes?|read[\s-]*only|draft\s+only|only\s+draft|(?:shudhu|sudhu)\s+draft|not\s+public|staging\s+only|(?:pathab[eo]n?|pathao|pathais|korb[eo]n?|korona|koris|dib[eo]n?)\s*na)\b|(?:পাঠাবে|পাঠাবেন|পাঠাও|পাঠাইস|পাবলিশ\s+করবে|পাবলিশ\s+করবেন|পাবলিশ\s+করিস|সেন্ড\s+করবে|সাবমিট\s+করবে|রিস্টার্ট\s+করবে|ডিলিট\s+করবে|ডিলিট\s+করিস|মুইছা\s+দিস|পরিবর্তন\s+করবে)\s+না|(?:শুধু|আগে)\s+ড্রাফট|मत\s+(?:भेजो|हटाओ|करो)|نہ\s+بھیجیں|no\s+(?:envíes|publiques|elimines)|ne\s+(?:pas\s+envoyer|pas\s+publier)|nicht\s+(?:senden|löschen))/giu;
 
 const DESTRUCTIVE_AUTH_RE =
-  /\b(?:permanently\s+delete|delete|erase|wipe|drop\s+table|factory\s+reset|format\s+drive|deploy\s+to\s+production|git\s+push|restart\s+(?:pc|computer|windows|server)|shutdown)\b|(?:ডিলিট\s+করে|মুছে\s+ফেল|প্রোডাকশনে\s+ডেপ্ল[য়য়]|পিসি\s+রিস্টার্ট\s+করো)/iu;
+  /\b(?:permanently\s+delete|delete|erase|wipe|drop\s+table|factory\s+reset|format\s+drive|deploy\s+to\s+production|git\s+push|restart\s+(?:pc|computer|windows|server)|shutdown)\b|(?:ডিলিট\s+করে|মুছে\s+ফেল|মুইছা\s+ফেল|প্রোডাকশনে\s+ডেপ্ল[য়য়]|পিসি\s+রিস্টার্ট\s+করো)/iu;
 
 const OUTBOUND_MUTATION_RE =
   /\b(?:send|publish|post\s+(?:live|publicly)|submit|upload)\b|(?:পাঠাও|পাঠান|পাঠ(?:িয়ে|িয়ে)\s+দাও|পাবলিশ\s+কর|পোস্ট\s+করে\s+দাও|আপলোড\s+কর)/iu;
 
 const EMERGENCY_STOP_RE =
-  /^(?:(?:please\s+)?(?:stop|pause|cancel|halt|freeze|abort|off|turn\s+off|kill\s*switch)|(?:এখনই\s+|এখন\s+)?(?:কাজ\s+)?(?:থামুন|থামো|বন্ধ\s+করুন|বন্ধ\s+করো|বন্ধ\s+করেন|থামেন|স্টপ|অফ\s+করো|অফ\s+করুন))(?:\s+(?:করেন|করুন|করো|এখনই|এখন|now|immediately|right\s+now|everything|all|di\s*dive|di\s*drive))*[.!?। ]*$/iu;
+  /^(?:(?:please\s+)?(?:stop|pause|cancel|halt|freeze|abort|off|turn\s+off|kill\s*switch|thamo|bondho\s+koro|off\s+koro)|(?:এখনই\s+|এখন\s+)?(?:কাজ\s+)?(?:থামুন|থামো|বন্ধ\s+(?:করুন|করো|করেন|কইরা\s+দাও)|থামেন|স্টপ|অফ\s+(?:করো|করুন|কইরা\s+দাও)))(?:\s+(?:করেন|করুন|করো|এখনই|এখন|now|immediately|right\s+now|everything|all|di\s*dive|di\s*drive))*[.!?। ]*$/iu;
 
 function extractQuotedLiterals(text) {
   const out = [];
@@ -1087,7 +1087,9 @@ function compileOrchestratorPrompt({
           semantic: (contract.retrievedMemories || []).filter((m) => m.tier === 'semantic'),
           procedural: (contract.retrievedMemories || []).filter((m) => m.tier === 'procedural'),
           lessons: (contract.retrievedMemories || []).filter((m) => m.tier === 'lessons'),
-          episodic: (contract.retrievedMemories || []).filter((m) => m.tier === 'episodic')
+          episodic: (contract.retrievedMemories || []).filter((m) => m.tier === 'episodic'),
+          recoveryLessons: (contract.retrievedMemories || []).filter((m) => m.tier === 'recoveryLessons'),
+          skills: (contract.retrievedMemories || []).filter((m) => m.tier === 'skills')
         });
         if (memBlock) contractLines.push(memBlock);
         cognitiveContractBlock = contractLines.join('\n');

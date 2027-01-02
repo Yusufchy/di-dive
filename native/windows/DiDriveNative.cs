@@ -995,9 +995,13 @@ namespace DiDriveNative
 
     internal class AnnotationShape
     {
-        public string Kind; // box, ring, banner
+        public string Kind; // box, ring, banner, arrow, callout, spotlight
         public int X;
         public int Y;
+        public int FromX;
+        public int FromY;
+        public int ToX;
+        public int ToY;
         public int Width;
         public int Height;
         public string Label;
@@ -1364,6 +1368,66 @@ namespace DiDriveNative
                         if (!string.IsNullOrEmpty(s.Label))
                         {
                             DrawTag(g, labelFont, s.Label, rx + rad + 6, ry - 12, s.Color);
+                        }
+                    }
+                    else if (s.Kind == "arrow")
+                    {
+                        int fx = (s.FromX != 0 || s.FromY != 0 ? s.FromX : Math.Max(0, s.X - 70)) - vx;
+                        int fy = (s.FromX != 0 || s.FromY != 0 ? s.FromY : Math.Max(0, s.Y - 50)) - vy;
+                        int tx = (s.ToX != 0 || s.ToY != 0 ? s.ToX : s.X) - vx;
+                        int ty = (s.ToX != 0 || s.ToY != 0 ? s.ToY : s.Y) - vy;
+                        using (Pen outline = new Pen(Color.FromArgb(255, 15, 23, 42), 6.0f))
+                        using (Pen shaft = new Pen(s.Color, 3.2f))
+                        using (SolidBrush headBrush = new SolidBrush(s.Color))
+                        {
+                            outline.StartCap = LineCap.Round;
+                            outline.EndCap = LineCap.Round;
+                            shaft.StartCap = LineCap.Round;
+                            shaft.EndCap = LineCap.Round;
+                            g.DrawLine(outline, fx, fy, tx, ty);
+                            g.DrawLine(shaft, fx, fy, tx, ty);
+                            double angle = Math.Atan2(ty - fy, tx - fx);
+                            double headLen = 15.0;
+                            PointF p1 = new PointF(tx, ty);
+                            PointF p2 = new PointF((float)(tx - headLen * Math.Cos(angle - Math.PI / 6.0)), (float)(ty - headLen * Math.Sin(angle - Math.PI / 6.0)));
+                            PointF p3 = new PointF((float)(tx - headLen * Math.Cos(angle + Math.PI / 6.0)), (float)(ty - headLen * Math.Sin(angle + Math.PI / 6.0)));
+                            g.FillPolygon(headBrush, new PointF[] { p1, p2, p3 });
+                        }
+                        if (!string.IsNullOrEmpty(s.Label))
+                        {
+                            DrawTag(g, labelFont, s.Label, fx, Math.Max(4, fy - 26), s.Color);
+                        }
+                    }
+                    else if (s.Kind == "callout")
+                    {
+                        string text = string.IsNullOrEmpty(s.Label) ? "DI Dive" : s.Label;
+                        int boxX = rx + 18;
+                        int boxY = Math.Max(8, ry - 18);
+                        using (Pen pinPen = new Pen(s.Color, 2.5f))
+                        using (SolidBrush dotBrush = new SolidBrush(s.Color))
+                        {
+                            g.FillEllipse(dotBrush, rx - 5, ry - 5, 10, 10);
+                            g.DrawLine(pinPen, rx + 4, ry, boxX, boxY + 12);
+                        }
+                        DrawTag(g, labelFont, text, boxX, boxY, s.Color);
+                    }
+                    else if (s.Kind == "spotlight")
+                    {
+                        int w = Math.Max(24, s.Width);
+                        int h = Math.Max(24, s.Height);
+                        using (GraphicsPath outer = CreateRoundedRect(rx - 4, ry - 4, w + 8, h + 8, 10))
+                        using (GraphicsPath inner = CreateRoundedRect(rx, ry, w, h, 8))
+                        using (Pen halo = new Pen(Color.FromArgb(255, 15, 23, 42), 5.5f))
+                        using (Pen glow = new Pen(s.Color, 3.0f))
+                        using (Pen crisp = new Pen(Color.White, 1.4f))
+                        {
+                            g.DrawPath(halo, outer);
+                            g.DrawPath(glow, outer);
+                            g.DrawPath(crisp, inner);
+                        }
+                        if (!string.IsNullOrEmpty(s.Label))
+                        {
+                            DrawTag(g, labelFont, s.Label, rx, Math.Max(4, ry - 30), s.Color);
                         }
                     }
                     else
@@ -10676,13 +10740,17 @@ namespace DiDriveNative
                     });
                 }
             }
-            else if (p.ContainsKey("x") && p.ContainsKey("y"))
+            else if (p.ContainsKey("x") && p.ContainsKey("y") || (p.ContainsKey("fromX") && p.ContainsKey("toX")))
             {
                 shapes.Add(new AnnotationShape
                 {
-                    Kind = GetStr(p, "kind", "ring"),
-                    X = GetInt(p, "x", 0),
-                    Y = GetInt(p, "y", 0),
+                    Kind = GetStr(p, "kind", p.ContainsKey("fromX") ? "arrow" : "ring"),
+                    X = GetInt(p, "x", GetInt(p, "toX", 0)),
+                    Y = GetInt(p, "y", GetInt(p, "toY", 0)),
+                    FromX = GetInt(p, "fromX", 0),
+                    FromY = GetInt(p, "fromY", 0),
+                    ToX = GetInt(p, "toX", 0),
+                    ToY = GetInt(p, "toY", 0),
                     Width = GetInt(p, "width", 48),
                     Height = GetInt(p, "height", 48),
                     Label = GetStr(p, "label", ""),
@@ -10690,9 +10758,35 @@ namespace DiDriveNative
                 });
             }
 
+            if (p.ContainsKey("shapes") && p["shapes"] is ArrayList)
+            {
+                ArrayList rawShapes = (ArrayList)p["shapes"];
+                int limit = Math.Min(16, rawShapes.Count);
+                for (int i = 0; i < limit; i++)
+                {
+                    Dictionary<string, object> sh = rawShapes[i] as Dictionary<string, object>;
+                    if (sh == null) continue;
+                    string shKind = GetStr(sh, "kind", "ring");
+                    shapes.Add(new AnnotationShape
+                    {
+                        Kind = shKind,
+                        X = GetInt(sh, "x", GetInt(sh, "toX", 0)),
+                        Y = GetInt(sh, "y", GetInt(sh, "toY", 0)),
+                        FromX = GetInt(sh, "fromX", 0),
+                        FromY = GetInt(sh, "fromY", 0),
+                        ToX = GetInt(sh, "toX", 0),
+                        ToY = GetInt(sh, "toY", 0),
+                        Width = GetInt(sh, "width", 48),
+                        Height = GetInt(sh, "height", 48),
+                        Label = GetStr(sh, "label", ""),
+                        Color = Color.FromArgb(255, 34, 211, 238)
+                    });
+                }
+            }
+
             if (shapes.Count == 0)
             {
-                shapes.Add(new AnnotationShape { Kind = "banner", Label = "DI Drive Overlay Active", Color = Color.FromArgb(255, 34, 211, 238) });
+                shapes.Add(new AnnotationShape { Kind = "banner", Label = "DI Dive Overlay Active", Color = Color.FromArgb(255, 34, 211, 238) });
             }
 
             _overlayForm.Invoke(new Action(delegate { _overlayForm.ShowAnnotations(shapes, durationMs); }));

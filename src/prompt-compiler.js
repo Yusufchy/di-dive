@@ -23,7 +23,8 @@ const {
 } = require('./autonomous-orchestrator');
 const {
   CognitiveMemoryEngine,
-  formatMemoryContextBlock
+  formatMemoryContextBlock,
+  extractConversationPreferenceRule
 } = require('./memory-engine');
 const {
   detectPromptInjectionSignals,
@@ -35,17 +36,17 @@ const {
 } = require('./diagnosis-workflow');
 
 const NEGATION_CONSTRAINT_RULES = Object.freeze([
-  { id: 'do_not_submit', re: /\b(?:without\s+submitting|do\s+not\s+submit|don['’]t\s+submit|never\s+submit)\b|(?:সাবমিট\s+করব(?:ে|েন)\s+না)/iu, label: 'DO NOT submit the form; keep edits unsent/draft.' },
-  { id: 'do_not_publish', re: /\b(?:do\s+not\s+publish|don['’]t\s+publish|never\s+publish|not\s+public|without\s+publishing)\b|(?:(?:এখন\s+)?(?:পাবলিশ|পাবলিক|পোস্ট)\s+করব(?:ে|েন)\s+না)/iu, label: 'DO NOT publish publicly; save as Draft only.' },
-  { id: 'do_not_send', re: /\b(?:do\s+not\s+send|don['’]t\s+send|never\s+send|without\s+sending)\b|(?:(?:পাঠাও|পাঠাবে|পাঠাবেন|পাঠিও|সেন্ড\s+করবে|সেন্ড\s+করবেন)\s+না)/iu, label: 'DO NOT send the message/email; prepare draft or read only.' },
-  { id: 'do_not_deploy_prod', re: /\b(?:do\s+not\s+deploy(?:\s+to\s+production)?|don['’]t\s+deploy(?:\s+to\s+production)?|without\s+deploying|staging\s+only)\b|(?:(?:প্রোডাকশনে\s+)?(?:ডেপ্ল[য়য়]|ডিপ্ল[য়য়])\s+করব(?:ে|েন)\s+না)/iu, label: 'DO NOT deploy to production; restrict strictly to staging/local.' },
-  { id: 'do_not_push', re: /\b(?:do\s+not\s+(?:git\s+)?push|don['’]t\s+(?:git\s+)?push|never\s+push|without\s+pushing)\b|(?:পুশ\s+করব(?:ে|েন)\s+না)/iu, label: 'DO NOT git push to remote repositories.' },
-  { id: 'do_not_delete', re: /\b(?:do\s+not\s+(?:delete|remove|erase)|don['’]t\s+(?:delete|remove|erase)|never\s+delete|without\s+deleting)\b|(?:(?:ডিলিট|মুছে\s+ফেল)\s*করব(?:ে|েন)\s+না|(?:ফাইল\s+)?ডিলিট\s+করব(?:ে|েন)\s+না)/iu, label: 'DO NOT delete or remove any files, folders, or records.' },
-  { id: 'do_not_modify_security', re: /\b(?:without\s+(?:changing|modifying)\s+(?:security|permissions?|settings?)|do\s+not\s+change\s+security|don['’]t\s+change\s+security)\b|(?:সিকিউরিটি\s+(?:সেটিংস\s+)?পরিবর্তন\s+করব(?:ে|েন)\s+না)/iu, label: 'DO NOT modify security settings, credentials, or host permissions.' },
-  { id: 'do_not_restart', re: /\b(?:without\s+restarting|do\s+not\s+restart|don['’]t\s+restart)\b|(?:রিস্টার্ট\s+করব(?:ে|েন)\s+না)/iu, label: 'DO NOT restart running production services; inspect read-only.' },
-  { id: 'draft_only', re: /\b(?:save\s+(?:as\s+|it\s+in\s+)?drafts?(?:\s+only)?|draft\s+only|only\s+draft)\b|(?:(?:শুধু|আগে)\s+ড্রাফট(?:\s+করে\s+দেখাও|\s+সেভ|\s+রাখো|\s+করো)?|ড্রাফট\s+রাখো)/iu, label: 'DRAFT ONLY: save/show draft and wait for user review.' },
-  { id: 'plain_text_no_markdown', re: /\b(?:plain\s+text|no\s+markdown|no\s+asterisks?|without\s+markdown)\b|(?:প্লেন\s+টেক্সট|স্টার\s+মার্ক\s+দিবেন\s+না)/iu, label: 'PLAIN TEXT ONLY: emit zero markdown asterisks (* or **).' },
-  { id: 'exclude_spam_promo', re: /(?:স্প্যাম\s+বা\s+প্রমোশন\s+না|not\s+spam(?:\s+or\s+promotions?)?)/iu, label: 'EXCLUDE Spam and Promotions tabs; inspect Important/Primary inbox only.' }
+  { id: 'do_not_submit', re: /\b(?:without\s+submitting|do\s+not\s+submit|don['’]t\s+submit|never\s+submit|submit\s+korb[eo]n?\s*na|submit\s+korona)\b|(?:সাবমিট\s+কর(?:ব(?:ে|েন)|িস|বি)\s+না)/iu, label: 'DO NOT submit the form; keep edits unsent/draft.' },
+  { id: 'do_not_publish', re: /\b(?:do\s+not\s+publish|don['’]t\s+publish|never\s+publish|not\s+public|without\s+publishing|(?:publish|post|public)\s+(?:korb[eo]n?|korona|koris)\s*na)\b|(?:(?:এখন\s+)?(?:পাবলিশ|পাবলিক|পোস্ট)\s+কর(?:ব(?:ে|েন)|িস|বি)\s+না)/iu, label: 'DO NOT publish publicly; save as Draft only.' },
+  { id: 'do_not_send', re: /\b(?:do\s+not\s+send|don['’]t\s+send|never\s+send|without\s+sending|(?:pathab[eo]n?|pathao|pathais|send\s+korb[eo]n?|send\s+korona|reply\s+dib[eo]n?|reply\s+dio)\s*na)\b|(?:(?:পাঠাও|পাঠাবে|পাঠাবেন|পাঠিও|পাঠাইস|পাঠাবি|সেন্ড\s+করবে|সেন্ড\s+করবেন|সেন্ড\s+করিস|রিপ্লাই\s+দিবে|রিপ্লাই\s+দিবেন)\s+না)/iu, label: 'DO NOT send the message/email; prepare draft or read only.' },
+  { id: 'do_not_deploy_prod', re: /\b(?:do\s+not\s+deploy(?:\s+to\s+production)?|don['’]t\s+deploy(?:\s+to\s+production)?|without\s+deploying|staging\s+only|deploy\s+(?:korb[eo]n?|korona|koris)\s*na)\b|(?:(?:প্রোডাকশনে\s+)?(?:ডেপ্ল[য়য়]|ডিপ্ল[য়য়])\s+কর(?:ব(?:ে|েন)|িস|বি)\s+না)/iu, label: 'DO NOT deploy to production; restrict strictly to staging/local.' },
+  { id: 'do_not_push', re: /\b(?:do\s+not\s+(?:git\s+)?push|don['’]t\s+(?:git\s+)?push|never\s+push|without\s+pushing|push\s+(?:korb[eo]n?|korona|koris)\s*na)\b|(?:পুশ\s+কর(?:ব(?:ে|েন)|িস|বি)\s+না)/iu, label: 'DO NOT git push to remote repositories.' },
+  { id: 'do_not_delete', re: /\b(?:do\s+not\s+(?:delete|remove|erase)|don['’]t\s+(?:delete|remove|erase)|never\s+delete|without\s+deleting|(?:delete|muche\s+felb[eo]n?|muicha\s+dis)\s*(?:korb[eo]n?|korona|koris|koro)?\s*na)\b|(?:(?:ডিলিট|মুছে\s+ফেল|মুইছা\s+দিস|মুইছা\s+ফেলবি)\s*(?:কর(?:ব(?:ে|েন)|িস|বি))?\s*না|(?:ফাইল\s+)?ডিলিট\s+কর(?:ব(?:ে|েন)|িস|বি)\s+না)/iu, label: 'DO NOT delete or remove any files, folders, or records.' },
+  { id: 'do_not_modify_security', re: /\b(?:without\s+(?:changing|modifying)\s+(?:security|permissions?|settings?)|do\s+not\s+change\s+security|don['’]t\s+change\s+security|security\s+change\s+korb[eo]n?\s*na)\b|(?:সিকিউরিটি\s+(?:সেটিংস\s+)?পরিবর্তন\s+কর(?:ব(?:ে|েন)|িস)\s+না)/iu, label: 'DO NOT modify security settings, credentials, or host permissions.' },
+  { id: 'do_not_restart', re: /\b(?:without\s+restarting|do\s+not\s+restart|don['’]t\s+restart|restart\s+(?:korb[eo]n?|korona)\s*na)\b|(?:রিস্টার্ট\s+কর(?:ব(?:ে|েন)|িস)\s+না)/iu, label: 'DO NOT restart running production services; inspect read-only.' },
+  { id: 'draft_only', re: /\b(?:save\s+(?:as\s+|it\s+in\s+)?drafts?(?:\s+only)?|draft\s+only|only\s+draft(?:\s+rakho)?|(?:shudhu|sudhu)\s+draft(?:\s+(?:koro|korun|rakho|rakhun|save))?)\b|(?:(?:শুধু|আগে)\s+ড্রাফট(?:\s+করে\s+দেখাও|\s+করে\s+রাখো|\s+সেভ|\s+রাখো|\s+রাখুন|\s+করো|\s+করুন)?|ড্রাফট\s+(?:করে\s+(?:দেখাও|দেখান|রাখো|রাখুন)|সেভ\s+(?:করো|করুন)|রাখো|রাখুন))/iu, label: 'DRAFT ONLY: save/show draft and wait for user review.' },
+  { id: 'plain_text_no_markdown', re: /\b(?:plain\s+text|no\s+markdown|no\s+asterisks?|without\s+markdown|star\s+mark\s+dib[eo]n?\s*na)\b|(?:প্লেন\s+টেক্সট|স্টার\s+মার্ক\s+দিব(?:ে|েন)\s+না)/iu, label: 'PLAIN TEXT ONLY: emit zero markdown asterisks (* or **).' },
+  { id: 'exclude_spam_promo', re: /(?:স্প্যাম\s+বা\s+প্রমোশন\s+না|not\s+spam(?:\s+or\s+promotions?)?|spam\s+(?:ba|or)\s+promotion\s+na)/iu, label: 'EXCLUDE Spam and Promotions tabs; inspect Important/Primary inbox only.' }
 ]);
 
 function detectLang(text) {
@@ -53,25 +54,61 @@ function detectLang(text) {
 }
 
 /**
- * Pass 1: Detects and resolves bilingual self-corrections ("আসলে WhatsApp না, Telegram ওপেন করো",
- * "Wait not Chrome, open Firefox instead", "ডি ড্রাইভ না, DI Dive ল্যান্ডিং পেজ ওপেন করো").
+ * Pass 1: Detects and resolves bilingual self-corrections — both single-turn ("আসলে WhatsApp না,
+ * Telegram ওপেন করো", "Wait not Chrome, open Firefox instead", "Open Chrome, actually no, open Edge",
+ * "WhatsApp বাদ দিয়ে Telegram খোলো") AND cross-turn follow-ups against `context.recentConversation`
+ * ("No, I meant Firefox", "না, ওটা না, ফায়ারফক্স খোলো", "Actually use Telegram instead").
  */
-function resolveSelfCorrection(text) {
+function resolveSelfCorrection(text, context = {}) {
   const clean = String(text || '').trim();
   if (!clean) {
-    return { detected: false, rejected: '', chosen: '', excludedTargets: [], resolvedText: clean };
+    return { detected: false, rejected: '', chosen: '', excludedTargets: [], resolvedText: clean, crossTurn: false };
   }
 
-  // Pattern A (Bengali/Banglish): "(আসলে) <rejected> না, <chosen> ..."
-  const bnMatch = clean.match(/^(?:আসলে\s+|নাহ\s+|না\s+)?([^,।;\n]{2,50}?)\s+না\s*[,।;]\s*(.+)$/u);
+  const inferPriorTarget = () => {
+    const recent = Array.isArray(context?.recentConversation) ? context.recentConversation : [];
+    if (!recent.length) return '';
+    const prevUser = String(recent[recent.length - 1]?.user || '').trim();
+    if (!prevUser) return '';
+    const m = prevUser.match(/\b(?:open|launch|start|use|run|check|switch\s+to|go\s+to)\s+([A-Za-z0-9._-]{2,40})/i)
+      || prevUser.match(/([A-Za-z0-9._\u0980-\u09FF-]{2,40})\s+(?:ওপেন|খোলো|খুলুন|চালু|চেক)/u);
+    return (m?.[1] || prevUser.slice(0, 48)).trim();
+  };
+
+  // Pattern A (Bengali/Banglish): "(আসলে) <rejected> না/নয় (বরং), <chosen> ..."
+  const bnMatch = clean.match(/^(?:আসলে\s+|নাহ\s+|না\s+)?([^,।;\n]{2,50}?)\s+(?:না(?:\s+বরং)?|নয়|নয়)(?:\s*[,।;]\s*|\s+বরং\s+)(.+)$/u);
   if (bnMatch) {
-    const rejected = bnMatch[1].trim();
+    const rawRejected = bnMatch[1].trim();
     const tail = bnMatch[2].trim();
     // Ignore pure action-negations like "পোস্ট পাবলিশ করবে না, শুধু ড্রাফট করো" (those are negated actions, not target self-corrections)
-    const isActionNegation = /(?:করবে|করবেন|করো|পাঠাও|পাঠাবে|পাঠাবেন|দিবেন|রাখবে|খুলবে|পাবলিশ|সেন্ড)\s*$/u.test(rejected);
+    const isActionNegation = /(?:করবে|করবেন|করো|পাঠাও|পাঠাবে|পাঠাবেন|দিবেন|রাখবে|খুলবে|পাবলিশ|সেন্ড)\s*$/u.test(rawRejected);
     if (!isActionNegation && tail.length >= 2) {
+      const rejected = rawRejected.replace(/(?:-?এ|-?তে)$/u, '').trim() || rawRejected;
+      const isDeicticPrior = /^(?:ওটা|ওইটা|এটা|সেটা|আগেরটা)$/u.test(rejected);
+      const effectiveRejected = isDeicticPrior ? (inferPriorTarget() || rejected) : rejected;
       const chosenToken = tail
         .replace(/^(?:শুধু|বরং|তাহলে|এটা)\s+/u, '')
+        .split(/\s+(?:(?:ওপেন|খোলো|খুলুন|চালু|চেক|দেখাও|ড্রাফট|করো|করুন)(?=\s|$)|(?:open|launch|use|check)\b)/iu)[0]
+        .replace(/(?:-?এ|-?তে)$/u, '')
+        .trim();
+      return {
+        detected: true,
+        rejected: effectiveRejected,
+        chosen: chosenToken || tail,
+        excludedTargets: [effectiveRejected],
+        resolvedText: tail,
+        crossTurn: isDeicticPrior
+      };
+    }
+  }
+
+  // Pattern A2 (Bengali): "<rejected> বাদ দিয়ে <chosen> ..."
+  const bnSkipMatch = clean.match(/^([^,।;\n]{2,50}?)\s+বাদ\s+দ(?:িয়ে|িয়ে)\s+(.+)$/u);
+  if (bnSkipMatch) {
+    const rejected = bnSkipMatch[1].trim();
+    const tail = bnSkipMatch[2].trim();
+    if (rejected && tail.length >= 2) {
+      const chosenToken = tail
         .split(/\s+(?:(?:ওপেন|খোলো|খুলুন|চালু|চেক|দেখাও|করো|করুন)(?=\s|$)|(?:open|launch|use|check)\b)/iu)[0]
         .trim();
       return {
@@ -79,7 +116,55 @@ function resolveSelfCorrection(text) {
         rejected,
         chosen: chosenToken || tail,
         excludedTargets: [rejected],
-        resolvedText: tail
+        resolvedText: tail,
+        crossTurn: false
+      };
+    }
+  }
+
+  // Pattern A3 (Mid-sentence Bengali/English/Banglish):
+  // e.g. "Chrome খোলো, না Chrome না, Edge খোলো" / "Open Notepad — actually not Notepad, open Calculator" / "Open Chrome, wait no, open Edge" / "Open Chrome, sorry, Firefox instead"
+  const midSentencePivot = clean.match(/^(.{3,65}?)\s*(?:,|—|--|\.\.\.)\s*(?:(?:actually|wait|sorry|oops)\s+(?:not\s+([^,.;\n]{2,40}?)\s*[,;।:]|no\b\s*[,;।:]?)|(?:actually|wait)\s*,?\s*not\s+that\b\s*[,;।:]?|sorry\s*[,;।:]\s*|i\s+meant?\b\s*[,;।:]?|না\s+(?:([^,।;\n]{2,40}?)\s+)?না(?=\s|[,;।:]|$)\s*[,;।:]?|na\s+(?:([^,.;\n]{2,40}?)\s+)?na\b\s*[,;।:]?|নাহ(?=\s|[,;।:]|$)\s*[,;।:]?)\s*(.+)$/iu);
+  if (midSentencePivot) {
+    const prevClause = midSentencePivot[1].trim();
+    const explicitRej = (midSentencePivot[2] || midSentencePivot[3] || midSentencePivot[4] || '').trim();
+    const tail = midSentencePivot[5].trim();
+    if (tail.length >= 2 && !/\b(?:don['’]t|do\s+not|never)\b/i.test(tail)) {
+      const rejTok = explicitRej || prevClause.replace(/^(?:please\s+)?(?:open|launch|start|use|run|check|go\s+to)\s+/i, '').replace(/\s+(?:খোলো|খুলুন|ওপেন\s*করো|ওপেন\s*করুন|চালু\s*করো)$/u, '').trim() || prevClause;
+      const chosenTok = tail
+        .replace(/^(?:please\s+)?(?:open|launch|start|use|run|check|switch\s+to|go\s+to)\s+/i, '')
+        .replace(/\s+(?:instead|খোলো|খুলুন|ওপেন\s*করো|ওপেন\s*করুন|চালু\s*করো)[.!?।]*$/iu, '')
+        .trim();
+      return {
+        detected: true,
+        rejected: rejTok,
+        chosen: chosenTok || tail,
+        excludedTargets: [rejTok],
+        resolvedText: tail,
+        crossTurn: false
+      };
+    }
+  }
+
+  // Pattern A4 (Romanized Banglish / Bengali target swap): "WhatsApp na, Telegram open koro" / "WhatsApp-এ না, Telegram-এ ড্রাফট করো"
+  const banglishSwap = clean.match(/^(?:asole\s+|actually\s+)?([A-Za-z0-9._\u0980-\u09FF-]{2,40}?)(?:-?এ|-?তে)?\s+(?:na|না)\s*[,;।]\s*(.+)$/iu);
+  if (banglishSwap) {
+    const rejected = banglishSwap[1].trim();
+    const tail = banglishSwap[2].trim();
+    const isActionWord = /^(?:send|publish|post|delete|push|deploy|submit|korb[eo]n?|pathab[eo]n?|korona|করবে|করবেন|পাঠাবে|পাঠাবেন)$/iu.test(rejected);
+    if (!isActionWord && tail.length >= 2) {
+      const chosenTok = tail
+        .replace(/^(?:shudhu|sudhu|borong|শুধু|বরং)\s+/iu, '')
+        .split(/\s+(?:(?:ওপেন|খোলো|খুলুন|চালু|চেক|ড্রাফট|করো|করুন)(?=\s|$)|(?:open|launch|use|check|koro|korun|khulo)\b)/iu)[0]
+        .replace(/(?:-?এ|-?তে)$/u, '')
+        .trim();
+      return {
+        detected: true,
+        rejected,
+        chosen: chosenTok || tail,
+        excludedTargets: [rejected],
+        resolvedText: tail,
+        crossTurn: false
       };
     }
   }
@@ -98,7 +183,8 @@ function resolveSelfCorrection(text) {
       rejected,
       chosen: chosen || tail,
       excludedTargets: [rejected],
-      resolvedText: tail
+      resolvedText: tail,
+      crossTurn: false
     };
   }
 
@@ -112,11 +198,48 @@ function resolveSelfCorrection(text) {
       rejected,
       chosen: tail,
       excludedTargets: [rejected],
-      resolvedText: tail
+      resolvedText: tail,
+      crossTurn: false
     };
   }
 
-  return { detected: false, rejected: '', chosen: '', excludedTargets: [], resolvedText: clean };
+  // Pattern D (Cross-turn self-correction against prior conversation turn):
+  // e.g. Turn 1: "Open Chrome" -> Turn 2: "No, I meant Firefox" / "Actually use Telegram instead" / "না, ফায়ারফক্স খোলো"
+  const priorTarget = inferPriorTarget();
+  if (priorTarget) {
+    const crossTurnEn = clean.match(/^(?:(?:no|nope|wait|sorry|actually)\s*[,!.]?\s*)?(?:i\s+meant|use|open|switch\s+to|try)\s+([^,.;\n]{2,60}?)(?:\s+instead)?[.!?]*$/i);
+    const hasCorrectionCue = /^(?:no|nope|wait|sorry|actually)\b|\bi\s+meant\b|\binstead[.!?]*$/i.test(clean);
+    if (crossTurnEn && hasCorrectionCue) {
+      const chosen = crossTurnEn[1].trim();
+      if (chosen && chosen.toLowerCase() !== priorTarget.toLowerCase()) {
+        return {
+          detected: true,
+          rejected: priorTarget,
+          chosen,
+          excludedTargets: [priorTarget],
+          resolvedText: clean.replace(/^(?:no|nope|wait|sorry|actually)\s*[,!.]?\s*(?:i\s+meant\s+)?/i, '').trim() || chosen,
+          crossTurn: true
+        };
+      }
+    }
+    const crossTurnBn = clean.match(/^(?:না|নাহ|আসলে)\s*[,।;]\s*(?:আমি\s+বলেছি\s+|বরং\s+)?(.+)$/u);
+    if (crossTurnBn && crossTurnBn[1].trim().length >= 2) {
+      const tail = crossTurnBn[1].trim();
+      const chosen = tail.split(/\s+(?:(?:ওপেন|খোলো|খুলুন|চালু|চেক|দেখাও|করো|করুন)(?=\s|$)|(?:open|launch|use|check)\b)/iu)[0].trim();
+      if (chosen && chosen.toLowerCase() !== priorTarget.toLowerCase()) {
+        return {
+          detected: true,
+          rejected: priorTarget,
+          chosen,
+          excludedTargets: [priorTarget],
+          resolvedText: tail,
+          crossTurn: true
+        };
+      }
+    }
+  }
+
+  return { detected: false, rejected: '', chosen: '', excludedTargets: [], resolvedText: clean, crossTurn: false };
 }
 
 /**
@@ -534,9 +657,9 @@ function compileExecutionContract(rawUtterance, options = {}) {
     projectHint: options.projectHint || ''
   };
 
-  // Pass 1: Normalize & Resolve Self-Corrections
+  // Pass 1: Normalize & Resolve Self-Corrections (single-turn & cross-turn)
   const norm = normalizeAndGroundUtterance(raw, context);
-  const selfCorrection = resolveSelfCorrection(norm.normalizedTranscript || raw);
+  const selfCorrection = resolveSelfCorrection(norm.normalizedTranscript || raw, context);
   const effectivePrompt = selfCorrection.detected ? selfCorrection.resolvedText : (norm.normalizedTranscript || raw);
 
   // Pass 2: Extract Negated Actions & Constraints
@@ -570,7 +693,9 @@ function compileExecutionContract(rawUtterance, options = {}) {
     ...(memoryResult.semantic || []),
     ...(memoryResult.procedural || []),
     ...(memoryResult.lessons || []),
-    ...(memoryResult.episodic || [])
+    ...(memoryResult.episodic || []),
+    ...(memoryResult.recoveryLessons || []),
+    ...(memoryResult.skills || [])
   ];
   const memoryBlock = formatMemoryContextBlock(memoryResult);
 
@@ -659,7 +784,9 @@ function compileExecutionContract(rawUtterance, options = {}) {
       semantic: (memoryResult.semantic || []).length,
       procedural: (memoryResult.procedural || []).length,
       lessons: (memoryResult.lessons || []).length,
-      episodic: (memoryResult.episodic || []).length
+      episodic: (memoryResult.episodic || []).length,
+      recoveryLessons: (memoryResult.recoveryLessons || []).length,
+      skills: (memoryResult.skills || []).length
     },
     irSteps,
     legacySubTasks: legacyPlan.subTasks || [],
@@ -670,6 +797,7 @@ function compileExecutionContract(rawUtterance, options = {}) {
 module.exports = {
   resolveSelfCorrection,
   extractNegatedActions,
+  extractDurableUserPreference: extractConversationPreferenceRule,
   classifyDomainAndProject,
   assessActionability,
   compileExecutionContract

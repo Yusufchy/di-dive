@@ -61,7 +61,7 @@ function classifyProblemReport(rawText) {
   }
 
   const problemSignalRe =
-    /(?:\b(?:problem|issue|bug|error|fail(?:ed|ing|s)?|broken|crash(?:ed|ing|es)?|freeze|frozen|hang(?:ing|s)?|stuck|slow|not\s+working|doesn['’]t\s+work|won['’]t\s+(?:open|start|load|connect)|why\s+(?:is|does|did)|diagnos(?:e|is)|troubleshoot|root\s+cause|temporary\s+profile|fresh\s+windows|reset\s+after\s+restart|keeps?\s+(?:restarting|resetting|disconnecting|failing))\b|(?:সমস্যা|কাজ\s+করছে\s+না|কাজ\s+করে\s+না|কাজ\s+করতেছে\s+না|ক্র্যাশ|হ্যাং|আটকে\s+আছে|কেন\s+(?:হচ্ছে|হয়|হয়েছে|হলো|নাই)|কারণ\s+(?:বের|কী|কি|খুঁজে|যাচাই)|নতুন\s*(?:\/fresh)?\s*উইন্ডোজ|রিস্টার্ট(?:ের|\s+করলে|\s+এ).*?(?:নতুন|fresh|ফিরে|ফেরে|মুছে)|প্রোফাইল\s+(?:সমস্যা|লোড|হারিয়ে)|সমस्या|काम\s+नहीं\s+कर|کام\s+نہیں\s+کر|problème|problema|fehler))/iu;
+    /(?:\b(?:problem|issue|bug|error|fail(?:ed|ing|s)?|broken|crash(?:ed|ing|es)?|freeze|frozen|hang(?:ing|s)?|stuck|slow|not\s+working|doesn['’]t\s+work|won['’]t\s+(?:open|start|load|connect)|why\s+(?:is|does|did)|diagnos(?:e|is)|troubleshoot|root\s+cause|temporary\s+profile|fresh\s+windows|reset\s+after\s+restart|keeps?\s+(?:restarting|resetting|disconnecting|failing)|permission\s+denied|access\s+denied|file\s+not\s+found|no\s+space\s+left|disk\s+full)\b|(?:সমস্যা|কাজ\s+করছে\s+না|কাজ\s+করে\s+না|কাজ\s+করতেছে\s+না|ক্র্যাশ|হ্যাং|আটকে\s+আছে|পারমিশন\s+(?:নাই|নেই|ডিনাইড)|কেন\s+(?:হচ্ছে|হয়|হয়েছে|হলো|নাই)|কারণ\s+(?:বের|কী|কি|খুঁজে|যাচাই)|নতুন\s*(?:\/fresh)?\s*উইন্ডোজ|রিস্টার্ট(?:ের|\s+করলে|\s+এ).*?(?:নতুন|fresh|ফিরে|ফেরে|মুছে)|প্রোফাইল\s+(?:সমস্যা|লোড|হারিয়ে)|সমस्या|काम\s+नहीं\s+कर|کام\s+نہیں\s+کر|problème|problema|fehler))/iu;
 
   const isProblemReport = problemSignalRe.test(s);
   if (!isProblemReport) {
@@ -813,7 +813,7 @@ class HostContextStore {
       return { resolved: false, mergedPrompt: cleanReply, pending: null };
     }
     // If the user explicitly cancelled or asked to stop, clear pending clarification without merging!
-    if (/^(?:cancel|never\s*mind|forget\s+it|stop|বাতিল|থাক|দরকার\s+নেই|থামো|বন্ধ\s+কর)/iu.test(cleanReply)) {
+    if (/^(?:cancel|never\s*mind|forget\s+it|stop|bad\s+dao|baad\s+dao|বাতিল|বাদ\s*(?:দাও|দিন|দে)|থাক|দরকার\s+(?:নেই|নাই)|থামো|বন্ধ\s+কর)/iu.test(cleanReply)) {
       this.clearPendingClarification(hostId);
       return { resolved: false, cancelled: true, mergedPrompt: cleanReply, pending };
     }

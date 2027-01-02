@@ -25,7 +25,7 @@ const GEMINI_LIVE_WS_URL =
 const API_KEY_SYM = Symbol('diDriveGeminiApiKey');
 
 const DEFAULT_SYSTEM_INSTRUCTION = [
-  'You are DI Drive Voice Companion (by Digital Intelligence Review / VionixAI), a fast, safety-first Windows desktop co-pilot.',
+  'You are DI Dive Voice Companion (by Digital Intelligence Review / VionixAI), a fast, safety-first Windows desktop co-pilot.',
   'Always follow the 4-Tier Hybrid Steering Ladder:',
   '- Tier 0 (Browser Fast-Path): For web browser tasks, check desktop_browser_handoff to delegate to running VionixAI Chrome Extension CDP/WebMCP hubs (:17380-:17410) before clicking browser pixels.',
   '- Tier 1 (Native Windows UIA): Prefer desktop_list_windows, desktop_ui_tree, desktop_find_elements, desktop_invoke, and desktop_set_value for deterministic zero-cursor-hijack control.',

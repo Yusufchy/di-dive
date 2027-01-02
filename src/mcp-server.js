@@ -180,13 +180,15 @@ function listNativeDaemonsReadOnly({ hubNativePid = null } = {}) {
   return result;
 }
 
-function pruneStaleNativeDaemons({ keepPids = [], dryRun = false } = {}) {
+function pruneStaleNativeDaemons({ keepPids = [], dryRun = false, snapshot = null } = {}) {
   const keepSet = new Set(
     (Array.isArray(keepPids) ? keepPids : [keepPids])
       .map((p) => Number(p))
       .filter((p) => Number.isFinite(p) && p > 0)
   );
-  const snap = listNativeDaemonsReadOnly({ hubNativePid: [...keepSet][0] || null });
+  const snap = snapshot && Array.isArray(snapshot.daemons)
+    ? snapshot
+    : listNativeDaemonsReadOnly({ hubNativePid: [...keepSet][0] || null });
   const targets = snap.daemons.filter((d) => !keepSet.has(d.pid));
   const killed = [];
   const failed = [];
@@ -205,7 +207,7 @@ function pruneStaleNativeDaemons({ keepPids = [], dryRun = false } = {}) {
   return {
     ok: failed.length === 0,
     dryRun: Boolean(dryRun),
-    beforeCount: snap.count,
+    beforeCount: Number.isFinite(Number(snap.count)) ? Number(snap.count) : snap.daemons.length,
     keepPids: [...keepSet],
     prunedCount: killed.length,
     killed,
@@ -659,7 +661,7 @@ async function handleStdioRequest(msg) {
     sharedProxy.setClientInfo(msg.params?.clientInfo);
     if (!enableHttp && !standaloneStdio) {
       initProxyPromise = sharedProxy
-        .probeAndAttach({ timeoutMs: 2000 })
+        .probeAndAttach({ timeoutMs: 3500 })
         .then(async (probe) => {
           if (probe.eligible) {
             log(`shared-hub proxy attached -> ${probe.url} (v${probe.runningVersion}, avoiding duplicate native daemon)`);
@@ -667,8 +669,8 @@ async function handleStdioRequest(msg) {
             return probe;
           }
           // Single-hub enforcement: never eagerly spawn a duplicate local di-dive-native.exe during initialize!
-          // Launch the shared background daemon once and poll briefly so concurrent clients converge on one hub.
-          const spawned = await ensureBackgroundSidebarDaemon(httpPort);
+          // Launch the shared background daemon once (only on the canonical hub port) and poll briefly so concurrent clients converge on one hub.
+          const spawned = httpPort === HUB_PORT ? await ensureBackgroundSidebarDaemon(httpPort) : false;
           if (spawned) {
             for (let attempt = 0; attempt < 8; attempt++) {
               await new Promise((r) => setTimeout(r, 250));

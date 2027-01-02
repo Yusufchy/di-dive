@@ -252,7 +252,9 @@ class HostSessionRouter {
   }
 
   getStatus({ forceRefresh = false, probeVersion = false, antigravityOverride = null } = {}) {
-    const hosts = this._detectAll({ forceRefresh, probeVersion, antigravityOverride });
+    const hosts = (this.enabled || forceRefresh || antigravityOverride)
+      ? this._detectAll({ forceRefresh, probeVersion, antigravityOverride })
+      : (this._cache.hosts || {});
     const detail = this.resolveActiveHostDetail({ antigravityOverride, forceRefresh: false });
     const active = detail.host;
     const voiceStatus = typeof voiceEngine.getVoiceEngineStatus === 'function'

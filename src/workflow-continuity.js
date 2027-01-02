@@ -34,11 +34,11 @@ const MAX_STORED_CHECKPOINTS = 25;
 const TRANSIENT_ERROR_RE = /\b(?:timeout|timed?\s*out|econnreset|econnrefused|epipe|stale\s*ref|window\s*not\s*ready|temporar(?:ily|y)|busy|try\s*again|transient)\b/i;
 
 const NEGATIVE_CONSTRAINT_PATTERNS = Object.freeze([
-  { id: 'no_push', re: /\b(?:don'?t|do\s+not|never|without)\s+(?:git\s+)?push\b|পুশ\s+কর(?:বেন|ো|িস)\s+না/iu, violationRe: /\bgit\s+push\b|pushed\s+to\s+origin/i, label: 'Do not push to GitHub/remote' },
-  { id: 'no_deploy', re: /\b(?:don'?t|do\s+not|never|without)\s+deploy\b|ডিপ্ল[য়য়]\s+কর(?:বেন|ো|িস)\s+না/iu, violationRe: /\bdeployed(?:\s+\w+){0,3}\s+to\s+prod|wrangler\s+deploy|vercel\s+--prod/i, label: 'Do not deploy to production' },
-  { id: 'no_reply', re: /\b(?:don'?t|do\s+not|never|without)\s+(?:send|reply|post)\b|(?:রিপ্লাই|সেন্ড|পোস্ট|পাঠা)(?:বেন|বে|দিবেন|করবেন|দিও|করো)?\s+না/iu, violationRe: /\b(?:reply\s+sent|message\s+sent|comment\s+posted|sent\s+email|clicked\s+send)\b/i, label: 'Do not send/reply/post externally' },
-  { id: 'no_delete', re: /\b(?:don'?t|do\s+not|never|without)\s+(?:delete|remove|wipe|reset)\b|(?:মুছে|ডিলিট|রিসেট)\s+(?:ফেলবেন|করবেন|করো)\s+না/iu, violationRe: /\b(?:deleted(?:\s+\w+){0,2}\s+files?|removed\s+directory|rm\s+-rf|reset\s+--hard)\b/i, label: 'Do not delete/reset' },
-  { id: 'read_only_requested', re: /\b(?:read[- ]?only|inspect\s+only|check\s+only|just\s+check|only\s+read|without\s+(?:changing|modifying|editing))\b|(?:শুধু\s*(?:[\u0980-\u09FF\w]+\s+){0,2}(?:দেখুন|দেখো|চেক|রিড)|রিড[- ]?অনলি|(?:কোনো|কিছু)\s*পরিবর্তন\s*কর(?:বেন|ো|িস)\s*না)/iu, violationRe: /\b(?:modified\s+file|wrote\s+file|submitted\s+form|clicked\s+send)\b/i, label: 'Read-only inspection requested' }
+  { id: 'no_push', re: /\b(?:don'?t|do\s+not|never|without)\s+(?:git\s+)?push\b|\bpush\s+(?:korb[eo]n?|korona|koris)\s*na\b|পুশ\s+কর(?:বেন|ো|িস|বি)\s+না/iu, violationRe: /\bgit\s+push\b|pushed\s+to\s+origin/i, label: 'Do not push to GitHub/remote' },
+  { id: 'no_deploy', re: /\b(?:don'?t|do\s+not|never|without)\s+deploy\b|\bdeploy\s+(?:korb[eo]n?|korona|koris)\s*na\b|ডিপ্ল[য়য়]\s+কর(?:বেন|ো|িস|বি)\s+না|ডেপ্ল[য়য়]\s+কর(?:বেন|ো|িস|বি)\s+না/iu, violationRe: /\bdeployed(?:\s+\w+){0,3}\s+to\s+prod|wrangler\s+deploy|vercel\s+--prod/i, label: 'Do not deploy to production' },
+  { id: 'no_reply', re: /\b(?:don'?t|do\s+not|never|without)\s+(?:send|reply|post)\b|\b(?:pathab[eo]n?|pathao|pathais|send\s+korb[eo]n?|reply\s+dib[eo]n?|post\s+korb[eo]n?)\s*na\b|(?:রিপ্লাই|সেন্ড|পোস্ট|পাঠা)(?:বেন|বে|দিবেন|করবেন|দিও|করো|ইস|বি)?\s+না/iu, violationRe: /\b(?:reply\s+sent|message\s+sent|comment\s+posted|sent\s+email|clicked\s+send)\b/i, label: 'Do not send/reply/post externally' },
+  { id: 'no_delete', re: /\b(?:don'?t|do\s+not|never|without)\s+(?:delete|remove|wipe|reset)\b|\b(?:delete|muche\s+felb[eo]n?|muicha\s+dis)\s*(?:korb[eo]n?|korona|koris|koro)?\s*na\b|(?:মুছে|মুইছা|ডিলিট|রিসেট)\s*(?:ফেলবেন|ফেলবি|করবেন|করো|করিস|দিস)?\s+না/iu, violationRe: /\b(?:deleted(?:\s+\w+){0,2}\s+files?|removed\s+directory|rm\s+-rf|reset\s+--hard)\b/i, label: 'Do not delete/reset' },
+  { id: 'read_only_requested', re: /\b(?:read[- ]?only|inspect\s+only|check\s+only|just\s+check|only\s+read|without\s+(?:changing|modifying|editing)|(?:shudhu|sudhu)\s+(?:check|dekh[eo]n?)|kono\s+change\s+korb[eo]n?\s*na)\b|(?:শুধু\s*(?:[\u0980-\u09FF\w]+\s+){0,2}(?:দেখুন|দেখো|চেক|রিড)|রিড[- ]?অনলি|(?:কোনো|কিছু)\s*পরিবর্তন\s*কর(?:বেন|ো|িস)\s*না)/iu, violationRe: /\b(?:modified\s+file|wrote\s+file|submitted\s+form|clicked\s+send)\b/i, label: 'Read-only inspection requested' }
 ]);
 
 const MUTATING_INTENT_RE =
@@ -471,7 +471,9 @@ async function runSelfReviewedWorkflow({
   requiredChecks = [],
   execute,
   remediate = null,
-  maxRemediationPasses = 1
+  maxRemediationPasses = 1,
+  memoryEngine = null,
+  tainted = false
 } = {}) {
   if (typeof execute !== 'function') {
     throw new Error('runSelfReviewedWorkflow requires an execute() function.');
@@ -522,6 +524,42 @@ async function runSelfReviewedWorkflow({
   const finalStatus = currentAudit.ok
     ? (remediationsApplied.length > 0 ? 'improved_and_verified' : 'verified')
     : (currentAudit.status === 'blocked' ? 'blocked' : 'needs_user_action');
+
+  // Feed verified self-review outcome or non-safety gap into unified CognitiveMemoryEngine (ASI06 gated)
+  if (memoryEngine && !tainted && typeof memoryEngine.distillConversationTurn === 'function') {
+    try {
+      if (currentAudit.ok) {
+        memoryEngine.distillConversationTurn({
+          rawPrompt: instruction,
+          normalizedPrompt: instruction,
+          domain: 'workflow_self_review',
+          project: 'general',
+          toolHint: 'runSelfReviewedWorkflow',
+          steps: remediationsApplied.length
+            ? remediationsApplied.map((r) => `Self-review remediation pass ${r.pass}: ${r.summary}`)
+            : ['Verified against self-review audit checks'],
+          outcome: 'verified',
+          verified: true,
+          tainted: false,
+          source: 'VERIFIED_EXECUTION'
+        });
+      } else if (currentAudit.status !== 'blocked') {
+        memoryEngine.distillConversationTurn({
+          rawPrompt: instruction,
+          normalizedPrompt: instruction,
+          domain: 'workflow_self_review',
+          project: 'general',
+          toolHint: 'runSelfReviewedWorkflow',
+          outcome: 'unverified',
+          verified: false,
+          errorCode: 'SELF_REVIEW_GAPS',
+          errorSummary: currentAudit.unresolvedItems.join('; ').slice(0, 160),
+          tainted: false,
+          source: 'VERIFIED_EXECUTION'
+        });
+      }
+    } catch (_memErr) {}
+  }
 
   return {
     ok: currentAudit.ok,
@@ -659,6 +697,70 @@ class ContinuityCheckpointStore {
     return updated;
   }
 
+  /**
+   * Explicitly resolves an `uncertain` consequential step ONLY after human inspection confirms
+   * whether the side effect already happened (`already_applied`) or did not happen (`safe_to_retry`).
+   * Fail-closed: agents can NEVER bypass this without `verifiedByHuman === true`.
+   */
+  resolveUncertainStep(checkpointId, stepId, { outcome = '', verifiedByHuman = false, note = '' } = {}) {
+    if (verifiedByHuman !== true) {
+      throw Object.assign(
+        new Error('[HUMAN_VERIFICATION_REQUIRED] Resolving an uncertain consequential checkpoint step requires explicit human verification.'),
+        { errorCode: 'HUMAN_VERIFICATION_REQUIRED' }
+      );
+    }
+    const cleanOutcome = String(outcome || '').trim().toLowerCase();
+    if (cleanOutcome !== 'already_applied' && cleanOutcome !== 'safe_to_retry') {
+      throw new Error('Parameter "outcome" must be "already_applied" or "safe_to_retry".');
+    }
+    const updated = this.updateCheckpoint(checkpointId, (cp) => {
+      const target = (cp.steps || []).find((s) => s.stepId === String(stepId || ''));
+      if (!target) {
+        throw new Error(`Step "${stepId}" not found in checkpoint "${checkpointId}".`);
+      }
+      if (target.status !== 'uncertain') {
+        throw new Error(`Step "${stepId}" is "${target.status}", not "uncertain".`);
+      }
+      const nowIso = new Date().toISOString();
+      if (cleanOutcome === 'already_applied') {
+        target.status = 'completed';
+        target.lastError = null;
+        target.evidence = safeShort(note || 'Human confirmed side effect already applied', 200);
+        target.completedAt = nowIso;
+      } else {
+        target.status = 'pending';
+        target.lastError = null;
+        target.evidence = safeShort(note || 'Human confirmed side effect did not apply; safe to retry once', 200);
+      }
+      cp.status = 'in_progress';
+      cp.haltReason = null;
+      cp.recoveryGuidance = null;
+    });
+    if (!updated) {
+      throw new Error(`Continuity checkpoint "${checkpointId}" not found.`);
+    }
+    return updated;
+  }
+
+  deleteCheckpoint(checkpointId) {
+    const id = String(checkpointId || '');
+    const existed = this._checkpoints.delete(id);
+    if (existed) this._save();
+    return { ok: existed, deleted: existed ? id : null };
+  }
+
+  pruneCompletedCheckpoints({ keepRecent = 10 } = {}) {
+    const completed = Array.from(this._checkpoints.values())
+      .filter((c) => c.status === 'completed')
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    const toRemove = completed.slice(Math.max(0, Number(keepRecent) || 0));
+    for (const cp of toRemove) {
+      this._checkpoints.delete(cp.checkpointId);
+    }
+    if (toRemove.length > 0) this._save();
+    return { removed: toRemove.length };
+  }
+
   _clone(cp) {
     return JSON.parse(JSON.stringify(cp));
   }
@@ -681,7 +783,9 @@ async function executeRecoverableWorkflow({
   steps = [],
   runStep,
   isHalted = null,
-  retryDelayMs = 15
+  retryDelayMs = 15,
+  memoryEngine = null,
+  tainted = false
 } = {}) {
   if (typeof runStep !== 'function') {
     throw new Error('executeRecoverableWorkflow requires a runStep(step, attempt) function.');
@@ -841,6 +945,43 @@ async function executeRecoverableWorkflow({
       c.recoveryGuidance = null;
     }
   });
+
+  // Closed-loop learning integration (strictly OWASP ASI06 non-tainted only)
+  if (memoryEngine && !tainted && typeof memoryEngine.distillConversationTurn === 'function') {
+    try {
+      const completedOk = !haltedStep && finalCp.status === 'completed';
+      if (completedOk) {
+        memoryEngine.distillConversationTurn({
+          rawPrompt: finalCp.goal || goal,
+          normalizedPrompt: finalCp.goal || goal,
+          domain: 'workflow_continuity',
+          project: finalCp.projectPath ? path.basename(finalCp.projectPath) : 'general',
+          appName: finalCp.hostId || hostId,
+          toolHint: `workflow:${finalCp.hostId || hostId}`,
+          steps: (finalCp.steps || []).map((s) => `${s.stepId}: ${s.description}`),
+          outcome: 'verified',
+          verified: true,
+          tainted: false,
+          source: 'VERIFIED_EXECUTION'
+        });
+      } else if (finalCp.status !== 'paused_resumable' && finalCp.status !== 'blocked_authorization') {
+        memoryEngine.distillConversationTurn({
+          rawPrompt: finalCp.goal || goal,
+          normalizedPrompt: finalCp.goal || goal,
+          domain: 'workflow_continuity',
+          project: finalCp.projectPath ? path.basename(finalCp.projectPath) : 'general',
+          appName: finalCp.hostId || hostId,
+          toolHint: `workflow:${haltedStep || 'step'}`,
+          outcome: recoveryUncertain ? 'unverified' : 'failed',
+          verified: false,
+          errorCode: recoveryUncertain ? 'CONSEQUENTIAL_STEP_UNCERTAIN' : 'WORKFLOW_STEP_FAILED',
+          errorSummary: haltReason || 'Workflow step failed',
+          tainted: false,
+          source: 'VERIFIED_EXECUTION'
+        });
+      }
+    } catch (_wfMemErr) {}
+  }
 
   return {
     ok: !haltedStep && finalCp.status === 'completed',

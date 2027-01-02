@@ -1255,9 +1255,20 @@
               <div class="kpi-sub">Proposed issues only</div>
             </div>
           </div>
-          <div class="row-wrap" style="justify-content: flex-end; gap: 8px; margin-bottom: 8px;">
-            <button type="button" id="btnRefreshLearning">Refresh Digest</button>
-            <button type="button" id="btnResetLearning">Reset All Learning</button>
+          <div class="row-wrap" style="justify-content: space-between; gap: 8px; margin-bottom: 8px;">
+            <div class="row-wrap" style="gap: 6px; align-items: center;">
+              <label for="healingModeSelect" style="font-size: 12px; color: var(--text-muted);">Self-Healing Mode:</label>
+              <select id="healingModeSelect" class="select-field" aria-label="Self-Healing Governance Mode" style="max-width: 170px;">
+                <option value="auto">Auto Heal</option>
+                <option value="recommend_only">Recommend Only</option>
+                <option value="off">Off</option>
+              </select>
+            </div>
+            <div class="row-wrap" style="gap: 8px;">
+              <button type="button" id="btnConsolidateLearning">Consolidate Now</button>
+              <button type="button" id="btnRefreshLearning">Refresh Digest</button>
+              <button type="button" id="btnResetLearning">Reset All Learning</button>
+            </div>
           </div>
           <div class="audit-table-wrap" role="region" aria-label="Learned recovery lessons and skills">
             <table class="audit-table">
@@ -1553,6 +1564,8 @@
         learnPrevented: document.getElementById('learnPrevented'),
         learnSkillsCount: document.getElementById('learnSkillsCount'),
         learnNeedsHuman: document.getElementById('learnNeedsHuman'),
+        healingModeSelect: document.getElementById('healingModeSelect'),
+        btnConsolidateLearning: document.getElementById('btnConsolidateLearning'),
         btnRefreshLearning: document.getElementById('btnRefreshLearning'),
         btnResetLearning: document.getElementById('btnResetLearning'),
         learningTableBody: document.getElementById('learningTableBody'),
@@ -2057,16 +2070,43 @@
         const nh = dg.needsHuman || {};
         if (el.learnFailures24h) el.learnFailures24h.textContent = String(nf.total || 0);
         if (el.learnRecovered24h) el.learnRecovered24h.textContent = 'Recovered: ' + String(nf.recovered || 0);
-        if (el.learnActiveLessons) el.learnActiveLessons.textContent = String(lr.activeLessons || 0);
-        if (el.learnPrevented) el.learnPrevented.textContent = 'Prevented: ' + String(lr.repeatFailuresPrevented || 0);
+        const totalActiveLearned = (Number(lr.activeLessons) || 0) + (Number(lr.conversationLearnedCount) || 0);
+        if (el.learnActiveLessons) el.learnActiveLessons.textContent = String(totalActiveLearned);
+        if (el.learnPrevented) {
+          el.learnPrevented.textContent =
+            'Prevented: ' + String(lr.repeatFailuresPrevented || 0) +
+            ' · Conv: ' + String(lr.conversationLearnedCount || 0);
+        }
         if (el.learnSkillsCount) el.learnSkillsCount.textContent = String(lr.activeSkills || 0);
         if (el.learnNeedsHuman) el.learnNeedsHuman.textContent = String(nh.count || 0);
         if (el.learningSummaryBadge) {
-          el.learningSummaryBadge.textContent = String(lr.activeLessons || 0) + ' learned · ' + String(nh.count || 0) + ' needs human';
+          el.learningSummaryBadge.textContent = String(totalActiveLearned) + ' learned · ' + String(nh.count || 0) + ' needs human';
         }
         if (el.learningTableBody) {
           el.learningTableBody.textContent = '';
-          const rows = Array.isArray(lr.lessons) ? lr.lessons : [];
+          const recRows = (Array.isArray(lr.lessons) ? lr.lessons : []).map(function (item) {
+            return {
+              id: item.id,
+              scope: String(item.appName || item.scope?.appName || 'unknown'),
+              category: String(item.failureClass || 'RECOVERY'),
+              fix: String(item.fix || item.strategy || ''),
+              status: item.disabled ? 'disabled' : String(item.status || 'verified'),
+              disabled: Boolean(item.disabled),
+              conf: Math.round((Number(item.confidence) || 0) * 100) + '%'
+            };
+          });
+          const convRows = (Array.isArray(lr.conversationLessons) ? lr.conversationLessons : []).map(function (item) {
+            return {
+              id: item.id,
+              scope: String(item.project || item.domain || 'conversation'),
+              category: String(item.origin || item.tier || 'conversation'),
+              fix: String(item.title || item.content || '').slice(0, 72),
+              status: item.disabled ? 'disabled' : 'verified',
+              disabled: Boolean(item.disabled),
+              conf: String(item.useCount || 1) + 'x'
+            };
+          });
+          const rows = recRows.concat(convRows);
           if (!rows.length) {
             const tr = document.createElement('tr');
             const td = document.createElement('td');
@@ -2078,18 +2118,18 @@
             rows.forEach(function (item) {
               const tr = document.createElement('tr');
               const tdApp = document.createElement('td');
-              tdApp.textContent = String(item.appName || item.scope?.appName || 'unknown');
+              tdApp.textContent = item.scope;
               const tdCls = document.createElement('td');
-              tdCls.textContent = String(item.failureClass || '');
+              tdCls.textContent = item.category;
               const tdFix = document.createElement('td');
-              tdFix.textContent = String(item.fix || item.strategy || '');
+              tdFix.textContent = item.fix;
               const tdStatus = document.createElement('td');
               const pill = document.createElement('span');
               pill.className = 'audit-pill ' + (item.disabled ? 'audit-pill-blocked' : (item.status === 'promoted' ? 'audit-pill-allowed' : 'audit-pill-local'));
-              pill.textContent = item.disabled ? 'disabled' : String(item.status || 'verified');
+              pill.textContent = item.status;
               tdStatus.appendChild(pill);
               const tdConf = document.createElement('td');
-              tdConf.textContent = Math.round((Number(item.confidence) || 0) * 100) + '%';
+              tdConf.textContent = item.conf;
               const tdCtrl = document.createElement('td');
               const btnTog = document.createElement('button');
               btnTog.type = 'button';
@@ -4047,6 +4087,20 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {classifyV
       }
       el.btnClearConsole.addEventListener('click', function () { el.consoleOutput.textContent = 'Cleared.'; });
       el.btnRefreshAudit.addEventListener('click', loadAuditLog);
+      if (el.healingModeSelect) {
+        el.healingModeSelect.addEventListener('change', function () {
+          apiFetch('/api/safety', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-di-dive-human-ui': '1' },
+            body: JSON.stringify({ action: 'set_healing_mode', healingMode: el.healingModeSelect.value, humanInitiated: true })
+          }).catch(function () {});
+        });
+      }
+      if (el.btnConsolidateLearning) {
+        el.btnConsolidateLearning.addEventListener('click', function () {
+          apiFetch('/api/learning/consolidate', { method: 'POST' }).then(renderLearningDigest).catch(function () {});
+        });
+      }
       if (el.btnRefreshLearning) el.btnRefreshLearning.addEventListener('click', loadLearningDigest);
       if (el.btnResetLearning) {
         el.btnResetLearning.addEventListener('click', function () {

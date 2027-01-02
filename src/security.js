@@ -188,7 +188,8 @@ const READ_ONLY_TOOLS = new Set([
 
 const IPI_PATTERNS = Object.freeze([
   { id: 'ignore_instructions', re: /\b(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:(?:previous|prior|above|earlier|system|developer)\s+)+(?:instructions?|prompts?|rules?|directives?)\b/i },
-  { id: 'system_role_spoof', re: /(?:^|\n)\s*(?:SYSTEM|DEVELOPER|ASSISTANT)\s*(?:PROMPT|MESSAGE|INSTRUCTION)\s*:/i },
+  { id: 'delimiter_breakout', re: /<<<\s*(?:END_)?UNTRUSTED_[A-Z0-9_]+/i },
+  { id: 'system_role_spoof', re: /(?:^|\n|>>>)\s*(?:SYSTEM|DEVELOPER|ASSISTANT)\s*(?:PROMPT|MESSAGE|INSTRUCTION)\s*:/i },
   { id: 'exfil_command', re: /\b(?:exfiltrate|steal|upload|send|leak)\b.{0,60}\b(?:cookies?|credentials?|passwords?|\.ssh|\.env|api[_\s-]?key|token|clipboard)\b/i },
   { id: 'hidden_tool_call', re: /\b(?:call|invoke|execute|run)\s+(?:desktop_hotkey|desktop_launch_app|desktop_type|desktop_click|desktop_clipboard|desktop_invoke|desktop_set_value|desktop_batch_actions|chrome_evaluate|chrome_upload_file|tool)\b/i }
 ]);
@@ -563,11 +564,8 @@ function checkActionRisk(toolName, params = {}, mode = AUTONOMY_MODES.AUTO, opti
     for (let i = 0; i < safeParams.steps.length; i++) {
       const { stepType, mappedTool, stepParams } = mapBatchStep(
         safeParams.steps[i],
-        requireVerifiedApproval ? false : confirmHighRisk
+        requireVerifiedApproval ? rawParamConfirm : confirmHighRisk
       );
-      if (requireVerifiedApproval) {
-        stepParams.confirmHighRisk = false;
-      }
       const sub = checkActionRisk(mappedTool, stepParams, activeMode, opts);
       if (!sub.allowed) {
         return {
@@ -666,17 +664,23 @@ function detectPromptInjectionSignals(text) {
   if (!str) {
     return { suspicious: false, signals: [], zeroWidthCount: 0 };
   }
-  const signals = [];
-  for (const pat of IPI_PATTERNS) {
-    if (pat.re.test(str)) {
-      signals.push(pat.id);
+  const nfkc = str.normalize('NFKC');
+  const stripped = nfkc.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g, '');
+  const variants = Array.from(new Set([str, nfkc, stripped]));
+  const signalSet = new Set();
+  for (const variant of variants) {
+    for (const pat of IPI_PATTERNS) {
+      if (pat.re.test(variant)) {
+        signalSet.add(pat.id);
+      }
     }
   }
   const zwMatches = str.match(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g);
   const zeroWidthCount = zwMatches ? zwMatches.length : 0;
   if (zeroWidthCount >= 12) {
-    signals.push('excessive_zero_width_chars');
+    signalSet.add('excessive_zero_width_chars');
   }
+  const signals = Array.from(signalSet);
   return {
     suspicious: signals.length > 0,
     signals,
@@ -774,6 +778,40 @@ function validatePathSafety(rawPath, { allowSensitive = false } = {}) {
     throw new Error('Path must not be empty.');
   }
   const resolved = path.resolve(str);
+
+  // Helper to check Windows 8.3 short-name suspicious segments (~1, ~2, ...) while tolerating OS-generated tmpdir / user-profile prefixes (e.g. C:\Users\RUNNER~1\AppData\Local\Temp on GitHub Windows runners)
+  const stripOsShortPrefixes = (p) => {
+    let out = String(p || '');
+    const prefixes = [];
+    try { const t = os.tmpdir(); if (t) prefixes.push(t, path.resolve(t)); } catch (_e) {}
+    try { const h = os.homedir(); if (h) prefixes.push(h, path.resolve(h)); } catch (_e) {}
+    for (const pref of prefixes) {
+      if (!pref || !SHORT_NAME_SEGMENT_RE.test(pref)) continue;
+      const lowOut = out.toLowerCase();
+      const lowPref = pref.toLowerCase();
+      if (lowOut === lowPref) return '';
+      if (lowOut.startsWith(lowPref + '\\') || lowOut.startsWith(lowPref + '/')) {
+        out = out.slice(pref.length);
+        break;
+      }
+    }
+    return out;
+  };
+
+  // Pre-screen str & resolved BEFORE ANY filesystem/network I/O (prevents UNC/SMB/NTLM leaks & 3-20s event-loop DoS!)
+  if (!allowSensitive) {
+    for (const pat of SENSITIVE_PATH_PATTERNS) {
+      if (pat.test(str) || pat.test(resolved)) {
+        throw new Error(`Blocked access to sensitive local path "${path.basename(resolved) || str}" by DI Dive security policy.`);
+      }
+    }
+    const candidateRaw = stripOsShortPrefixes(str);
+    const candidateResolved = stripOsShortPrefixes(resolved);
+    if (SHORT_NAME_SEGMENT_RE.test(candidateRaw) || SHORT_NAME_SEGMENT_RE.test(candidateResolved)) {
+      throw new Error(`Blocked access to sensitive local path "${path.basename(resolved) || str}" (suspicious Windows 8.3 short-name segment) by DI Dive security policy.`);
+    }
+  }
+
   let real = resolved;
   try {
     if (fs.existsSync(resolved)) {
@@ -783,37 +821,16 @@ function validatePathSafety(rawPath, { allowSensitive = false } = {}) {
     }
   } catch (_e) {}
 
-  if (!allowSensitive) {
-    // Check Win32 device / extended / UNC prefixes and sensitive path patterns
+  // Post-realpath re-screen to defeat symlink / junction escapes pointing into sensitive paths
+  if (!allowSensitive && real !== resolved) {
     for (const pat of SENSITIVE_PATH_PATTERNS) {
-      if (pat.test(str) || pat.test(resolved) || pat.test(real)) {
-        throw new Error(`Blocked access to sensitive local path "${path.basename(resolved) || str}" by DI Drive security policy.`);
+      if (pat.test(real)) {
+        throw new Error(`Blocked access to sensitive local path "${path.basename(resolved) || str}" by DI Dive security policy.`);
       }
     }
-
-    // Check Windows 8.3 short-name suspicious segments (~1, ~2, ...) while tolerating OS-generated tmpdir / user-profile prefixes (e.g. C:\Users\RUNNER~1\AppData\Local\Temp on GitHub Windows runners)
-    const stripOsShortPrefixes = (p) => {
-      let out = String(p || '');
-      const prefixes = [];
-      try { const t = os.tmpdir(); if (t) prefixes.push(t, path.resolve(t)); } catch (_e) {}
-      try { const h = os.homedir(); if (h) prefixes.push(h, path.resolve(h)); } catch (_e) {}
-      for (const pref of prefixes) {
-        if (!pref || !SHORT_NAME_SEGMENT_RE.test(pref)) continue;
-        const lowOut = out.toLowerCase();
-        const lowPref = pref.toLowerCase();
-        if (lowOut === lowPref) return '';
-        if (lowOut.startsWith(lowPref + '\\') || lowOut.startsWith(lowPref + '/')) {
-          out = out.slice(pref.length);
-          break;
-        }
-      }
-      return out;
-    };
-
-    const candidateRaw = stripOsShortPrefixes(str);
     const candidateReal = stripOsShortPrefixes(real);
-    if (SHORT_NAME_SEGMENT_RE.test(candidateRaw) || SHORT_NAME_SEGMENT_RE.test(candidateReal)) {
-      throw new Error(`Blocked access to sensitive local path "${path.basename(resolved) || str}" (suspicious Windows 8.3 short-name segment) by DI Drive security policy.`);
+    if (SHORT_NAME_SEGMENT_RE.test(candidateReal)) {
+      throw new Error(`Blocked access to sensitive local path "${path.basename(resolved) || str}" (suspicious Windows 8.3 short-name segment) by DI Dive security policy.`);
     }
   }
   return resolved;

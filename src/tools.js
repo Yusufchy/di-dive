@@ -43,7 +43,9 @@ const POSTCONDITION_SCHEMA = Object.freeze({
         processName: { type: 'string' }
       },
       additionalProperties: false
-    }
+    },
+    screenChanged: { type: 'boolean', description: 'Assert 8x8 tile delta screenshot detects visual change.' },
+    minChangedTiles: { type: 'integer', minimum: 1, maximum: 64, description: 'Minimum changed tiles for screenChanged (default 1).' }
   },
   additionalProperties: false
 });
@@ -53,9 +55,11 @@ const HEALING_SCHEMA = Object.freeze({
   description: 'Bounded runtime self-healing options (never heals past sensitive windows, pause, kill switch, or hit-test guards).',
   properties: {
     enabled: { type: 'boolean', description: 'Enable bounded runtime self-healing (default true).' },
+    healingMode: { type: 'string', enum: ['auto', 'recommend_only', 'off'], description: 'Optional per-call healing governance mode override.' },
     maxAttempts: { type: 'integer', minimum: 1, maximum: 4, description: 'Maximum bounded attempts (default 3).' },
     maxHealingMs: { type: 'integer', minimum: 1000, maximum: 20000, description: 'Total recovery time budget in ms (default 6000).' },
     allowDismissPopups: { type: 'boolean', description: 'Explicit opt-in to dismiss known harmless popups covering the target (default false).' },
+    allowRefocusOccluded: { type: 'boolean', description: 'Explicit opt-in to refocus target window when covered by a non-sensitive window (default false for popups).' },
     allowedPopupLabels: {
       type: 'array',
       items: { type: 'string' },
@@ -144,6 +148,8 @@ const TOOLS = Object.freeze([
           enum: ['focus', 'maximize', 'minimize', 'snap_left', 'snap_right', 'center', 'close'],
           description: 'Window operation to perform. Defaults to "focus". "close" requires confirmHighRisk: true.'
         },
+        postcondition: POSTCONDITION_SCHEMA,
+        healing: HEALING_SCHEMA,
         confirmHighRisk: {
           type: 'boolean',
           description: 'Set true to explicitly authorize closing a window or running in ask autonomy mode.'
@@ -430,6 +436,8 @@ const TOOLS = Object.freeze([
         physicalMouse: { type: 'boolean', description: 'Explicit owner-authorized physical mouse opt-in (default false).' },
         noPhysicalMouse: { type: 'boolean', description: 'Fail with NO_BACKGROUND_PATH / PHYSICAL_MOUSE_REQUIRED instead of moving physical mouse.' },
         backgroundOnly: { type: 'boolean', description: 'Alias for noPhysicalMouse=true.' },
+        postcondition: POSTCONDITION_SCHEMA,
+        healing: HEALING_SCHEMA,
         confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
       },
       additionalProperties: false
@@ -536,6 +544,8 @@ const TOOLS = Object.freeze([
         physicalMouse: { type: 'boolean', description: 'Explicit owner-authorized physical mouse wheel opt-in (default false).' },
         noPhysicalMouse: { type: 'boolean', description: 'Forbid physical mouse wheel; fail with NO_BACKGROUND_PATH if tiers B.1-B.3 cannot scroll.' },
         backgroundOnly: { type: 'boolean', description: 'Alias for noPhysicalMouse=true.' },
+        postcondition: POSTCONDITION_SCHEMA,
+        healing: HEALING_SCHEMA,
         confirmHighRisk: { type: 'boolean', description: 'Required in "ask" autonomy mode.' }
       },
       additionalProperties: false
@@ -567,6 +577,19 @@ const TOOLS = Object.freeze([
             width: { type: 'integer' },
             height: { type: 'integer' }
           }
+        },
+        zoom: {
+          type: 'object',
+          description: 'Anthropic-style magnified close-up region centered around physical (x, y) returning exact captureId coordinate mapping.',
+          required: ['x', 'y'],
+          properties: {
+            x: { type: 'integer', description: 'Center physical X pixel coordinate.' },
+            y: { type: 'integer', description: 'Center physical Y pixel coordinate.' },
+            width: { type: 'integer', minimum: 48, maximum: 1920, description: 'Optional crop width in physical pixels (default 320 / factor).' },
+            height: { type: 'integer', minimum: 48, maximum: 1080, description: 'Optional crop height in physical pixels (default 240 / factor).' },
+            factor: { type: 'number', minimum: 1, maximum: 6, description: 'Magnification factor (default 2).' }
+          },
+          additionalProperties: false
         },
         annotateSom: { type: 'boolean', description: 'Overlay Set-of-Marks badges from cached UIA refs (default false).' },
         deltaOnly: { type: 'boolean', description: 'Crop output image to the dirty tile bounding rectangle when partial change is detected.' },
@@ -618,7 +641,7 @@ const TOOLS = Object.freeze([
   {
     name: 'desktop_annotate',
     description:
-      'Draw non-activating, click-through transparent Skydive-style visual guidance overlays (glowing rings, bounding boxes, or top status banners) on the Windows screen, or clear them.',
+      'Draw non-activating, click-through transparent Skydive-style visual guidance overlays (glowing rings, bounding boxes, arrows, callouts, spotlights, multi-pin shapes[], or top status banners) on the Windows screen, or clear them.',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -630,13 +653,37 @@ const TOOLS = Object.freeze([
       properties: {
         clear: { type: 'boolean', description: 'Clear all active visual overlays immediately.' },
         banner: { type: 'string', description: 'Top-centered instruction/status banner text.' },
-        kind: { type: 'string', enum: ['ring', 'box', 'banner'], description: 'Overlay shape type.' },
+        kind: { type: 'string', enum: ['ring', 'box', 'banner', 'arrow', 'callout', 'spotlight'], description: 'Overlay shape type.' },
         ref: { type: 'string', description: 'Cached UIA ref to highlight.' },
         x: { type: 'integer', description: 'Physical X coordinate.' },
         y: { type: 'integer', description: 'Physical Y coordinate.' },
+        fromX: { type: 'integer', description: 'Start physical X coordinate for kind="arrow".' },
+        fromY: { type: 'integer', description: 'Start physical Y coordinate for kind="arrow".' },
+        toX: { type: 'integer', description: 'End physical X coordinate for kind="arrow".' },
+        toY: { type: 'integer', description: 'End physical Y coordinate for kind="arrow".' },
         width: { type: 'integer', description: 'Shape width or ring diameter.' },
         height: { type: 'integer', description: 'Shape height.' },
-        label: { type: 'string', description: 'Caption label next to the ring/box.' },
+        label: { type: 'string', description: 'Caption label next to the shape.' },
+        shapes: {
+          type: 'array',
+          maxItems: 16,
+          description: 'Optional list of multi-pin overlay shapes rendered together (ring, box, arrow, callout, spotlight, banner).',
+          items: {
+            type: 'object',
+            properties: {
+              kind: { type: 'string', enum: ['ring', 'box', 'banner', 'arrow', 'callout', 'spotlight'] },
+              x: { type: 'integer' },
+              y: { type: 'integer' },
+              fromX: { type: 'integer' },
+              fromY: { type: 'integer' },
+              toX: { type: 'integer' },
+              toY: { type: 'integer' },
+              width: { type: 'integer' },
+              height: { type: 'integer' },
+              label: { type: 'string' }
+            }
+          }
+        },
         durationMs: { type: 'integer', minimum: 150, maximum: 30000, description: 'Auto-hide duration in milliseconds (default 2500).' }
       },
       additionalProperties: false
@@ -724,16 +771,27 @@ const TOOLS = Object.freeze([
                   processName: { type: 'string', description: 'Assert a visible window processName contains this substring.' },
                   elementExists: { type: 'string', description: 'Assert a UIA element matching this name/value exists.' },
                   role: { type: 'string', description: 'Optional UIA role filter when checking elementExists.' },
+                  valueEquals: { type: 'string', description: 'Assert control read-back value equals this string.' },
+                  valueContains: { type: 'string', description: 'Assert control read-back value contains this substring.' },
+                  elementAppears: { type: 'object', properties: { query: { type: 'string' }, role: { type: 'string' }, automationId: { type: 'string' } }, additionalProperties: false },
+                  elementGone: { type: 'object', properties: { query: { type: 'string' }, role: { type: 'string' }, automationId: { type: 'string' } }, additionalProperties: false },
+                  windowOpens: { type: 'object', properties: { title: { type: 'string' }, processName: { type: 'string' } }, additionalProperties: false },
                   screenChanged: { type: 'boolean', description: 'Assert 8x8 tile delta screenshot detects visual change.' },
                   minChangedTiles: { type: 'integer', minimum: 1, maximum: 64, description: 'Minimum changed tiles for screenChanged (default 1).' },
                   timeoutMs: { type: 'integer', minimum: 100, maximum: 30000, description: 'Post-condition timeout in ms (default 2000).' },
                   retryOnce: { type: 'boolean', description: 'Retry the step once if verification times out (skipped on irreversible actions).' }
                 },
                 additionalProperties: false
-              }
+              },
+              healing: HEALING_SCHEMA,
+              consequential: { type: 'boolean', description: 'Explicitly mark step as consequential for checkpointing (never auto-repeated once completed/uncertain).' }
             }
           }
         },
+        checkpoint: { type: 'boolean', description: 'Persist resumable multi-step progress in ContinuityCheckpointStore (default false).' },
+        checkpointId: { type: 'string', description: 'Optional explicit checkpoint ID to create or resume.' },
+        resumeCheckpointId: { type: 'string', description: 'Optional existing checkpoint ID to resume (skips already-completed steps and refuses uncertain consequential retries).' },
+        healing: HEALING_SCHEMA,
         continueOnError: { type: 'boolean', description: 'Continue subsequent steps if a non-safety step fails (default false).' },
         confirmHighRisk: { type: 'boolean', description: 'Authorize high-risk steps or running in "ask" autonomy mode.' }
       },
@@ -762,6 +820,7 @@ const TOOLS = Object.freeze([
             'resume',
             'set_mode',
             'set_input_mode',
+            'set_healing_mode',
             'set_recording_visibility',
             'clear_kill_switch',
             'dock_show',
@@ -787,6 +846,11 @@ const TOOLS = Object.freeze([
           type: 'string',
           enum: ['no_physical_mouse', 'virtual_pointer', 'background_only', 'physical_allowed'],
           description: 'Input path mode for action="set_input_mode". "no_physical_mouse" / "virtual_pointer" forbids physical mouse takeover.'
+        },
+        healingMode: {
+          type: 'string',
+          enum: ['auto', 'recommend_only', 'off'],
+          description: 'Runtime self-healing governance mode for action="set_healing_mode": "auto" (default), "recommend_only" (diagnose & log recommendations with 0 retries), or "off".'
         },
         showPointerInRecordings: {
           type: 'boolean',
@@ -843,6 +907,8 @@ const TOOLS = Object.freeze([
           maximum: 65535,
           description: 'Optional exact local Chrome Extension hub port (17380, 17390, 17400, or 17410).'
         },
+        postcondition: POSTCONDITION_SCHEMA,
+        healing: HEALING_SCHEMA,
         timeoutMs: { type: 'integer', minimum: 100, maximum: 120000, description: 'Probe timeout in ms (default 600) or delegated call timeout (default 30000, max 120000).' }
       },
       additionalProperties: false

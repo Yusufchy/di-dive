@@ -92,9 +92,53 @@ const WRITE_TOOLS_FOR_HEALING = Object.freeze(
     'desktop_smart_paste',
     'desktop_type',
     'desktop_hotkey',
-    'desktop_select_file'
+    'desktop_select_file',
+    'desktop_drag',
+    'desktop_scroll',
+    'desktop_focus_window',
+    'desktop_browser_handoff'
   ])
 );
+
+const VALID_HEALING_MODES = Object.freeze(['auto', 'recommend_only', 'off']);
+
+const READ_ONLY_CHROME_TOOLS_RE =
+  /^chrome_(?:status|list_tabs|deep_read|read|get_|find_elements|screenshot|inspect|health|telemetry|webmcp_list)/i;
+
+function shouldHealTool(toolName, params = {}) {
+  if (!WRITE_TOOLS_FOR_HEALING.has(toolName)) return false;
+  if (toolName === 'desktop_browser_handoff') {
+    const act = String(params?.action || 'advise').toLowerCase();
+    if (act !== 'call') return false;
+    const chromeTool = String(params?.toolName || '').trim();
+    if (!chromeTool || READ_ONLY_CHROME_TOOLS_RE.test(chromeTool)) return false;
+  }
+  return true;
+}
+
+function suggestRecoveryStrategy(failureClass, memHint = null, params = {}) {
+  if (memHint && memHint.fix) return String(memHint.fix);
+  switch (failureClass) {
+    case FAILURE_CLASSES.TARGET_GONE:
+      return 'fingerprint_refind';
+    case FAILURE_CLASSES.TARGET_MISMATCH:
+      return params?.allowDismissPopups ? 'dismiss_allowed_popup' : 'refocus_occluded_target';
+    case FAILURE_CLASSES.CAPTURE_STALE:
+      return 'fresh_capture_resolve';
+    case FAILURE_CLASSES.NO_EFFECT:
+      return params?.postcondition ? 'wait_for_settle_verify' : 'alternate_uia_pattern';
+    case FAILURE_CLASSES.WRONG_WINDOW:
+      return 'refocus_window';
+    case FAILURE_CLASSES.NO_BACKGROUND_PATH:
+      return 'escalate_uia_invoke';
+    case FAILURE_CLASSES.APP_BUSY_OR_CRASHED:
+      return 'backoff_wait_app_ready';
+    case FAILURE_CLASSES.ENGINE_OR_CDP_DEAD:
+      return 'watchdog_native_restart';
+    default:
+      return 'none';
+  }
+}
 
 function isHardSafetyBlock(errOrMsg) {
   const msg = typeof errOrMsg === 'string' ? errOrMsg : String(errOrMsg?.message || errOrMsg || '');
@@ -112,6 +156,15 @@ function isNonIdempotentAction(toolName, params = {}, fingerprint = null) {
   if (toolName === 'desktop_type' && params?.pressEnter === true && params?.submit === true) return true;
   if (toolName === 'desktop_hotkey' && NON_IDEMPOTENT_HOTKEY_RE.test(String(params?.keys || '').trim())) return true;
   if (toolName === 'desktop_select_file' && params?.confirm === true) return true;
+  if (toolName === 'desktop_focus_window' && String(params?.action || '').toLowerCase() === 'close') return true;
+  if (toolName === 'desktop_browser_handoff') {
+    const chromeTool = String(params?.toolName || '').toLowerCase();
+    const chromeArgs = params?.arguments && typeof params.arguments === 'object' ? params.arguments : {};
+    if (chromeArgs.submit === true || chromeArgs.idempotent === false) return true;
+    if (/submit|send|delete|publish|purchase|checkout/i.test(chromeTool)) return true;
+    const argHint = [chromeArgs.selector, chromeArgs.label, chromeArgs.name, chromeArgs.text].filter((x) => typeof x === 'string').join(' ');
+    if (argHint && NON_IDEMPOTENT_LABEL_RE.test(argHint)) return true;
+  }
 
   const labels = [
     params?.name,
@@ -775,6 +828,19 @@ async function evaluatePostcondition(postcondition, { hub, hwnd = null, ref = nu
     checks.push({ kind: 'windowOpens', ok: opened, detail: opened ? 'opened' : 'window_not_open' });
   }
 
+  // 5. screenChanged / minChangedTiles (H7 unified verifyAfter/postcondition check)
+  if (postcondition.screenChanged === true && hub?.native) {
+    const minTiles = Math.max(1, Number(postcondition.minChangedTiles) || 1);
+    let changed = false;
+    try {
+      const shot = await hub.native.call('screenshot', { maxWidth: 640, format: 'jpeg', quality: 60 }, timeoutMs);
+      changed = Boolean(shot?.delta?.hadPreviousFrame && Number(shot.delta.changedTiles || 0) >= minTiles);
+    } catch (_e) {
+      changed = false;
+    }
+    checks.push({ kind: 'screenChanged', ok: changed, detail: changed ? 'changed' : 'no_visual_change' });
+  }
+
   if (checks.length === 0) {
     return { checked: false, verified: true, reason: 'empty_postcondition' };
   }
@@ -820,10 +886,13 @@ async function runWriteWithSelfHealing({
   signal = null
 }) {
   const opts = healingOptions && typeof healingOptions === 'object' ? healingOptions : {};
-  const maxAttempts = Math.max(1, Math.min(4, Number(opts.maxAttempts) || DEFAULT_MAX_ATTEMPTS));
+  const rawHealingMode = String(opts.healingMode || hub?.healingMode || 'auto').trim().toLowerCase();
+  const healingMode = VALID_HEALING_MODES.includes(rawHealingMode) ? rawHealingMode : 'auto';
+  const maxAttempts = healingMode === 'off' ? 1 : Math.max(1, Math.min(4, Number(opts.maxAttempts) || DEFAULT_MAX_ATTEMPTS));
   const maxHealingMs = Math.max(1000, Math.min(20000, Number(opts.maxHealingMs) || DEFAULT_MAX_HEALING_MS));
   const postcondition = params?.postcondition || opts.postcondition || null;
   const allowDismissPopups = Boolean(opts.allowDismissPopups === true || params?.allowDismissPopups === true);
+  const allowRefocusOccluded = Boolean(opts.allowRefocusOccluded === true || params?.allowRefocusOccluded === true);
   const allowedPopupLabels = Array.isArray(opts.allowedPopupLabels || params?.allowedPopupLabels)
     ? (opts.allowedPopupLabels || params?.allowedPopupLabels).map((s) => String(s).toLowerCase())
     : HARMLESS_POPUP_LABELS;
@@ -841,6 +910,7 @@ async function runWriteWithSelfHealing({
   if (!targetFp && typeof hub?._lookupCachedFingerprint === 'function') {
     targetFp = hub._lookupCachedFingerprint(currentParams.ref, currentParams.hwnd, currentParams.name || currentParams.query || null);
   }
+  let recommendedStrategy = null;
   const appMeta = typeof hub?._getTargetAppMeta === 'function'
     ? hub._getTargetAppMeta(currentParams)
     : { appName: currentParams.processName || 'unknown', appVersion: null, windowTitle: currentParams.titleContains || '' };
@@ -922,7 +992,10 @@ async function runWriteWithSelfHealing({
   // non-idempotent protections.
   // =========================================================================
   const recalledLessons =
-    learningEngine && typeof learningEngine.recallBeforeAction === 'function' && opts.useLearnedLessons !== false
+    healingMode === 'auto' &&
+    learningEngine &&
+    typeof learningEngine.recallBeforeAction === 'function' &&
+    opts.useLearnedLessons !== false
       ? learningEngine.recallBeforeAction({
           toolName,
           appName: appMeta.appName,
@@ -1312,19 +1385,46 @@ async function runWriteWithSelfHealing({
             })
           : null;
 
+    // U6: Dual-Mode Governance (`recommend_only`): classify & recommend fix strategy, perform 0 automatic recovery retries!
+    if (healingMode === 'recommend_only') {
+      recommendedStrategy = suggestRecoveryStrategy(lastFailureClass, memHint, {
+        allowDismissPopups,
+        postcondition
+      });
+      lastStrategy = `recommend_only:${recommendedStrategy}`;
+      evidence.push({
+        attempt,
+        phase: 'recommend',
+        failureClass: lastFailureClass,
+        recommendedStrategy,
+        autoRecoverySkipped: true
+      });
+      break;
+    }
+
     // =========================================================================
     // BOUNDED RECOVERY LADDER (9 failure classes)
     // =========================================================================
     let recoveredPlan = false;
 
-    if (lastFailureClass === FAILURE_CLASSES.TARGET_GONE && targetFp && hub?.native) {
-      // Re-find element by 8-attribute fingerprint with strict ambiguity rejection!
+    // H5: Cold Semantic Intent Fingerprint fallback when RefCache has no prior ui_tree entry
+    const effectiveTargetFp =
+      targetFp ||
+      (lastFailureClass === FAILURE_CLASSES.TARGET_GONE && (currentParams.name || currentParams.expect?.name || currentParams.query)
+        ? buildElementFingerprint({
+            role: currentParams.expect?.role || '',
+            name: currentParams.name || currentParams.expect?.name || currentParams.query
+          })
+        : null);
+
+    if (lastFailureClass === FAILURE_CLASSES.TARGET_GONE && effectiveTargetFp && hub?.native) {
+      // Re-find element by 8-attribute (or cold semantic) fingerprint with strict ambiguity rejection!
       const tree = await hub.native.call(
         'ui_tree',
         { ...(currentParams.hwnd ? { hwnd: currentParams.hwnd } : {}), maxDepth: 16, maxElements: 350 },
         Math.min(5000, timeoutMs)
       );
-      const match = matchFingerprintCandidates(targetFp, tree?.elements || [], {
+      const match = matchFingerprintCandidates(effectiveTargetFp, tree?.elements || [], {
         windowBounds: tree?.window?.bounds || null
       });
       if (match.matched && match.candidate?.ref) {
@@ -1333,11 +1433,13 @@ async function runWriteWithSelfHealing({
         delete nextParams.query;
         if (tree?.window?.hwnd && !nextParams.hwnd) nextParams.hwnd = tree.window.hwnd;
         currentParams = nextParams;
+        if (!targetFp) targetFp = effectiveTargetFp;
         lastStrategy = 'fingerprint_refind';
         evidence.push({
           attempt,
           phase: 'recover',
           strategy: lastStrategy,
+          coldSemanticFallback: !opts.fingerprint && !params?.fingerprint && effectiveTargetFp === targetFp,
           newRef: match.candidate.ref,
           newName: match.candidate.name || '',
           score: match.score,
@@ -1389,22 +1491,50 @@ async function runWriteWithSelfHealing({
       (currentParams.ref || currentParams.name || currentParams.expect || targetFp) &&
       hub?.native
     ) {
-      // Only auto-recapture when we have a semantic anchor to re-verify; raw pixel-only stale captures MUST refuse!
-      const freshShot = await hub.executeTool(
-        'desktop_screenshot',
-        {
-          ...(currentParams.hwnd ? { hwnd: currentParams.hwnd } : {}),
-          backgroundCapture: true
-        },
-        Math.min(6000, timeoutMs),
-        { _holdsDesktopMutex: true }
-      );
-      if (freshShot && freshShot.captureId) {
-        currentParams = { ...currentParams, captureId: freshShot.captureId };
-        if (freshShot.window?.hwnd && !currentParams.hwnd) currentParams.hwnd = freshShot.window.hwnd;
-        lastStrategy = 'fresh_capture_resolve';
-        evidence.push({ attempt, phase: 'recover', strategy: lastStrategy, newCaptureId: freshShot.captureId });
-        recoveredPlan = true;
+      // H8: Prefer semantic ref re-bind via targetFp when available (immune to window resize/move!)
+      let reboundByFp = false;
+      if (targetFp) {
+        try {
+          const staleTree = await hub.native.call(
+            'ui_tree',
+            { ...(currentParams.hwnd ? { hwnd: currentParams.hwnd } : {}), maxDepth: 16, maxElements: 350 },
+            Math.min(4500, timeoutMs)
+          );
+          const staleMatch = matchFingerprintCandidates(targetFp, staleTree?.elements || [], {
+            windowBounds: staleTree?.window?.bounds || null
+          });
+          if (staleMatch.matched && staleMatch.candidate?.ref) {
+            const nextP = { ...currentParams, ref: staleMatch.candidate.ref };
+            delete nextP.captureId;
+            delete nextP.x;
+            delete nextP.y;
+            if (staleTree?.window?.hwnd && !nextP.hwnd) nextP.hwnd = staleTree.window.hwnd;
+            currentParams = nextP;
+            lastStrategy = 'fingerprint_refind';
+            evidence.push({ attempt, phase: 'recover', strategy: lastStrategy, fromStaleCapture: true, newRef: staleMatch.candidate.ref, score: staleMatch.score });
+            recoveredPlan = true;
+            reboundByFp = true;
+          }
+        } catch (_stFpErr) {}
+      }
+      if (!reboundByFp) {
+        // Only auto-recapture when we have a semantic anchor to re-verify; raw pixel-only stale captures MUST refuse!
+        const freshShot = await hub.executeTool(
+          'desktop_screenshot',
+          {
+            ...(currentParams.hwnd ? { hwnd: currentParams.hwnd } : {}),
+            backgroundCapture: true
+          },
+          Math.min(6000, timeoutMs),
+          { _holdsDesktopMutex: true }
+        );
+        if (freshShot && freshShot.captureId) {
+          currentParams = { ...currentParams, captureId: freshShot.captureId };
+          if (freshShot.window?.hwnd && !currentParams.hwnd) currentParams.hwnd = freshShot.window.hwnd;
+          lastStrategy = 'fresh_capture_resolve';
+          evidence.push({ attempt, phase: 'recover', strategy: lastStrategy, newCaptureId: freshShot.captureId });
+          recoveredPlan = true;
+        }
       }
     } else if (lastFailureClass === FAILURE_CLASSES.TARGET_MISMATCH && hub?.native) {
       // Report blocker details; ONLY dismiss known harmless popups if caller explicitly passed allowDismissPopups: true!
@@ -1424,7 +1554,26 @@ async function runWriteWithSelfHealing({
           blockerProcess: String(blockerWin.processName || '').slice(0, 48)
         });
       }
-      if (allowDismissPopups) {
+      // H5: Safe refocus when covered by an unrelated, non-TopMost, non-dialog, non-sensitive normal window
+      const isPopupLikeBlocker = Boolean(
+        blockerWin && (blockerWin.isTopMost !== false || /popup|dialog|modal|promo|tip|alert|cookie|banner|toast|consent/i.test(String(blockerWin.title || '')))
+      );
+      if (
+        !allowDismissPopups &&
+        blockerWin &&
+        currentParams.hwnd &&
+        (allowRefocusOccluded || !isPopupLikeBlocker) &&
+        !checkWindowSafety(blockerWin).blocked
+      ) {
+        if (typeof hub._enforceSensitiveWindowGuard === 'function') {
+          await hub._enforceSensitiveWindowGuard(toolName, currentParams, {});
+        }
+        await hub.native.call('focus_window', { hwnd: currentParams.hwnd, action: 'focus', showCursor: false }, Math.min(3500, timeoutMs));
+        await new Promise((r) => setTimeout(r, 70));
+        lastStrategy = 'refocus_occluded_target';
+        evidence.push({ attempt, phase: 'recover', strategy: lastStrategy, hwnd: currentParams.hwnd, blockerHwnd: blockerWin.hwnd });
+        recoveredPlan = true;
+      } else if (allowDismissPopups) {
         // Hard safety: NEVER touch or dismiss a sensitive window (password/payment/UAC)!
         if (blockerWin && checkWindowSafety(blockerWin).blocked) {
           const secErr = Object.assign(
@@ -1505,10 +1654,13 @@ async function runWriteWithSelfHealing({
         toolName === 'desktop_click' && !currentParams.ref && !currentParams.name && !postcondition;
       if (!isRawNoPostconditionClick) {
         if (postcondition) {
-          // Wait for slow UI load/settle and re-check postcondition BEFORE ever re-executing!
-          const waitSteps = [180, 280];
+          // H6: Adaptive bounded settle checks [180, 320, 500] ms capped by remaining maxHealingMs budget
+          const waitSteps = [180, 320, 500];
           for (const ms of waitSteps) {
-            await new Promise((r) => setTimeout(r, ms));
+            const remainingBudget = maxHealingMs - (Date.now() - startedAt);
+            if (remainingBudget < 80) break;
+            const actualWait = Math.min(ms, remainingBudget);
+            await new Promise((r) => setTimeout(r, actualWait));
             const recheck = await evaluatePostcondition(postcondition, {
               hub,
               hwnd: currentParams.hwnd || rawResult?.window?.hwnd || null,
@@ -1518,7 +1670,7 @@ async function runWriteWithSelfHealing({
             });
             if (recheck.checked && recheck.verified) {
               lastStrategy = 'wait_for_settle_verify';
-              evidence.push({ attempt, phase: 'recover', strategy: lastStrategy, ok: true, waitedMs: ms, postcondition: recheck.checks });
+              evidence.push({ attempt, phase: 'recover', strategy: lastStrategy, ok: true, waitedMs: actualWait, postcondition: recheck.checks });
               recordOutcomeUnified({
                 appName: rawResult?.window?.processName || appMeta.appName,
                 appVersion: appMeta.appVersion,
@@ -1569,20 +1721,73 @@ async function runWriteWithSelfHealing({
         evidence.push({ attempt, phase: 'recover', strategy: lastStrategy, ref: currentParams.ref || null, name: currentParams.name || null });
         recoveredPlan = true;
       }
-    } else if (lastFailureClass === FAILURE_CLASSES.ENGINE_OR_CDP_DEAD && hub?.native) {
-      // Watchdog restart native daemon, restore safety/session state, run ping self-test!
-      try {
-        await hub.native.stop();
-      } catch (_sErr) {}
-      await hub.native.start();
-      if (typeof hub._loadSafetyStateFromDisk === 'function') {
-        hub._loadSafetyStateFromDisk({ force: true });
+    } else if (lastFailureClass === FAILURE_CLASSES.ENGINE_OR_CDP_DEAD) {
+      // H4: CDP hub failover when a Chrome federation hub dies; otherwise native daemon watchdog restart + immediate targetFp re-bind!
+      const isCdpDeath = toolName === 'desktop_browser_handoff' || /cdp.*(?:closed|disconnected|econnrefused)|chrome hub/i.test(errMsg);
+      if (isCdpDeath && toolName === 'desktop_browser_handoff') {
+        try {
+          const { probeChromeHubs } = require('./chrome-federation');
+          const probed = await probeChromeHubs({ timeoutMs: 800 });
+          const onlineHubs = (probed?.hubs || []).filter((h) => h && h.online && Number(h.port) !== Number(currentParams.port || 0));
+          if (onlineHubs.length > 0) {
+            const alt = onlineHubs[0];
+            currentParams = { ...currentParams, port: alt.port, preferredBrand: alt.brand || currentParams.preferredBrand };
+            lastStrategy = 'cdp_hub_failover';
+            evidence.push({ attempt, phase: 'recover', strategy: lastStrategy, newPort: alt.port, brand: alt.brand || null });
+            recoveredPlan = true;
+          }
+        } catch (_cdpFailErr) {}
       }
-      const pingRes = await hub.native.call('ping', {}, 4000);
-      if (pingRes && (pingRes.pid || pingRes.ok !== false)) {
-        lastStrategy = 'watchdog_native_restart';
-        evidence.push({ attempt, phase: 'recover', strategy: lastStrategy, newPid: pingRes.pid || hub.native.pid || null });
-        recoveredPlan = true;
+      if (!recoveredPlan && hub?.native) {
+        // Watchdog restart native daemon, restore safety/session state, run ping self-test, AND re-bind targetFp immediately!
+        try {
+          await hub.native.stop();
+        } catch (_sErr) {}
+        await hub.native.start();
+        if (typeof hub._loadSafetyStateFromDisk === 'function') {
+          hub._loadSafetyStateFromDisk({ force: true });
+        }
+        const pingRes = await hub.native.call('ping', {}, 4000);
+        if (pingRes && (pingRes.pid || pingRes.ok !== false)) {
+          let reboundRef = null;
+          if (targetFp && (currentParams.ref || currentParams.name)) {
+            try {
+              const postRestartTree = await hub.native.call(
+                'ui_tree',
+                { ...(currentParams.hwnd ? { hwnd: currentParams.hwnd } : {}), maxDepth: 16, maxElements: 350 },
+                Math.min(4500, timeoutMs)
+              );
+              const postMatch = matchFingerprintCandidates(targetFp, postRestartTree?.elements || [], {
+                windowBounds: postRestartTree?.window?.bounds || null
+              });
+              if (postMatch.matched && postMatch.candidate?.ref) {
+                currentParams = { ...currentParams, ref: postMatch.candidate.ref };
+                delete currentParams.name;
+                delete currentParams.query;
+                reboundRef = postMatch.candidate.ref;
+              } else if (postMatch.ambiguous) {
+                throw Object.assign(
+                  new Error(`[AMBIGUOUS_TARGET] Post-restart fingerprint rebind refused ambiguous match for ${toolName}: ${postMatch.reason}`),
+                  {
+                    errorCode: 'AMBIGUOUS_TARGET',
+                    healing: { attempts, failureClass: lastFailureClass, strategyUsed: 'watchdog_rebind_refused', healed: false, verified: false, ambiguous: true, evidence }
+                  }
+                );
+              }
+            } catch (rbErr) {
+              if (rbErr?.errorCode === 'AMBIGUOUS_TARGET') throw rbErr;
+            }
+          }
+          lastStrategy = 'watchdog_native_restart';
+          evidence.push({
+            attempt,
+            phase: 'recover',
+            strategy: lastStrategy,
+            newPid: pingRes.pid || hub.native.pid || null,
+            ...(reboundRef ? { reboundRef } : {})
+          });
+          recoveredPlan = true;
+        }
       }
     } else if (lastFailureClass === FAILURE_CLASSES.APP_BUSY_OR_CRASHED && hub?.native) {
       const waitMs = attempt === 1 ? 220 : 450;
@@ -1661,6 +1866,8 @@ async function runWriteWithSelfHealing({
       attempts,
       failureClass: lastFailureClass || FAILURE_CLASSES.NO_EFFECT,
       strategyUsed: lastStrategy,
+      healingMode,
+      ...(recommendedStrategy ? { recommendedStrategy } : {}),
       healed: false,
       evidence
     };
@@ -1680,6 +1887,8 @@ async function runWriteWithSelfHealing({
       attempts,
       failureClass: lastFailureClass || FAILURE_CLASSES.UNKNOWN,
       strategyUsed: lastStrategy,
+      healingMode,
+      ...(recommendedStrategy ? { recommendedStrategy } : {}),
       healed: false,
       verified: false,
       evidence
@@ -1691,10 +1900,13 @@ async function runWriteWithSelfHealing({
 module.exports = {
   FAILURE_CLASSES,
   WRITE_TOOLS_FOR_HEALING,
+  VALID_HEALING_MODES,
   DEFAULT_MAX_ATTEMPTS,
   DEFAULT_MAX_HEALING_MS,
   FINGERPRINT_MIN_SCORE,
   FINGERPRINT_MIN_MARGIN,
+  shouldHealTool,
+  suggestRecoveryStrategy,
   isHardSafetyBlock,
   isNonIdempotentAction,
   classifyFailure,

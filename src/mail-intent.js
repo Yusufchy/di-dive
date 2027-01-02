@@ -3,9 +3,9 @@
 function parseGmailIntent(raw, lang) {
   const t=String(raw||'').normalize('NFKC').trim(), bn=lang==='bn';
   const mail=/\b(?:gmail|e-?mail|inbox|mail)\b|জিমেইল|জি\s*মেইল|ই[\s-]*মেইল|ইনবক্স/u.test(t.toLowerCase());
-  const action=/\b(?:open|launch|go|visit|access|show|check|write|compose|draft|send|create|make)\b|খুল|খোল|ঢুক|যা[নও]|গিয়ে|গিয়ে|দেখ|চেক|লিখ|পাঠা|কর(?:তে|া|ু|ে|ো|বে)/iu.test(t);
+  const action=/\b(?:open|launch|go|visit|access|show|check|write|compose|draft|send|reply|create|make|patha\w*|khul\w*|kor\w*)\b|খুল|খোল|ঢুক|যা[নও]|গিয়ে|গিয়ে|দেখ|চেক|লিখ|পাঠা|কর(?:তে|া|ু|ে|ো|বে)/iu.test(t);
   if(!mail || !action || /^(?:please\s+)?(?:stop|cancel|pause|abort)\b|^(?:বন্ধ|থাম|বাতিল)/iu.test(t)) return null;
-  if (/\b(?:do not|don't|don’t|never)\b|(?:খুলবেন|পাঠাবেন|করবেন)\s+না/iu.test(t))return {defer:true};
+  if (/\b(?:do not|don't|don’t|never|(?:pathab[eo]n?|pathao|pathais|send\s+korb[eo]n?|reply\s+dib[eo]n?|korb[eo]n?|korona)\s*na|(?:shudhu|sudhu)\s+draft)\b|(?:খুলবেন|পাঠাবেন|পাঠাবে|পাঠাইস|করবেন|করবে|করিস)\s+না/iu.test(t))return {defer:true};
   if (
     (/\b(?:notepad|calculator|calc|whatsapp|telegram|excel|word|powerpoint|settings|explorer|terminal|vscode|paint|youtube|calendar|slack)\b|নোটপ্যাড|ক্যালকুলেটর|হোয়াটসঅ্যাপ|হোয়াটসঅ্যাপ|টেলিগ্রাম|এক্সেল|ওয়ার্ড|ওয়ার্ড|পাওয়ারপয়েন্ট|সেটিংস|এক্সপ্লোরার|টার্মিনাল|ইউটিউব/iu.test(t)) &&
     (/\b(?:and|then|after\s+that|also)\b|[,;&]|তারপর|এরপর|এবং|আর|খুলে|ওপেন\s*করে|চালু\s*করে/iu.test(t))

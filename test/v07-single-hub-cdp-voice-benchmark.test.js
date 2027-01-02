@@ -135,10 +135,39 @@ describe('v0.7 Item 1: Single-Hub Enforcement & Stale Native Daemon Hygiene', ()
     assert.equal(typeof snap.count, 'number');
     assert.ok(Array.isArray(snap.daemons));
     const keep = snap.daemons.map((d) => d.pid);
-    const dry = pruneStaleNativeDaemons({ keepPids: keep, dryRun: true });
-    assert.equal(dry.ok, true);
-    assert.equal(dry.dryRun, true);
-    assert.equal(dry.prunedCount, 0);
+
+    // 1. Live Windows dryRun must NEVER select any kept PID and NEVER kill anything
+    // (Under parallel `node --test`, sibling test files may transiently spawn a short-lived native PID
+    // between `listNativeDaemonsReadOnly()` and `pruneStaleNativeDaemons()`, so assert race-free invariants.)
+    const liveDry = pruneStaleNativeDaemons({ keepPids: keep, dryRun: true });
+    assert.equal(liveDry.ok, true);
+    assert.equal(liveDry.dryRun, true);
+    const keepSet = new Set(keep);
+    for (const entry of liveDry.killed) {
+      assert.equal(entry.dryRun, true);
+      assert.equal(keepSet.has(entry.pid), false, `kept PID ${entry.pid} must never be selected for pruning`);
+    }
+    assert.equal(liveDry.prunedCount, liveDry.killed.length);
+
+    // 2. Deterministic snapshot verification: keeping every PID in the captured snapshot prunes 0,
+    // and excluding a non-kept PID reports it strictly as dryRun without killing any process.
+    const fixedDryZero = pruneStaleNativeDaemons({ keepPids: keep, dryRun: true, snapshot: snap });
+    assert.equal(fixedDryZero.ok, true);
+    assert.equal(fixedDryZero.dryRun, true);
+    assert.equal(fixedDryZero.prunedCount, 0);
+
+    const syntheticSnap = {
+      count: 2,
+      daemons: [
+        { pid: 41001, parentPid: 40000, isSharedHubNative: true },
+        { pid: 41002, parentPid: 40001, isSharedHubNative: false }
+      ]
+    };
+    const syntheticDry = pruneStaleNativeDaemons({ keepPids: [41001], dryRun: true, snapshot: syntheticSnap });
+    assert.equal(syntheticDry.ok, true);
+    assert.equal(syntheticDry.dryRun, true);
+    assert.equal(syntheticDry.prunedCount, 1);
+    assert.deepEqual(syntheticDry.killed, [{ pid: 41002, parentPid: 40001, dryRun: true }]);
   });
 
   it('runDoctorReadOnly exposes nativeDaemons telemetry without creating tokens or mutating state', async () => {

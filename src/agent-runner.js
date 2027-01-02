@@ -38,7 +38,7 @@ const {
   compileOrchestratorPrompt,
   inspectToolOutputForSafetyStop
 } = require('./autonomous-orchestrator');
-const { compileExecutionContract } = require('./prompt-compiler');
+const { compileExecutionContract, resolveSelfCorrection, extractNegatedActions } = require('./prompt-compiler');
 const {
   detectUtteranceLanguage,
   analyzeDiagnosticEvidence,
@@ -431,15 +431,22 @@ function parseDeterministicCommand(prompt, preferredLang = null) {
   const lower = raw.toLowerCase();
   const isBn = lang === 'bn';
 
-  // 1b. Self-correction after leading negation MUST run BEFORE parseGmailIntent and pure-negation guards!
-  // e.g. "Gmail খুলবেন না, Calculator খুলুন।" or "Don't open Gmail, open Calculator" -> parse affirmative clause only.
+  // 1b. Self-correction after leading negation or mid-sentence correction MUST run BEFORE parseGmailIntent and pure-negation guards!
+  // e.g. "Gmail খুলবেন না, Calculator খুলুন।" / "Don't open Gmail, open Calculator" / "WhatsApp বাদ দিয়ে Telegram খোলো" / "Open Chrome, wait no, open Calculator"
   const bnSelfCorrect = raw.match(/^[^,।]+?(?:খুলবেন|খুলো|যাবেন|করবেন|পাঠাবেন|চালাবেন)\s+না\s*[,;।]\s*(.+)$/iu);
   const enSelfCorrect = raw.match(/^(?:don't|do\s+not|not)\s+[^,;]+[,;]\s*(.+)$/i);
-  const correctedClause = (bnSelfCorrect?.[1] || enSelfCorrect?.[1] || '').trim();
-  if (correctedClause && !/\b(?:don't|do\s+not|never)\b|(?:খুলবেন|পাঠাবেন|করবেন)\s+না[.!?। ]*$/iu.test(correctedClause)) {
+  const richSelfCorr = resolveSelfCorrection(raw);
+  const correctedClause = (bnSelfCorrect?.[1] || enSelfCorrect?.[1] || (richSelfCorr.detected ? richSelfCorr.resolvedText : '') || '').trim();
+  if (correctedClause && correctedClause !== raw && !/\b(?:don't|do\s+not|never)\b|(?:খুলবেন|পাঠাবেন|করবেন)\s+না[.!?। ]*$/iu.test(correctedClause)) {
     const inner = parseDeterministicCommand(correctedClause, lang);
     if (inner && inner.matched) {
-      return { ...inner, selfCorrectedFrom: raw };
+      return {
+        ...inner,
+        selfCorrectedFrom: raw,
+        selfCorrection: richSelfCorr.detected
+          ? richSelfCorr
+          : { detected: true, rejected: raw.replace(correctedClause, '').replace(/[,;।:\s]+$/u, '').trim().slice(0, 50), chosen: correctedClause.slice(0, 50), excludedTargets: [], resolvedText: correctedClause }
+      };
     }
   }
 
@@ -1971,8 +1978,21 @@ async function runNaturalCommand(
   const startedAll = Date.now();
   trace('TRANSCRIPT_NORMALIZED', { component: 'agent_runner', result: 'ok' });
 
-  const parsed = parseDeterministicCommand(cleanPrompt, language);
-  trace('INTENT_RESOLVED', { component: 'agent_runner', result: parsed?.intent || 'agent_fallback' });
+  const parsedRaw = parseDeterministicCommand(cleanPrompt, language);
+  // N4: Check if the active host has a pending clarification before letting deterministic parsing hijack concise answers
+  // (Hard Kill Switch / emergency stop ALWAYS wins unconditionally!)
+  let hasPendingClarification = false;
+  if (hub && hub._hostContextStore && typeof hub._hostContextStore.getPendingClarification === 'function' && parsedRaw?.intent !== 'safety_pause') {
+    const candidateHostIds = [
+      host,
+      hub.hostRouter?.getPreferredHost?.(),
+      hub.hostRouter?.resolveActiveHost?.()?.id,
+      hub._hostContextStore._lastActiveHostId
+    ].filter((h) => h && h !== 'auto');
+    hasPendingClarification = candidateHostIds.some((hid) => Boolean(hub._hostContextStore.getPendingClarification(hid)));
+  }
+  const parsed = hasPendingClarification ? null : parsedRaw;
+  trace('INTENT_RESOLVED', { component: 'agent_runner', result: parsed?.intent || (hasPendingClarification ? 'pending_clarification' : 'agent_fallback') });
 
   // Runtime Freshness TTL Gate: reject stale queued commands before dispatching actions (emergency stop always passes).
   if (isCommandExpired(effectiveDeadline, Date.now()) && (!parsed || parsed.intent !== 'safety_pause')) {
@@ -2317,6 +2337,60 @@ async function runNaturalCommand(
       });
       if (hub._conversationMemory.length > 8) {
         hub._conversationMemory.splice(0, hub._conversationMemory.length - 8);
+      }
+
+      // Automatic closed-loop learning from deterministic runs (strictly OWASP ASI06 non-tainted only)
+      const detSkipIntents = new Set(['greeting', 'hearing_check', 'safety_pause', 'safety_resume', 'annotate']);
+      const detHubTainted = Boolean(
+        hub._lastTaintState?.tainted ||
+        (typeof hub._getActiveTaintState === 'function' && hub._getActiveTaintState()?.tainted)
+      );
+      if (
+        hub.memoryEngine &&
+        typeof hub.memoryEngine.distillConversationTurn === 'function' &&
+        !detHubTainted &&
+        !detSkipIntents.has(parsed.intent)
+      ) {
+        try {
+          const isSafetyOrCancelErr = Boolean(
+            failedError && /HARD KILL SWITCH|PAUSED|Sensitive Window|Safety Block|CaMeL|Stopped|কাজ থামানো/i.test(failedError)
+          );
+          if (ok && !hub.paused && !hub.killSwitchLatched) {
+            hub.memoryEngine.distillConversationTurn({
+              rawPrompt: parsed.selfCorrectedFrom || cleanPrompt,
+              normalizedPrompt: cleanPrompt,
+              reply: finalReply,
+              selfCorrection: parsed.selfCorrection || null,
+              negatedActions: extractNegatedActions(cleanPrompt),
+              domain: parsed.intent || 'deterministic',
+              project: 'general',
+              appName: steps[steps.length - 1]?.target || 'desktop',
+              toolHint: steps[0]?.tool || parsed.intent,
+              steps: steps.map((s) => s.label || s.tool),
+              outcome: 'verified',
+              verified: true,
+              tainted: false,
+              source: 'VERIFIED_EXECUTION',
+              correlationId: cid
+            });
+          } else if (!ok && !isSafetyOrCancelErr && !signal?.aborted) {
+            hub.memoryEngine.distillConversationTurn({
+              rawPrompt: cleanPrompt,
+              normalizedPrompt: cleanPrompt,
+              domain: parsed.intent || 'deterministic',
+              project: 'general',
+              appName: steps[steps.length - 1]?.target || 'desktop',
+              toolHint: steps[steps.length - 1]?.tool || parsed.intent,
+              outcome: 'failed',
+              verified: false,
+              errorCode: 'DETERMINISTIC_STEP_FAILED',
+              errorSummary: failedError || 'Deterministic command failed',
+              tainted: false,
+              source: 'VERIFIED_EXECUTION',
+              correlationId: cid
+            });
+          }
+        } catch (_detMemErr) {}
       }
     }
 
@@ -2759,6 +2833,29 @@ async function runNaturalCommand(
           verifiedActionCount: 0,
           status: 'unverified'
         };
+        const unvHubTainted = Boolean(
+          hub?._lastTaintState?.tainted ||
+          (typeof hub?._getActiveTaintState === 'function' && hub._getActiveTaintState()?.tainted)
+        );
+        if (hub?.memoryEngine && typeof hub.memoryEngine.distillConversationTurn === 'function' && !unvHubTainted) {
+          try {
+            hub.memoryEngine.distillConversationTurn({
+              rawPrompt: cleanPrompt,
+              normalizedPrompt: orchestratorNorm.normalizedTranscript || cleanPrompt,
+              domain: executionContract.domain || 'desktop_uia',
+              project: executionContract.project || 'general',
+              appName: hostId,
+              toolHint: modeTag,
+              outcome: 'unverified',
+              verified: false,
+              errorCode: 'HOST_UNVERIFIED_EXIT',
+              errorSummary: unverifiedErr,
+              tainted: false,
+              source: 'VERIFIED_EXECUTION',
+              correlationId: cid
+            });
+          } catch (_uErr) {}
+        }
         emitHubActivity(hub, {
           type: 'run_done',
           runId,
@@ -2804,12 +2901,13 @@ async function runNaturalCommand(
         status: 'verified'
       };
 
-      // Safely record verified procedural skill ONLY after verified non-tainted execution
+      // Safely record verified procedural skill & distill conversation/self-correction/preference lessons ONLY after verified non-tainted execution
+      // L1: Unified CognitiveMemoryEngine is the single source of truth; legacy skill-memory.json is only used when memoryEngine is absent.
       const hubTainted = Boolean(
         hub?._lastTaintState?.tainted ||
         (typeof hub?._getActiveTaintState === 'function' && hub._getActiveTaintState()?.tainted)
       );
-      if (hub?.stateDir && !hubTainted && !hub.paused && !hub.killSwitchLatched && cleanPrompt.length >= 6) {
+      if (!hub?.memoryEngine && hub?.stateDir && !hubTainted && !hub.paused && !hub.killSwitchLatched && cleanPrompt.length >= 6) {
         try {
           recordVerifiedSkill(hub.stateDir, {
             intentPattern: orchestratorNorm.normalizedTranscript || cleanPrompt,
@@ -2818,8 +2916,28 @@ async function runNaturalCommand(
             toolHint: hostSteps[0]?.tool || modeTag
           });
         } catch (_skillErr) {}
-        if (hub?.memoryEngine && typeof hub.memoryEngine.recordVerifiedEpisode === 'function') {
-          try {
+      }
+      if (!hubTainted && !hub?.paused && !hub?.killSwitchLatched && hub?.memoryEngine) {
+        try {
+          if (typeof hub.memoryEngine.distillConversationTurn === 'function') {
+            hub.memoryEngine.distillConversationTurn({
+              rawPrompt: cleanPrompt,
+              normalizedPrompt: orchestratorNorm.normalizedTranscript || cleanPrompt,
+              reply,
+              selfCorrection: executionContract.selfCorrection || null,
+              negatedActions: executionContract.negatedActions || [],
+              domain: executionContract.domain || orchestratorPlan?.primaryDomain || 'desktop_uia',
+              project: executionContract.project || 'general',
+              appName: hub?._activeWindowCache?.win?.processName || hostId,
+              toolHint: hostSteps[0]?.tool || modeTag,
+              steps: hostSteps.length ? hostSteps.map((s) => s.label || s.tool) : [`Verified via ${hostLabel}`],
+              outcome: 'verified',
+              verified: true,
+              tainted: false,
+              source: 'VERIFIED_EXECUTION',
+              correlationId: cid
+            });
+          } else if (typeof hub.memoryEngine.recordVerifiedEpisode === 'function') {
             hub.memoryEngine.recordVerifiedEpisode({
               prompt: orchestratorNorm.normalizedTranscript || cleanPrompt,
               domain: orchestratorPlan?.primaryDomain || 'desktop_uia',
@@ -2829,8 +2947,8 @@ async function runNaturalCommand(
               tainted: false,
               correlationId: cid
             });
-          } catch (_memErr) {}
-        }
+          }
+        } catch (_memErr) {}
       }
 
       if (hub) {
@@ -2883,6 +3001,39 @@ async function runNaturalCommand(
         narration: reply
       });
 
+      const selfReview = auditCompletedTask({
+        instruction: cleanPrompt,
+        result: {
+          ok: true,
+          status: verifiedReceipt?.status || 'verified',
+          executionReceipt: verifiedReceipt,
+          summary: reply,
+          steps: hostSteps
+        },
+        autonomyMode: hub?.autonomyMode || 'read_only'
+      });
+
+      // L5: Feed non-blocked self-review gaps into error-journal.jsonl so repeated verification gaps surface in Daily Digest
+      if (!hubTainted && selfReview && Array.isArray(selfReview.gaps) && selfReview.gaps.length > 0 && selfReview.status !== 'blocked' && hub?.memoryEngine?.distillConversationTurn) {
+        try {
+          hub.memoryEngine.distillConversationTurn({
+            rawPrompt: cleanPrompt,
+            normalizedPrompt: orchestratorNorm.normalizedTranscript || cleanPrompt,
+            domain: executionContract.domain || 'desktop_uia',
+            project: executionContract.project || 'general',
+            appName: hostId,
+            toolHint: `${modeTag}:self_review`,
+            outcome: 'unverified',
+            verified: false,
+            errorCode: 'SELF_REVIEW_GAP',
+            errorSummary: selfReview.unresolvedItems.join('; ').slice(0, 160),
+            tainted: false,
+            source: 'VERIFIED_EXECUTION',
+            correlationId: cid
+          });
+        } catch (_srErr) {}
+      }
+
       return {
         ok: true,
         status: 'verified',
@@ -2922,17 +3073,7 @@ async function runNaturalCommand(
         screenshot: null,
         summary: reply,
         replyText: reply,
-        selfReview: auditCompletedTask({
-          instruction: cleanPrompt,
-          result: {
-            ok: true,
-            status: verifiedReceipt?.status || 'verified',
-            executionReceipt: verifiedReceipt,
-            summary: reply,
-            steps: hostSteps
-          },
-          autonomyMode: hub?.autonomyMode || 'read_only'
-        })
+        selfReview
       };
     } catch (hostErr) {
       if (hub && hostId === 'antigravity') {
@@ -2981,6 +3122,30 @@ async function runNaturalCommand(
           summary: stoppedMsg,
           replyText: stoppedMsg
         };
+      }
+      // L3: Log non-safety, non-cancelled host execution failure into error-journal.jsonl
+      const errHubTainted = Boolean(
+        hub?._lastTaintState?.tainted ||
+        (typeof hub?._getActiveTaintState === 'function' && hub._getActiveTaintState()?.tainted)
+      );
+      if (!errHubTainted && !/Sensitive Window|Safety Block|CaMeL/i.test(errMsg) && hub?.memoryEngine?.distillConversationTurn) {
+        try {
+          hub.memoryEngine.distillConversationTurn({
+            rawPrompt: cleanPrompt,
+            normalizedPrompt: orchestratorNorm.normalizedTranscript || cleanPrompt,
+            domain: executionContract.domain || 'desktop_uia',
+            project: executionContract.project || 'general',
+            appName: hostId,
+            toolHint: modeTag,
+            outcome: 'failed',
+            verified: false,
+            errorCode: 'CONVERSATION_FAILED',
+            errorSummary: errMsg.slice(0, 160),
+            tainted: false,
+            source: 'VERIFIED_EXECUTION',
+            correlationId: cid
+          });
+        } catch (_errMem) {}
       }
       throw new Error(`${hostLabel} host bridge error: ${errMsg}`);
     }
@@ -3305,6 +3470,56 @@ async function runNaturalCommand(
     banner: ok ? (isBn ? 'উত্তর প্রস্তুত' : 'Response ready') : summaryText,
     durationMs: 1600
   });
+
+  if (!cancelled && hub?.memoryEngine && typeof hub.memoryEngine.distillConversationTurn === 'function') {
+    const gemTainted = Boolean(
+      hub._lastTaintState?.tainted ||
+      (typeof hub._getActiveTaintState === 'function' && hub._getActiveTaintState()?.tainted)
+    );
+    if (!gemTainted) {
+      try {
+        const gemSelfCorr = resolveSelfCorrection(cleanPrompt, { recentConversation: hub._conversationMemory || [] });
+        if (ok) {
+          hub.memoryEngine.distillConversationTurn({
+            rawPrompt: cleanPrompt,
+            normalizedPrompt: gemSelfCorr.detected ? gemSelfCorr.resolvedText : cleanPrompt,
+            reply: summaryText,
+            selfCorrection: gemSelfCorr.detected ? gemSelfCorr : null,
+            negatedActions: extractNegatedActions(cleanPrompt),
+            domain: 'gemini_agent',
+            project: 'general',
+            appName: hub._activeWindowCache?.win?.processName || 'gemini_agent',
+            toolHint: steps[0]?.tool || 'gemini_agent',
+            steps: steps.map((s) => s.label || s.tool),
+            outcome: 'verified',
+            verified: true,
+            tainted: false,
+            source: 'VERIFIED_EXECUTION',
+            correlationId: cid
+          });
+        } else if (failed) {
+          const firstFail = steps.find((s) => s.ok === false);
+          if (firstFail && !/Sensitive Window|PAUSED|HARD KILL SWITCH|Safety Block|CaMeL/i.test(String(firstFail.error || ''))) {
+            hub.memoryEngine.distillConversationTurn({
+              rawPrompt: cleanPrompt,
+              normalizedPrompt: cleanPrompt,
+              domain: 'gemini_agent',
+              project: 'general',
+              appName: hub._activeWindowCache?.win?.processName || 'gemini_agent',
+              toolHint: firstFail.tool || 'gemini_agent',
+              outcome: 'failed',
+              verified: false,
+              errorCode: 'GEMINI_STEP_FAILED',
+              errorSummary: firstFail.error || 'Gemini agent step failed',
+              tainted: false,
+              source: 'VERIFIED_EXECUTION',
+              correlationId: cid
+            });
+          }
+        }
+      } catch (_gemMemErr) {}
+    }
+  }
 
   emitHubActivity(hub, {
     type: 'run_done',
@@ -3944,7 +4159,7 @@ async function runVoiceAudioCommand(
         hub?._lastTaintState?.tainted ||
         (typeof hub?._getActiveTaintState === 'function' && hub._getActiveTaintState()?.tainted)
       );
-      if (hub?.stateDir && !audioHubTainted && !hub.paused && !hub.killSwitchLatched && resolvedTranscript.length >= 6) {
+      if (!hub?.memoryEngine && hub?.stateDir && !audioHubTainted && !hub.paused && !hub.killSwitchLatched && resolvedTranscript.length >= 6) {
         try {
           recordVerifiedSkill(hub.stateDir, {
             intentPattern: postNorm?.normalizedTranscript || resolvedTranscript,
@@ -3953,8 +4168,29 @@ async function runVoiceAudioCommand(
             toolHint: 'antigravity_host'
           });
         } catch (_skillErr) {}
-        if (hub?.memoryEngine && typeof hub.memoryEngine.recordVerifiedEpisode === 'function') {
-          try {
+      }
+      if (!audioHubTainted && !hub?.paused && !hub?.killSwitchLatched && resolvedTranscript.length >= 4 && hub?.memoryEngine) {
+        try {
+          const voiceSelfCorr = resolveSelfCorrection(resolvedTranscript, { recentConversation: hub._conversationMemory || [] });
+          if (typeof hub.memoryEngine.distillConversationTurn === 'function') {
+            hub.memoryEngine.distillConversationTurn({
+              rawPrompt: resolvedTranscript,
+              normalizedPrompt: postNorm?.normalizedTranscript || resolvedTranscript,
+              reply: finalReply,
+              selfCorrection: voiceSelfCorr.detected ? voiceSelfCorr : null,
+              negatedActions: extractNegatedActions(resolvedTranscript),
+              domain: 'voice_multimodal',
+              project: 'general',
+              appName: hub?._activeWindowCache?.win?.processName || 'antigravity',
+              toolHint: 'antigravity_host',
+              steps: agSteps.length ? agSteps.map((s) => s.label || s.tool) : ['Verified via Antigravity voice turn'],
+              outcome: 'verified',
+              verified: true,
+              tainted: false,
+              source: 'VERIFIED_EXECUTION',
+              correlationId: cid
+            });
+          } else if (typeof hub.memoryEngine.recordVerifiedEpisode === 'function') {
             hub.memoryEngine.recordVerifiedEpisode({
               prompt: postNorm?.normalizedTranscript || resolvedTranscript,
               domain: 'voice_multimodal',
@@ -3964,8 +4200,8 @@ async function runVoiceAudioCommand(
               tainted: false,
               correlationId: cid
             });
-          } catch (_memErr) {}
-        }
+          }
+        } catch (_memErr) {}
       }
 
       if (hub) {

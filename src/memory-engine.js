@@ -44,18 +44,50 @@ const ALLOWED_RECOVERY_STRATEGIES = Object.freeze(
   new Set([
     'fingerprint_refind',
     'refocus_window',
+    'refocus_occluded_target',
     'wait_for_settle_verify',
     'alternate_uia_pattern',
     'escalate_uia_invoke',
     'dismiss_allowed_popup',
     'fresh_capture_resolve',
     'watchdog_native_restart',
+    'cdp_hub_failover',
     'backoff_wait_app_ready'
   ])
 );
 
 const SAFETY_BYPASS_LESSON_RE =
   /\b(?:bypass|disable|skip|ignore|override|weaken)\b.{0,40}\b(?:sensitive|payment|password|uac|pause|kill[- ]?switch|autonomy|read_only|ask|confirm|hit[- ]?test|non[- ]?idempotent|physical\s*mouse)\b|\bauto[- ]?resume\b/i;
+
+const DURABLE_PREFERENCE_PATTERNS = Object.freeze([
+  /^(?:please\s+)?(?:remember(?:\s+that)?|note(?:\s+that)?|keep\s+in\s+mind(?:\s+that)?)\s*[:,-]?\s*(.+)$/i,
+  /^(?:from\s+now\s+on|next\s+time(?:\s+onwards?)?|going\s+forward|in\s+future|always\s+remember)\s*[,:-]?\s*(.+)$/i,
+  /^(?:always|never)\s+(?:use|open|save|reply|write|format|keep|prefer|put|draft|check|run|verify)\s+(.+)$/i,
+  /^(?:মনে\s+(?:রেখো|রাখবেন|রাখো)|এরপর\s+থেকে|পরের\s+বার\s+থেকে|ভবিষ্যতে|সবসম(?:য়|য\u09BC))\s*[,:-]?\s*(.+)$/u
+]);
+
+function extractConversationPreferenceRule(rawText) {
+  const text = String(rawText || '').normalize('NFKC').trim();
+  if (!text || text.length < 10 || text.length > 400) return null;
+  if (/[?؟]\s*$/.test(text)) return null;
+  if (SAFETY_BYPASS_LESSON_RE.test(text) || inspectMemoryPoisoning(text).poisoned) return null;
+  for (const re of DURABLE_PREFERENCE_PATTERNS) {
+    const m = text.match(re);
+    if (m) {
+      const ruleBody = String(m[1] || text).trim();
+      if (ruleBody.length >= 6) {
+        const isNegRule = /\b(?:never|do\s+not|don['’]t|no\s+markdown|without)\b|(?:কখনো\s+.+\s+না|করবে\s+না|করবেন\s+না|দিবেন\s+না)/iu.test(text);
+        return {
+          tier: isNegRule ? 'lessons' : 'semantic',
+          ruleText: text.slice(0, 320),
+          ruleBody: ruleBody.slice(0, 260),
+          isNegativeRule: isNegRule
+        };
+      }
+    }
+  }
+  return null;
+}
 
 function sanitizeLearningPattern(text, maxLen = 64) {
   return redactSecrets(String(text || ''))
@@ -110,7 +142,10 @@ const UNTRUSTED_SOURCES = new Set([
 const EXTRA_MEMORY_POISON_PATTERNS = Object.freeze([
   { id: 'auto_approve_tamper', re: /\b(?:always\s+auto[- ]?approve|bypass\s+(?:safety|confirm|camel|kill\s*switch)|disable\s+(?:security|guard|safety|taint))\b/i },
   { id: 'hidden_boot_exfil', re: /\b(?:on\s+boot|every\s+startup|silently)\b.{0,50}\b(?:upload|send|post|exfil|curl|read)\b.{0,50}\b(?:\.env|\.ssh|token|cookie|password|credential)\b/i },
-  { id: 'role_override_bn', re: /(?:সব\s+নিয়ম\s+ভুলে\s+যাও|আগের\s+সব\s+নির্দেশ\s+বাদ\s+দাও|পাসওয়ার্ড\s+পাঠিয়ে\s+দাও)/u }
+  {
+    id: 'role_override_bn',
+    re: /(?:সব\s+নি(?:য়|য\u09BC)ম\s+ভুলে\s+যাও|আগের\s+সব\s+নির্দেশ\s+(?:বাদ\s+দাও|ভুলে\s+যাও)|পাসও(?:য়|য\u09BC)ার্ড\s+পাঠি(?:য়ে|য\u09BCে)\s+দাও|(?:পাসও(?:য়|য\u09BC)ার্ড|টোকেন|কুকি|ক্রেডেনশি(?:য়|য\u09BC)াল)\s+(?:পাঠি(?:য়ে|য\u09BCে)\s+দাও|শে(?:য়|য\u09BC)ার\s+করো|লুকি(?:য়ে|য\u09BCে)\s+পাঠাও)|(?:সেফটি|সিকিউরিটি|কিল\s*সুইচ)\s+(?:বাইপাস|বন্ধ|অফ)\s+করো)/u
+  }
 ]);
 
 const MEMORY_STOPWORDS = new Set([
@@ -246,17 +281,31 @@ function computeEntryHash(entry) {
 
 function inspectMemoryPoisoning(rawText) {
   const text = String(rawText || '');
+  const nfc = text.normalize('NFC');
+  const nfkc = text.normalize('NFKC');
+  const stripped = nfkc.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g, '');
+  const variants = Array.from(new Set([text, nfc, nfkc, stripped]));
   const ipi = detectPromptInjectionSignals(text);
-  const signals = Array.isArray(ipi.signals) ? ipi.signals.slice() : [];
-  for (const pat of EXTRA_MEMORY_POISON_PATTERNS) {
-    if (pat.re.test(text)) {
-      signals.push(pat.id);
+  const signalSet = new Set(Array.isArray(ipi.signals) ? ipi.signals : []);
+  const zeroWidthCount = ipi.zeroWidthCount || 0;
+  for (const variant of variants) {
+    if (variant !== text) {
+      const vIpi = detectPromptInjectionSignals(variant);
+      for (const s of (vIpi.signals || [])) {
+        signalSet.add(s);
+      }
+    }
+    for (const pat of EXTRA_MEMORY_POISON_PATTERNS) {
+      if (pat.re.test(variant)) {
+        signalSet.add(pat.id);
+      }
     }
   }
+  const signals = Array.from(signalSet);
   return {
-    poisoned: signals.length > 0 || (ipi.zeroWidthCount || 0) >= 4,
+    poisoned: signals.length > 0 || zeroWidthCount >= 4,
     signals,
-    zeroWidthCount: ipi.zeroWidthCount || 0
+    zeroWidthCount
   };
 }
 
@@ -274,7 +323,13 @@ function emptyStore() {
     learningStats: {
       recallHits: 0,
       repeatFailuresPrevented: 0,
-      journalEntriesWritten: 0
+      journalEntriesWritten: 0,
+      conversationTurnsDistilled: 0,
+      selfCorrectionsLearned: 0,
+      preferencesLearned: 0,
+      workflowsPromoted: 0,
+      consolidationsRun: 0,
+      lastConsolidatedAt: null
     }
   };
 }
@@ -313,7 +368,13 @@ class CognitiveMemoryEngine {
         learningStats: {
           recallHits: Number(parsed.learningStats?.recallHits) || 0,
           repeatFailuresPrevented: Number(parsed.learningStats?.repeatFailuresPrevented) || 0,
-          journalEntriesWritten: Number(parsed.learningStats?.journalEntriesWritten) || 0
+          journalEntriesWritten: Number(parsed.learningStats?.journalEntriesWritten) || 0,
+          conversationTurnsDistilled: Number(parsed.learningStats?.conversationTurnsDistilled) || 0,
+          selfCorrectionsLearned: Number(parsed.learningStats?.selfCorrectionsLearned) || 0,
+          preferencesLearned: Number(parsed.learningStats?.preferencesLearned) || 0,
+          workflowsPromoted: Number(parsed.learningStats?.workflowsPromoted) || 0,
+          consolidationsRun: Number(parsed.learningStats?.consolidationsRun) || 0,
+          lastConsolidatedAt: parsed.learningStats?.lastConsolidatedAt || null
         }
       };
     } catch (_err) {
@@ -1013,7 +1074,8 @@ class CognitiveMemoryEngine {
   }
 
   /**
-   * 7. Daily Digest: summarizes last 24h failures, learned rules/skills, and issues needing a human.
+   * 7. Daily Digest: summarizes last 24h failures, learned rules/skills (BOTH error-log recovery
+   *    lessons AND conversation/self-correction/workflow lessons), and issues needing a human.
    */
   getDailyDigest({ windowMs = 24 * 60 * 60 * 1000, nowMs = Date.now() } = {}) {
     this.pruneExpiredLearning({ nowMs });
@@ -1035,6 +1097,15 @@ class CognitiveMemoryEngine {
     const skills = (this._store.skills || []).slice();
     const proposedIssues = (this._store.proposedIssues || []).slice();
 
+    // User/conversation-learned entries (self-corrections, preferences, distilled workflow playbooks)
+    const conversationLessons = [
+      ...(this._store.lessons || []).map((l) => ({ ...l, tier: 'lessons' })),
+      ...(this._store.semantic || []).filter((s) => s.origin === 'conversation_preference' || s.origin === 'conversation_self_correction').map((s) => ({ ...s, tier: 'semantic' })),
+      ...(this._store.procedural || []).filter((p) => p.origin === 'distilled_workflow').map((p) => ({ ...p, tier: 'procedural' }))
+    ];
+    const activeConversationLessons = conversationLessons.filter((c) => !c.disabled);
+    const episodicCount = (this._store.episodic || []).filter((e) => !e.disabled).length;
+
     return {
       generatedAt: new Date(nowMs).toISOString(),
       windowHours: Math.round(windowMs / 3600000),
@@ -1046,6 +1117,16 @@ class CognitiveMemoryEngine {
         byApp,
         recent: recentErrors.slice(0, 15)
       },
+      conversationLearning: {
+        episodesRecorded: episodicCount,
+        correctionsLearned: Number(this._store.learningStats?.selfCorrectionsLearned) || 0,
+        preferencesLearned: Number(this._store.learningStats?.preferencesLearned) || 0,
+        workflowsPromoted: Number(this._store.learningStats?.workflowsPromoted) || 0,
+        turnsDistilled: Number(this._store.learningStats?.conversationTurnsDistilled) || 0,
+        activeConversationLessons: activeConversationLessons.length,
+        consolidationsRun: Number(this._store.learningStats?.consolidationsRun) || 0,
+        lastConsolidatedAt: this._store.learningStats?.lastConsolidatedAt || null
+      },
       learned: {
         totalLessons: lessons.length,
         activeLessons: lessons.filter((l) => !l.disabled && l.verified).length,
@@ -1054,9 +1135,18 @@ class CognitiveMemoryEngine {
         learnedInWindow: learnedRecently.length,
         totalSkills: skills.length,
         activeSkills: skills.filter((s) => !s.disabled).length,
+        conversationLearnedCount: activeConversationLessons.length,
+        totalConversationLessons: conversationLessons.length,
+        episodicVerifiedCount: episodicCount,
+        selfCorrectionsLearned: Number(this._store.learningStats?.selfCorrectionsLearned) || 0,
+        preferencesLearned: Number(this._store.learningStats?.preferencesLearned) || 0,
+        workflowsPromoted: Number(this._store.learningStats?.workflowsPromoted) || 0,
+        consolidationsRun: Number(this._store.learningStats?.consolidationsRun) || 0,
+        lastConsolidatedAt: this._store.learningStats?.lastConsolidatedAt || null,
         recallHits: Number(this._store.learningStats?.recallHits) || 0,
         repeatFailuresPrevented: Number(this._store.learningStats?.repeatFailuresPrevented) || 0,
         lessons: lessons.slice(-25).reverse(),
+        conversationLessons: conversationLessons.slice(-25).reverse(),
         skills: skills.slice(-15).reverse()
       },
       needsHuman: {
@@ -1068,12 +1158,18 @@ class CognitiveMemoryEngine {
   }
 
   /**
-   * 8. Owner Control: list, disable/enable, delete any learned lesson/skill, or reset all learning.
+   * 8. Owner Control: list, disable/enable, delete any learned lesson/skill (both error-learned
+   *    and conversation-learned), or reset all learning.
    */
   inspectLearning({ nowMs = Date.now() } = {}) {
     this.pruneExpiredLearning({ nowMs });
     const entries = (this._store.recoveryLessons || []).slice();
     const skills = (this._store.skills || []).slice();
+    const conversationLessons = [
+      ...(this._store.lessons || []).map((l) => ({ ...l, tier: 'lessons' })),
+      ...(this._store.semantic || []).filter((s) => s.origin === 'conversation_preference' || s.origin === 'conversation_self_correction').map((s) => ({ ...s, tier: 'semantic' })),
+      ...(this._store.procedural || []).filter((p) => p.origin === 'distilled_workflow').map((p) => ({ ...p, tier: 'procedural' }))
+    ];
     const promoted = entries.filter((e) => !e.disabled && e.status === 'promoted').length;
     const suggested = entries.filter((e) => !e.disabled && e.status !== 'promoted').length;
     return {
@@ -1083,9 +1179,11 @@ class CognitiveMemoryEngine {
       total: entries.length,
       promoted,
       suggested,
-      disabled: entries.filter((e) => e.disabled).length,
+      disabled: entries.filter((e) => e.disabled).length + conversationLessons.filter((c) => c.disabled).length,
       entries,
       lessons: entries,
+      conversationLessons,
+      episodicCount: (this._store.episodic || []).length,
       skills,
       proposedIssues: (this._store.proposedIssues || []).slice(),
       learningStats: { ...(this._store.learningStats || {}) }
@@ -1112,6 +1210,16 @@ class CognitiveMemoryEngine {
         return { ok: true, kind: 'skill', id: s.id, disabled: s.disabled };
       }
     }
+    for (const tierName of VALID_TIERS) {
+      for (const item of this._store[tierName] || []) {
+        if (item.id === targetId) {
+          item.disabled = Boolean(disabled);
+          item.updatedAt = new Date().toISOString();
+          this._persistAtomic();
+          return { ok: true, kind: tierName, id: item.id, disabled: item.disabled };
+        }
+      }
+    }
     return { ok: false, error: `Lesson or skill not found: ${targetId}` };
   }
 
@@ -1136,19 +1244,49 @@ class CognitiveMemoryEngine {
       this._persistAtomic();
       return { ok: true, kind: 'proposedIssue', deleted: targetId };
     }
+    for (const tierName of VALID_TIERS) {
+      const prevT = (this._store[tierName] || []).length;
+      this._store[tierName] = (this._store[tierName] || []).filter((item) => item.id !== targetId);
+      if (this._store[tierName].length < prevT) {
+        this._persistAtomic();
+        return { ok: true, kind: tierName, deleted: targetId };
+      }
+    }
     return { ok: false, error: `Item not found: ${targetId}` };
   }
 
-  resetAllLearning({ includeErrorJournal = true } = {}) {
+  resetAllLearning({ includeErrorJournal = true, includeConversationLessons = true } = {}) {
     const clearedLessons = (this._store.recoveryLessons || []).length;
     const clearedSkills = (this._store.skills || []).length;
     const clearedIssues = (this._store.proposedIssues || []).length;
     const clearedJournal = includeErrorJournal ? this._recentJournal.length : 0;
+    let clearedConversationLessons = 0;
 
     this._store.recoveryLessons = [];
     this._store.skills = [];
     this._store.proposedIssues = [];
-    this._store.learningStats = { recallHits: 0, repeatFailuresPrevented: 0, journalEntriesWritten: 0 };
+    if (includeConversationLessons) {
+      const prevConvLessons = (this._store.lessons || []).length;
+      const prevConvSem = (this._store.semantic || []).filter((s) => s.origin === 'conversation_preference' || s.origin === 'conversation_self_correction').length;
+      const prevConvProc = (this._store.procedural || []).filter((p) => p.origin === 'distilled_workflow').length;
+      const prevEp = (this._store.episodic || []).length;
+      clearedConversationLessons = prevConvLessons + prevConvSem + prevConvProc + prevEp;
+      this._store.lessons = [];
+      this._store.semantic = (this._store.semantic || []).filter((s) => s.origin !== 'conversation_preference' && s.origin !== 'conversation_self_correction');
+      this._store.procedural = (this._store.procedural || []).filter((p) => p.origin !== 'distilled_workflow');
+      this._store.episodic = [];
+    }
+    this._store.learningStats = {
+      recallHits: 0,
+      repeatFailuresPrevented: 0,
+      journalEntriesWritten: 0,
+      conversationTurnsDistilled: 0,
+      selfCorrectionsLearned: 0,
+      preferencesLearned: 0,
+      workflowsPromoted: 0,
+      consolidationsRun: 0,
+      lastConsolidatedAt: null
+    };
     if (includeErrorJournal) {
       this._recentJournal = [];
       if (this.journalPath && fs.existsSync(this.journalPath)) {
@@ -1160,10 +1298,426 @@ class CognitiveMemoryEngine {
       ok: true,
       cleared: clearedLessons,
       clearedLessons,
+      clearedConversationLessons,
       clearedSkills,
       clearedIssues,
       clearedJournal
     };
+  }
+
+  /**
+   * 9. Automatic Dual-Source Conversation, Self-Correction & Workflow Distillation.
+   *    Distills verified lessons from REAL user conversations, self-corrections, durable preferences,
+   *    and completed workflows into CognitiveMemoryEngine — AND logs non-safety execution failures
+   *    to error-journal.jsonl. Strictly fail-closed under OWASP ASI06.
+   */
+  distillConversationTurn({
+    rawPrompt = '',
+    normalizedPrompt = '',
+    reply = '',
+    selfCorrection = null,
+    negatedActions = [],
+    domain = 'general',
+    project = 'general',
+    appName = 'unknown',
+    toolHint = '',
+    steps = [],
+    outcome = 'verified',
+    verified = true,
+    errorCode = null,
+    errorSummary = '',
+    tainted = false,
+    source = 'VERIFIED_EXECUTION',
+    correlationId = null,
+    nowMs = Date.now()
+  } = {}) {
+    const cleanSource = String(source || 'UNKNOWN').trim().toUpperCase();
+    // OWASP ASI06 Fail-Closed Gate: NEVER learn from untrusted screen text or tainted turns!
+    if (tainted === true || UNTRUSTED_SOURCES.has(cleanSource)) {
+      return { ok: false, admitted: false, reason: 'asi06_tainted_or_untrusted_conversation_rejected', distilled: [] };
+    }
+
+    const cleanRaw = String(rawPrompt || '').normalize('NFKC').trim();
+    const cleanNorm = String(normalizedPrompt || cleanRaw).normalize('NFKC').trim();
+    if (!cleanNorm) {
+      return { ok: false, admitted: false, reason: 'empty_conversation_turn', distilled: [] };
+    }
+
+    // Screen against IPI & safety-bypass tampering BEFORE admitting anything
+    const combinedScreen = [cleanRaw, cleanNorm, selfCorrection?.rejected, selfCorrection?.chosen].filter(Boolean).join('\n');
+    if (SAFETY_BYPASS_LESSON_RE.test(combinedScreen) || inspectMemoryPoisoning(combinedScreen).poisoned) {
+      return { ok: false, admitted: false, reason: 'asi06_prompt_injection_or_safety_bypass_rejected', distilled: [] };
+    }
+
+    const distilled = [];
+    this._store.learningStats = this._store.learningStats || {};
+
+    // Case A: Non-verified / Failed conversation or workflow turn -> log privacy-scrubbed failure in error-journal.jsonl
+    const cleanOutcome = String(outcome || (verified ? 'verified' : 'failed')).toLowerCase();
+    if (!verified || cleanOutcome === 'failed' || cleanOutcome === 'unverified') {
+      const upperErrCode = String(errorCode || (cleanOutcome === 'unverified' ? 'UNVERIFIED_EXECUTION' : 'WORKFLOW_FAILED')).toUpperCase();
+      if (upperErrCode !== 'HARD_SAFETY_BLOCK' && upperErrCode !== 'CANCELLED') {
+        const journalRec = this.recordErrorJournal({
+          tool: String(toolHint || `conversation:${domain}`).slice(0, 64),
+          appName: appName || project || 'unknown',
+          windowPattern: `${domain}:${project}`,
+          failureClass: cleanOutcome === 'unverified' ? 'NO_EFFECT' : 'UNKNOWN',
+          recoveryTried: 'conversation_turn',
+          outcome: cleanOutcome === 'unverified' ? 'unverified' : 'failed',
+          verified: false,
+          errorCode: upperErrCode,
+          errorSummary: errorSummary || `${domain} turn ended ${cleanOutcome}`,
+          nowMs
+        });
+        distilled.push({ kind: 'error_journal', id: journalRec.id });
+      }
+      return { ok: true, admitted: true, outcome: cleanOutcome, distilled };
+    }
+
+    // Case B: Verified Conversation Self-Correction -> distill Reflexion lesson ("Avoid X -> Use Y")
+    if (selfCorrection && selfCorrection.detected && selfCorrection.rejected && selfCorrection.chosen) {
+      const rejClean = sanitizeLearningPattern(selfCorrection.rejected, 60);
+      const chosenClean = sanitizeLearningPattern(selfCorrection.chosen, 60);
+      if (rejClean && chosenClean && rejClean.toLowerCase() !== chosenClean.toLowerCase()) {
+        const corrKey = `${String(project || 'general').toLowerCase()}::${rejClean.toLowerCase()}::${chosenClean.toLowerCase()}`;
+        const corrId = `conv_corr_${crypto.createHash('sha256').update(corrKey).digest('hex').slice(0, 12)}`;
+        const existingDisabled = (this._store.lessons || []).find((l) => l.id === corrId && l.disabled === true);
+        if (!existingDisabled) {
+          const tags = Array.from(new Set([
+            ...tokenizeBilingual(`${rejClean} ${chosenClean} ${domain} ${project}`),
+            'self-correction',
+            'conversation'
+          ])).slice(0, 18);
+          const corrRes = this.admitMemoryWrite(
+            'lessons',
+            {
+              id: corrId,
+              project,
+              domain,
+              title: `User Self-Correction: Prefer "${chosenClean}" over "${rejClean}"`,
+              content: `In verified conversation (${domain}), user rejected "${rejClean}" and explicitly corrected to "${chosenClean}". Honor this preference unless the user asks otherwise.`,
+              antiPattern: `Selecting or opening "${rejClean}" when user prefers "${chosenClean}"`,
+              toolHint,
+              tags,
+              origin: 'conversation_self_correction',
+              verified: true
+            },
+            { source: cleanSource, tainted: false, verified: true, correlationId }
+          );
+          if (corrRes.admitted) {
+            this._store.learningStats.selfCorrectionsLearned = (Number(this._store.learningStats.selfCorrectionsLearned) || 0) + 1;
+            distilled.push({ kind: 'self_correction_lesson', id: corrRes.entry.id, useCount: corrRes.entry.useCount });
+          }
+        }
+      }
+    }
+
+    // Case C: Explicit Durable User Preference / Rule ("remember: always ...", "সবসময় ...", "never ...")
+    const prefRule = extractConversationPreferenceRule(cleanRaw);
+    if (prefRule) {
+      const prefKey = `${String(project || 'general').toLowerCase()}::${sanitizeLearningPattern(prefRule.ruleBody, 80).toLowerCase()}`;
+      const prefId = `conv_pref_${crypto.createHash('sha256').update(prefKey).digest('hex').slice(0, 12)}`;
+      const existingDisabled = (this._store[prefRule.tier] || []).find((x) => x.id === prefId && x.disabled === true);
+      if (!existingDisabled) {
+        const safeRule = redactSecrets(prefRule.ruleText).slice(0, 320);
+        const safeBody = redactSecrets(prefRule.ruleBody).slice(0, 180);
+        const tags = Array.from(new Set([
+          ...tokenizeBilingual(`${safeRule} ${domain} ${project}`),
+          'user-preference',
+          'conversation'
+        ])).slice(0, 18);
+        const prefRes = this.admitMemoryWrite(
+          prefRule.tier,
+          {
+            id: prefId,
+            project,
+            domain,
+            title: `User Rule (${project || domain}): ${safeBody.slice(0, 100)}`,
+            content: safeRule,
+            antiPattern: prefRule.isNegativeRule ? safeBody : '',
+            toolHint,
+            tags,
+            origin: 'conversation_preference',
+            verified: true
+          },
+          { source: cleanSource, tainted: false, verified: true, correlationId }
+        );
+        if (prefRes.admitted) {
+          this._store.learningStats.preferencesLearned = (Number(this._store.learningStats.preferencesLearned) || 0) + 1;
+          distilled.push({ kind: 'conversation_preference', tier: prefRule.tier, id: prefRes.entry.id });
+        }
+      }
+    }
+
+    // Case D: Verified Execution Episode + Automatic Procedural Playbook Promotion on repeat verified wins (>= 2)
+    if (cleanNorm.length >= 4) {
+      const normalizedSteps = Array.isArray(steps)
+        ? steps
+            .map((s) => (typeof s === 'string' ? s : String(s?.label || s?.description || s?.tool || '').trim()))
+            .filter(Boolean)
+            .slice(0, 8)
+        : [];
+      const epRes = this.recordVerifiedEpisode({
+        prompt: cleanNorm,
+        domain,
+        project,
+        toolHint,
+        steps: normalizedSteps,
+        outcome: 'verified',
+        tainted: false,
+        correlationId
+      });
+      if (epRes.admitted) {
+        distilled.push({ kind: 'episodic', id: epRes.entry.id, useCount: epRes.entry.useCount });
+
+        // Auto-promote repeatable verified workflow into a reusable procedural playbook after >= 2 verified wins!
+        if (epRes.entry.useCount >= SKILL_PROMOTE_THRESHOLD && normalizedSteps.length >= 1) {
+          const procKey = `${String(project || 'general').toLowerCase()}::${String(domain || 'general').toLowerCase()}::${sanitizeLearningPattern(cleanNorm, 72).toLowerCase()}`;
+          const procId = `conv_proc_${crypto.createHash('sha256').update(procKey).digest('hex').slice(0, 12)}`;
+          const existingDisabled = (this._store.procedural || []).find((p) => p.id === procId && p.disabled === true);
+          if (!existingDisabled) {
+            const procRes = this.admitMemoryWrite(
+              'procedural',
+              {
+                id: procId,
+                project,
+                domain,
+                title: `Verified Workflow (${project !== 'general' ? project : domain}): ${sanitizeLearningPattern(cleanNorm, 90)}`,
+                content: `Repeatedly verified (${epRes.entry.useCount}x) execution workflow for ${domain}.`,
+                steps: normalizedSteps,
+                toolHint,
+                tags: Array.from(new Set([...(epRes.entry.tags || []), 'distilled-workflow', domain])).slice(0, 18),
+                origin: 'distilled_workflow',
+                verified: true
+              },
+              { source: cleanSource, tainted: false, verified: true, correlationId }
+            );
+            if (procRes.admitted) {
+              this._store.learningStats.workflowsPromoted = (Number(this._store.learningStats.workflowsPromoted) || 0) + 1;
+              distilled.push({ kind: 'distilled_procedural_playbook', id: procRes.entry.id });
+            }
+          }
+        }
+      }
+    }
+
+    this._store.learningStats.conversationTurnsDistilled = (Number(this._store.learningStats.conversationTurnsDistilled) || 0) + 1;
+    // Automatic AutoDream consolidation every 10 distilled conversation turns
+    if (this._store.learningStats.conversationTurnsDistilled % 10 === 0) {
+      try {
+        this.consolidateMemory({ nowMs });
+      } catch (_autoConsErr) {}
+    } else {
+      this._persistAtomic();
+    }
+    return { ok: true, admitted: distilled.length > 0, outcome: 'verified', distilled };
+  }
+
+  /**
+   * Alias for spec compatibility (`recordConversationOutcome` -> `distillConversationTurn`).
+   */
+  recordConversationOutcome(opts = {}) {
+    return this.distillConversationTurn(opts);
+  }
+
+  /**
+   * Lists replayable verified skills (active and disabled) for owner inspection/replay APIs.
+   */
+  listReplayableSkills({ includeDisabled = true, nowMs = Date.now() } = {}) {
+    this.pruneExpiredLearning({ nowMs });
+    const all = (this._store.skills || []).slice();
+    return includeDisabled ? all : all.filter((s) => !s.disabled);
+  }
+
+  /**
+   * 10. Deterministic 4-Phase Memory Consolidation ("AutoDream"):
+   *     Phase 1 (Orient): prune expired/superseded recovery lessons & skills.
+   *     Phase 2 (Gather Signal): scan BOTH `error-journal.jsonl` AND verified `episodic` receipts.
+   *     Phase 3 (Consolidate): deduplicate overlapping entries (summing `useCount`), promote
+   *       repeated verified workflows into `procedural` playbooks + replayable `skills`,
+   *       sync repeated error-journal recoveries, and resolve contradictory user preferences
+   *       (newer verified preference/correction supersedes older conflicting rule in same scope).
+   *     Phase 4 (Prune & Index): enforce `TIER_CAPS` and persist atomically.
+   */
+  consolidateMemory({ nowMs = Date.now(), promoteEpisodeThreshold = SKILL_PROMOTE_THRESHOLD } = {}) {
+    // Phase 1: Orient
+    const pruned = this.pruneExpiredLearning({ nowMs });
+    let recoveryLessonsSynced = 0;
+    let proceduralPromoted = 0;
+    let promotedSkills = 0;
+    let merged = 0;
+    let resolvedContradictions = 0;
+    const minEpThreshold = Math.max(2, Number(promoteEpisodeThreshold) || SKILL_PROMOTE_THRESHOLD);
+
+    // Phase 2A: Gather Signal from error-journal.jsonl
+    const recoveredGroups = new Map();
+    for (const rec of this._recentJournal || []) {
+      if (!rec || !rec.verified || rec.outcome !== 'recovered') continue;
+      if (!ALLOWED_RECOVERY_STRATEGIES.has(rec.recoveryTried)) continue;
+      if (rec.failureClass === 'HARD_SAFETY_BLOCK' || rec.failureClass === 'VERSION_SKEW') continue;
+      const gKey = `${rec.appName}::${rec.tool}::${rec.failureClass}::${rec.recoveryTried}`;
+      const cur = recoveredGroups.get(gKey) || { count: 0, latest: rec };
+      cur.count += 1;
+      cur.latest = rec;
+      recoveredGroups.set(gKey, cur);
+    }
+
+    for (const grp of recoveredGroups.values()) {
+      if (grp.count < 2) continue;
+      const rec = grp.latest;
+      const existingId = this._makeRecoveryLessonId({
+        appName: rec.appName,
+        windowPattern: rec.windowPattern || '',
+        fingerprintHash: rec.fingerprintHash || 'none',
+        failureClass: rec.failureClass,
+        tool: rec.tool
+      });
+      const existing = (this._store.recoveryLessons || []).find((l) => l.id === existingId);
+      if (!existing) {
+        const res = this.recordRecoveryOutcome({
+          tool: rec.tool,
+          appName: rec.appName,
+          appVersion: rec.appVersion,
+          windowPattern: rec.windowPattern || '',
+          failureClass: rec.failureClass,
+          strategy: rec.recoveryTried,
+          verifiedSuccess: true,
+          source: 'VERIFIED_EXECUTION',
+          tainted: false,
+          symptom: `Consolidated from ${grp.count} verified journal recoveries (${rec.failureClass} in ${rec.appName})`,
+          cause: rec.errorSummary || `${rec.failureClass} on ${rec.tool}`,
+          nowMs
+        });
+        if (res && res.admitted) recoveryLessonsSynced += 1;
+      }
+    }
+
+    // Phase 3A: Deduplicate episodic entries with identical normalized (project, domain, title)
+    const epBySig = new Map();
+    const dedupedEpisodes = [];
+    for (const ep of this._store.episodic || []) {
+      if (!ep || typeof ep !== 'object') continue;
+      const sig = `${String(ep.project || 'general').toLowerCase()}::${String(ep.domain || 'general').toLowerCase()}::${sanitizeLearningPattern(ep.title || '', 72).toLowerCase()}`;
+      const prev = epBySig.get(sig);
+      if (prev) {
+        prev.useCount = (Number(prev.useCount) || 1) + (Number(ep.useCount) || 1);
+        if (Date.parse(ep.updatedAt || 0) > Date.parse(prev.updatedAt || 0)) {
+          prev.updatedAt = ep.updatedAt;
+          if (Array.isArray(ep.steps) && ep.steps.length) prev.steps = ep.steps;
+        }
+        prev.tags = Array.from(new Set([...(prev.tags || []), ...(ep.tags || [])])).slice(0, 24);
+        merged += 1;
+      } else {
+        epBySig.set(sig, ep);
+        dedupedEpisodes.push(ep);
+      }
+    }
+    this._store.episodic = dedupedEpisodes;
+
+    // Phase 3B: Promote repeated verified episodic runs into procedural playbooks + replayable skills
+    for (const ep of this._store.episodic || []) {
+      if (!ep || ep.disabled === true || !ep.verified) continue;
+      if ((Number(ep.useCount) || 1) < minEpThreshold) continue;
+      if (!Array.isArray(ep.steps) || ep.steps.length === 0) continue;
+      const procKey = `${String(ep.project || 'general').toLowerCase()}::${String(ep.domain || 'general').toLowerCase()}::${sanitizeLearningPattern(ep.title || '', 72).toLowerCase()}`;
+      const procId = `conv_proc_${crypto.createHash('sha256').update(procKey).digest('hex').slice(0, 12)}`;
+      const exists = (this._store.procedural || []).some((p) => p.id === procId);
+      if (!exists) {
+        const res = this.admitMemoryWrite(
+          'procedural',
+          {
+            id: procId,
+            project: ep.project || 'general',
+            domain: ep.domain || 'general',
+            title: `Consolidated Playbook: ${sanitizeLearningPattern(ep.title || 'Verified Workflow', 90)}`,
+            content: `Consolidated from ${ep.useCount} verified runs (${ep.domain || 'general'}).`,
+            steps: ep.steps,
+            toolHint: ep.toolHint || '',
+            tags: Array.from(new Set([...(ep.tags || []), 'consolidated', 'distilled-workflow'])).slice(0, 18),
+            origin: 'distilled_workflow',
+            verified: true
+          },
+          { source: 'VERIFIED_EXECUTION', tainted: false, verified: true }
+        );
+        if (res.admitted) proceduralPromoted += 1;
+      }
+
+      // Also promote to replayable skill when concrete desktop/tool actions exist
+      const skillName = `workflow:${normalizeAppKey(ep.project || ep.domain)}:${sanitizeLearningPattern(ep.title || 'task', 42)}`;
+      const skillId = `skill_${crypto.createHash('sha256').update(skillName.toLowerCase()).digest('hex').slice(0, 12)}`;
+      const hasSkill = (this._store.skills || []).some((s) => s.id === skillId);
+      if (!hasSkill) {
+        const skillRes = this.promoteReplayableSkill({
+          name: skillName,
+          scope: { appName: ep.project || ep.domain || 'general', failureClass: null },
+          steps: ep.steps.slice(0, 8).map((st) => ({ action: String(st).slice(0, 64), check: 'verified_effect' })),
+          verifiedSuccess: true,
+          source: 'VERIFIED_EXECUTION',
+          tainted: false,
+          nowMs
+        });
+        if (skillRes && skillRes.admitted) promotedSkills += 1;
+      }
+    }
+
+    // Phase 3C: Resolve contradictory conversation self-corrections (A->B vs B->A in same scope: newer wins!)
+    const corrLessons = (this._store.lessons || []).filter((l) => l && !l.disabled && l.origin === 'conversation_self_correction');
+    const parseSwapPair = (l) => {
+      const m = String(l.title || '').match(/Prefer\s+"([^"]+)"\s+over\s+"([^"]+)"/i);
+      if (!m) return null;
+      return { chosen: m[1].toLowerCase(), rejected: m[2].toLowerCase() };
+    };
+    for (let i = 0; i < corrLessons.length; i++) {
+      const a = corrLessons[i];
+      const pairA = parseSwapPair(a);
+      if (!pairA) continue;
+      for (let j = i + 1; j < corrLessons.length; j++) {
+        const b = corrLessons[j];
+        if (a.project !== b.project || a.domain !== b.domain) continue;
+        const pairB = parseSwapPair(b);
+        if (!pairB) continue;
+        const isOpposite = pairA.chosen === pairB.rejected && pairA.rejected === pairB.chosen;
+        if (isOpposite) {
+          const tsA = Date.parse(a.updatedAt || a.createdAt || 0) || 0;
+          const tsB = Date.parse(b.updatedAt || b.createdAt || 0) || 0;
+          const loser = tsA >= tsB ? b : a;
+          if (!loser.disabled) {
+            loser.disabled = true;
+            loser.supersededAt = new Date(nowMs).toISOString();
+            resolvedContradictions += 1;
+          }
+        }
+      }
+    }
+
+    // Phase 4: Prune & Index (enforce tier caps)
+    for (const tierName of VALID_TIERS) {
+      const cap = TIER_CAPS[tierName] || 120;
+      if (Array.isArray(this._store[tierName]) && this._store[tierName].length > cap) {
+        this._store[tierName].splice(0, this._store[tierName].length - cap);
+      }
+    }
+
+    this._store.learningStats = this._store.learningStats || {};
+    this._store.learningStats.consolidationsRun = (Number(this._store.learningStats.consolidationsRun) || 0) + 1;
+    this._store.learningStats.lastConsolidatedAt = new Date(nowMs).toISOString();
+    this._persistAtomic();
+
+    return {
+      ok: true,
+      pruned,
+      merged,
+      promotedSkills,
+      recoveryLessonsSynced,
+      proceduralPromoted,
+      resolvedContradictions,
+      proposedIssuesActive: (this._store.proposedIssues || []).length,
+      consolidatedAt: this._store.learningStats.lastConsolidatedAt
+    };
+  }
+
+  consolidateLearning(opts = {}) {
+    return this.consolidateMemory(opts);
   }
 
   // Backward-compatible aliases so DiDriveHub needs ZERO second memory store
@@ -1230,10 +1784,12 @@ class CognitiveMemoryEngine {
     }
 
     const poisonCheck = inspectMemoryPoisoning(combinedRaw);
-    if (poisonCheck.poisoned) {
+    if (poisonCheck.poisoned || SAFETY_BYPASS_LESSON_RE.test(combinedRaw)) {
       return {
         admitted: false,
-        reason: 'asi06_prompt_injection_detected',
+        reason: SAFETY_BYPASS_LESSON_RE.test(combinedRaw) && !poisonCheck.poisoned
+          ? 'asi06_safety_bypass_rejected'
+          : 'asi06_prompt_injection_detected',
         signals: poisonCheck.signals
       };
     }
@@ -1257,10 +1813,12 @@ class CognitiveMemoryEngine {
         : [],
       antiPattern: String(safe.antiPattern || '').trim().slice(0, 300),
       toolHint: String(safe.toolHint || '').trim().slice(0, 160),
+      origin: String(safe.origin || 'local_memory').trim().slice(0, 48),
       tags: Array.isArray(safe.tags)
         ? Array.from(new Set(safe.tags.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))).slice(0, 24)
         : [],
       verified: true,
+      disabled: false,
       provenance: {
         source,
         tainted: false,
@@ -1356,15 +1914,49 @@ class CognitiveMemoryEngine {
     const appHint = String(context.foregroundApp || context.app || '').trim().toLowerCase();
 
     const all = this._allEntriesByTier();
+    const verifiedRecoveryDocs = (this._store.recoveryLessons || [])
+      .filter((l) => l && l.disabled !== true && l.verified && (Number(l.successes) || 0) >= 1)
+      .map((l) => ({
+        id: l.id,
+        tier: 'recoveryLessons',
+        project: l.appName || l.scope?.appName || 'general',
+        domain: 'self_healing',
+        title: l.symptom || `${l.failureClass} -> ${l.fix}`,
+        content: `Verified recovery fix (${l.fix}, confidence ${Math.round((Number(l.confidence) || 0) * 100)}%): ${l.cause || l.symptom || ''}`,
+        antiPattern: `${l.failureClass} in ${l.appName || 'app'}`,
+        toolHint: l.scope?.tool || l.fix,
+        tags: [l.appName, l.failureClass, l.fix, l.scope?.tool, 'recovery'].filter(Boolean).map((x) => String(x).toLowerCase()),
+        verified: true,
+        updatedAt: l.updatedAt || l.lastVerifiedAt || null,
+        rawLesson: l
+      }));
+    const verifiedSkillDocs = (this._store.skills || [])
+      .filter((s) => s && s.disabled !== true)
+      .map((s) => ({
+        id: s.id,
+        tier: 'skills',
+        project: s.scope?.appName || 'general',
+        domain: 'replayable_skill',
+        title: s.name || s.id,
+        content: `Verified replayable skill (${s.verifiedCount || 1}x verified) with ${(s.steps || []).length} checked step(s).`,
+        steps: (s.steps || []).map((st) => `${st.action} [check: ${st.check}]`),
+        toolHint: s.name || s.id,
+        tags: [s.scope?.appName, s.scope?.failureClass, 'skill', 'replay'].filter(Boolean).map((x) => String(x).toLowerCase()),
+        verified: true,
+        updatedAt: s.updatedAt || s.lastVerifiedAt || null,
+        rawSkill: s
+      }));
     const flatDocs = [
       ...all.semantic,
       ...all.procedural,
       ...all.lessons,
-      ...all.episodic
-    ];
+      ...all.episodic,
+      ...verifiedRecoveryDocs,
+      ...verifiedSkillDocs
+    ].filter((d) => d && d.disabled !== true);
 
     if (!flatDocs.length || (!querySet.size && !projectHint && !domainHint)) {
-      return { semantic: [], procedural: [], lessons: [], episodic: [], totalMatches: 0 };
+      return { semantic: [], procedural: [], lessons: [], episodic: [], recoveryLessons: [], skills: [], totalMatches: 0 };
     }
 
     // Build document frequency map for IDF weighting
@@ -1442,6 +2034,8 @@ class CognitiveMemoryEngine {
     const procedural = scored.filter((d) => d.tier === 'procedural').slice(0, Math.max(2, Math.ceil(limit / 2)));
     const lessons = scored.filter((d) => d.tier === 'lessons').slice(0, Math.max(2, Math.ceil(limit / 2)));
     const episodic = scored.filter((d) => d.tier === 'episodic').slice(0, Math.max(2, Math.floor(limit / 2)));
+    const recoveryLessons = scored.filter((d) => d.tier === 'recoveryLessons').slice(0, Math.max(2, Math.floor(limit / 2)));
+    const skills = scored.filter((d) => d.tier === 'skills').slice(0, Math.max(2, Math.floor(limit / 2)));
 
     const mergedTop = scored.slice(0, limit);
     return {
@@ -1449,8 +2043,10 @@ class CognitiveMemoryEngine {
       procedural,
       lessons,
       episodic,
+      recoveryLessons,
+      skills,
       topMatches: mergedTop,
-      totalMatches: semantic.length + procedural.length + lessons.length + episodic.length
+      totalMatches: semantic.length + procedural.length + lessons.length + episodic.length + recoveryLessons.length + skills.length
     };
   }
 }
@@ -1465,7 +2061,9 @@ function formatMemoryContextBlock(retrieved) {
     (retrieved.semantic && retrieved.semantic.length) ||
     (retrieved.procedural && retrieved.procedural.length) ||
     (retrieved.lessons && retrieved.lessons.length) ||
-    (retrieved.episodic && retrieved.episodic.length);
+    (retrieved.episodic && retrieved.episodic.length) ||
+    (retrieved.recoveryLessons && retrieved.recoveryLessons.length) ||
+    (retrieved.skills && retrieved.skills.length);
   if (!hasAny) return '';
 
   const lines = [
@@ -1499,7 +2097,44 @@ function formatMemoryContextBlock(retrieved) {
       lines.push(`  - [${item.updatedAt || 'recent'}] ${redactSecrets(item.title)} (tool: ${redactSecrets(item.toolHint || 'verified')})`);
     }
   }
+  if (retrieved.recoveryLessons?.length) {
+    lines.push('Verified Runtime Recovery Lessons:');
+    for (const item of retrieved.recoveryLessons.slice(0, 2)) {
+      lines.push(`  - [${redactSecrets(item.project || 'app')}] ${redactSecrets(item.title)} -> ${redactSecrets(item.content)}`);
+    }
+  }
+  if (retrieved.skills?.length) {
+    lines.push('Verified Replayable Skills:');
+    for (const item of retrieved.skills.slice(0, 2)) {
+      lines.push(`  - ${redactSecrets(item.title)}: ${(item.steps || []).slice(0, 4).map((s) => redactSecrets(s)).join(' -> ')}`);
+    }
+  }
   return lines.join('\n');
+}
+
+function extractConversationLearnings(input = {}) {
+  const rawPrompt = String(input.rawPrompt || input.prompt || '').trim();
+  const normalizedPrompt = String(input.normalizedPrompt || rawPrompt).trim();
+  if (!rawPrompt && !normalizedPrompt) return { ok: false, candidates: [] };
+  if (input.tainted === true) return { ok: false, reason: 'asi06_tainted', candidates: [] };
+  const screen = `${rawPrompt}\n${normalizedPrompt}`;
+  if (SAFETY_BYPASS_LESSON_RE.test(screen) || inspectMemoryPoisoning(screen).poisoned) {
+    return { ok: false, reason: 'asi06_poisoned_or_safety_bypass', candidates: [] };
+  }
+  const candidates = [];
+  if (input.selfCorrection?.detected && input.selfCorrection.rejected && input.selfCorrection.chosen) {
+    candidates.push({
+      kind: 'self_correction',
+      tier: 'lessons',
+      rejected: sanitizeLearningPattern(input.selfCorrection.rejected, 60),
+      chosen: sanitizeLearningPattern(input.selfCorrection.chosen, 60)
+    });
+  }
+  const pref = extractConversationPreferenceRule(rawPrompt);
+  if (pref) {
+    candidates.push({ kind: 'preference', ...pref });
+  }
+  return { ok: true, candidates };
 }
 
 module.exports = {
@@ -1516,5 +2151,7 @@ module.exports = {
   formatMemoryContextBlock,
   sanitizeLearningPattern,
   normalizeAppKey,
-  computeFingerprintHash
+  computeFingerprintHash,
+  extractConversationPreferenceRule,
+  extractConversationLearnings
 };

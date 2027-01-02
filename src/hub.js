@@ -116,7 +116,11 @@ const {
 } = require('./host-router');
 const {
   WRITE_TOOLS_FOR_HEALING,
+  VALID_HEALING_MODES,
+  shouldHealTool,
   buildElementFingerprint,
+  matchFingerprintCandidates,
+  evaluatePostcondition,
   runWriteWithSelfHealing
 } = require('./self-healing');
 const { listHostConnectorStatuses, connectHostTarget } = require('../scripts/install');
@@ -264,6 +268,8 @@ class DiDriveHub {
     this.pauseDetails = null;
     this.killSwitchLatched = false;
     this.showPointerInRecordings = false;
+    const envHealMode = String(getDiDiveEnv('HEALING_MODE', { fallback: 'auto' }) || 'auto').trim().toLowerCase();
+    this.healingMode = VALID_HEALING_MODES.includes(envHealMode) ? envHealMode : 'auto';
     this._activePhysicalMouseCall = false;
     this.safetyStatePath = path.join(this.stateDir, 'safety-state.json');
     this._safetyStateMtimeMs = 0;
@@ -370,6 +376,9 @@ class DiDriveHub {
       if (raw.pauseDetails && typeof raw.pauseDetails === 'object') this.pauseDetails = raw.pauseDetails;
       else if (!this.paused) this.pauseDetails = null;
       if (typeof raw.showPointerInRecordings === 'boolean') this.showPointerInRecordings = raw.showPointerInRecordings;
+      if (typeof raw.healingMode === 'string' && VALID_HEALING_MODES.includes(raw.healingMode.trim().toLowerCase())) {
+        this.healingMode = raw.healingMode.trim().toLowerCase();
+      }
       if (!preserveInitialMode && typeof raw.autonomyMode === 'string' && raw.autonomyMode.trim() !== '') {
         this.autonomyMode = normalizeAutonomyModeFailClosed(raw.autonomyMode, AUTONOMY_MODES.READ_ONLY);
       }
@@ -389,6 +398,7 @@ class DiDriveHub {
           pauseReason: String(this.pauseReason || ''),
           pauseDetails: this.paused ? (this.pauseDetails || null) : null,
           showPointerInRecordings: Boolean(this.showPointerInRecordings),
+          healingMode: String(this.healingMode || 'auto'),
           autonomyMode: String(this.autonomyMode || AUTONOMY_MODES.AUTO),
           updatedAt: new Date().toISOString(),
           updatedByPid: process.pid
@@ -1502,6 +1512,7 @@ class DiDriveHub {
       pauseDetails: this.paused ? this.pauseDetails : null,
       killSwitchLatched: this.killSwitchLatched,
       autonomyMode: this.autonomyMode,
+      healingMode: this.healingMode,
       inputMode: this.backgroundInputOnly
         ? (this.requireVirtualPointer ? 'virtual_pointer' : 'background_only')
         : (this.noPhysicalMouseDefault ? 'no_physical_mouse' : 'physical_allowed'),
@@ -1913,9 +1924,10 @@ class DiDriveHub {
           ...(gateCheck.matchingGrant ? { _batchVerifiedApproval: true } : {})
         };
         const useSelfHealing =
-          WRITE_TOOLS_FOR_HEALING.has(name) &&
+          shouldHealTool(name, params) &&
           params.dryRun !== true &&
           params.healing?.enabled !== false &&
+          this.healingMode !== 'off' &&
           !opts._insideSelfHealing;
         if (useSelfHealing) {
           result = await runWriteWithSelfHealing({
@@ -1923,7 +1935,7 @@ class DiDriveHub {
             toolName: name,
             params,
             timeoutMs,
-            healingOptions: params.healing || {},
+            healingOptions: { ...(params.healing || {}), healingMode: params.healing?.healingMode || this.healingMode },
             memoryEngine: this.memoryEngine,
             signal: opts.signal || null,
             dispatchOnce: async (attemptParams) =>
@@ -2057,6 +2069,7 @@ class DiDriveHub {
           pauseDetails: this.paused ? this.pauseDetails : null,
           killSwitchLatched: this.killSwitchLatched,
           autonomyMode: this.autonomyMode,
+          healingMode: this.healingMode,
           inputMode: this.backgroundInputOnly
             ? (this.requireVirtualPointer ? 'virtual_pointer' : 'background_only')
             : (this.noPhysicalMouseDefault ? 'no_physical_mouse' : 'physical_allowed'),
@@ -2104,6 +2117,8 @@ class DiDriveHub {
               unrecovered24h: dg.newFailures.unrecovered,
               activeLessons: dg.learned.activeLessons,
               promotedLessons: dg.learned.promotedLessons,
+              conversationLessons: dg.learned.conversationLearnedCount || 0,
+              episodicVerifiedCount: dg.learned.episodicVerifiedCount || 0,
               activeSkills: dg.learned.activeSkills,
               repeatFailuresPrevented: dg.learned.repeatFailuresPrevented,
               needsHumanCount: dg.needsHuman.count,
@@ -2292,7 +2307,44 @@ class DiDriveHub {
           ...(reqVPtr ? { requireVirtualPointer: true } : {}),
           ...(bgOnly ? { noPhysicalMouse: true, backgroundOnly: true, movePointer: false } : {})
         };
+        const useAlternateSetValue = setParams._healingAlternatePattern === true;
+        delete setParams._healingAlternatePattern;
         try {
+          if (useAlternateSetValue && (setParams.ref || setParams.name)) {
+            // H3: Alternate safe pattern for desktop_set_value (zero physical mouse!):
+            // invoke/focus control via background UIA, then insert text via safe background type_text
+            await this.native.call(
+              'invoke',
+              {
+                ...(setParams.ref ? { ref: setParams.ref } : {}),
+                ...(setParams.name ? { name: setParams.name } : {}),
+                ...(setParams.hwnd ? { hwnd: setParams.hwnd } : {}),
+                movePointer: false,
+                fallbackClick: false,
+                noPhysicalMouse: true,
+                backgroundOnly: true
+              },
+              Math.min(4000, timeoutMs)
+            ).catch(() => {});
+            const typedRes = await this.native.call(
+              'type_text',
+              {
+                text: String(setParams.value ?? ''),
+                ...(setParams.hwnd ? { hwnd: setParams.hwnd } : {}),
+                clearFirst: true,
+                pressEnter: Boolean(setParams.submit),
+                focus: false
+              },
+              timeoutMs
+            );
+            return {
+              ...typedRes,
+              ok: typedRes?.ok !== false,
+              verified: typedRes?.verified !== false,
+              value: String(setParams.value ?? ''),
+              mode: 'uia_alternate_type_healed'
+            };
+          }
           return await this.native.call('set_value', setParams, timeoutMs);
         } catch (err) {
           const msg = String(err?.message || '');
@@ -2852,7 +2904,13 @@ class DiDriveHub {
 
       case 'desktop_screenshot': {
         const shotParams = await this._resolveScreenshotParams(params);
-        return this.native.call('screenshot', shotParams, timeoutMs);
+        const zoomMeta = shotParams._zoomMeta || null;
+        delete shotParams._zoomMeta;
+        const shotRes = await this.native.call('screenshot', shotParams, timeoutMs);
+        if (zoomMeta && shotRes && typeof shotRes === 'object') {
+          return { ...shotRes, zoom: zoomMeta };
+        }
+        return shotRes;
       }
 
       case 'desktop_vision_locate':
@@ -3104,6 +3162,19 @@ class DiDriveHub {
 
   async _resolveScreenshotParams(params = {}) {
     const out = { ...params };
+    // U2: Anthropic-style magnified `zoom: { x, y, width?, height?, factor? }` region crop with exact screen coordinate mapping
+    if (out.zoom && typeof out.zoom === 'object' && Number.isFinite(Number(out.zoom.x)) && Number.isFinite(Number(out.zoom.y))) {
+      const cx = Math.round(Number(out.zoom.x));
+      const cy = Math.round(Number(out.zoom.y));
+      const factor = Math.max(1, Math.min(6, Number(out.zoom.factor) || 2));
+      const w = Math.max(48, Math.min(1920, Math.round(Number(out.zoom.width) || (320 / factor))));
+      const h = Math.max(48, Math.min(1080, Math.round(Number(out.zoom.height) || (240 / factor))));
+      const rx = Math.round(cx - w / 2);
+      const ry = Math.round(cy - h / 2);
+      out.region = { x: rx, y: ry, width: w, height: h };
+      out._zoomMeta = { centerX: cx, centerY: cy, factor, region: out.region };
+      delete out.zoom;
+    }
     if (out._forceWindowOnlyCapture) {
       out.backgroundCapture = true;
       out.strictWindowOnly = true;
@@ -4159,6 +4230,33 @@ class DiDriveHub {
       });
     }
 
+    // H7: Unified postcondition predicates inside batch verifyAfter
+    const unifiedPostSpec = {};
+    for (const key of ['valueEquals', 'valueContains', 'elementAppears', 'elementGone', 'windowOpens']) {
+      if (verifyAfter[key] !== undefined) unifiedPostSpec[key] = verifyAfter[key];
+    }
+    if (Object.keys(unifiedPostSpec).length > 0) {
+      checks.push({
+        label: `postcondition(${Object.keys(unifiedPostSpec).join(',')})`,
+        run: async (remainingMs) => {
+          const started = Date.now();
+          while (Date.now() - started < Math.max(100, remainingMs)) {
+            opts.signal?.throwIfAborted();
+            const post = await evaluatePostcondition(unifiedPostSpec, {
+              hub: this,
+              hwnd: opts.hwnd || null,
+              ref: opts.ref || null,
+              result: opts.stepResult || null,
+              timeoutMs: Math.min(3000, Math.max(250, remainingMs))
+            });
+            if (post.checked && post.verified) return true;
+            await new Promise((r) => setTimeout(r, Math.min(interval, Math.max(25, remainingMs - (Date.now() - started)))));
+          }
+          return false;
+        }
+      });
+    }
+
     if (checks.length === 0) {
       return {
         matched: false,
@@ -4186,6 +4284,27 @@ class DiDriveHub {
     const results = [];
     let lastMatchedRef = null;
     let lastMatchedHwnd = null;
+
+    // H1: Optional ContinuityCheckpointStore integration for resumable multi-step batch workflows
+    const useCheckpoint = Boolean(params.checkpoint === true || params.checkpointId || params.resumeCheckpointId);
+    const requestedCpId = params.resumeCheckpointId || params.checkpointId || null;
+    let batchCheckpoint = null;
+    if (useCheckpoint && this.continuityStore) {
+      batchCheckpoint = requestedCpId ? this.continuityStore.getCheckpoint(requestedCpId) : null;
+      if (!batchCheckpoint) {
+        batchCheckpoint = this.continuityStore.createCheckpoint({
+          checkpointId: requestedCpId,
+          goal: `desktop_batch_actions (${steps.length} steps)`,
+          hostId: 'batch',
+          autonomyMode: this.autonomyMode,
+          steps: steps.map((st, idx) => ({
+            stepId: `step_${idx + 1}`,
+            description: String(st?.tool || st?.action || st?.type || `step_${idx + 1}`),
+            consequential: Boolean(st?.consequential)
+          }))
+        });
+      }
+    }
 
     const toolMap = {
       focus: 'desktop_focus_window',
@@ -4225,6 +4344,27 @@ class DiDriveHub {
       }
 
       const step = steps[i] || {};
+      const stepCpId = `step_${i + 1}`;
+      // H1: Resume guard — skip completed steps & NEVER auto-repeat uncertain consequential steps!
+      if (batchCheckpoint) {
+        const cpStep = (batchCheckpoint.steps || []).find((s) => s.stepId === stepCpId);
+        if (cpStep && cpStep.status === 'completed') {
+          results.push({
+            step: i + 1,
+            action: String(step.tool || step.action || step.type || '').toLowerCase(),
+            ok: true,
+            skipped: true,
+            reason: 'already_completed_in_checkpoint'
+          });
+          continue;
+        }
+        if (cpStep && cpStep.status === 'uncertain' && cpStep.consequential) {
+          throw Object.assign(
+            new Error(`[CONSEQUENTIAL_STEP_UNCERTAIN] Batch step #${i + 1} previously ended uncertain; automatic retry forbidden until human verifies.`),
+            { errorCode: 'CONSEQUENTIAL_STEP_UNCERTAIN', checkpointId: batchCheckpoint.checkpointId }
+          );
+        }
+      }
       const rawAction = String(step.tool || step.action || step.type || '').toLowerCase();
       const stepParams = { ...(step.params || step) };
       if (!rawAction.startsWith('desktop_')) {
@@ -4286,16 +4426,30 @@ class DiDriveHub {
             stepParams.x === undefined &&
             stepParams.y === undefined
           ) {
-            // Auto-ground name against live UIA so single-turn batches never fail on stale RefCache
+            // H1: Auto-ground name against live UIA with STRICT ambiguity rejection (NEVER blindly pick matches[0] on twins!)
             const grounded = await this.native.call(
               'find_elements',
               { hwnd: stepParams.hwnd || lastMatchedHwnd || undefined, query: stepParams.name, refresh: true },
               5000
             ).catch(() => null);
-            const firstMatch = grounded?.matches?.[0];
-            if (firstMatch?.ref) {
-              stepParams.ref = firstMatch.ref;
-              lastMatchedRef = firstMatch.ref;
+            const matchList = Array.isArray(grounded?.matches) ? grounded.matches : [];
+            if (matchList.length === 1 && matchList[0]?.ref) {
+              stepParams.ref = matchList[0].ref;
+              lastMatchedRef = matchList[0].ref;
+            } else if (matchList.length > 1) {
+              const targetFp =
+                this._lookupCachedFingerprint(null, stepParams.hwnd || lastMatchedHwnd, stepParams.name) ||
+                buildElementFingerprint({ role: stepParams.expect?.role || '', name: stepParams.name });
+              const scored = matchFingerprintCandidates(targetFp, matchList);
+              if (scored.matched && scored.candidate?.ref) {
+                stepParams.ref = scored.candidate.ref;
+                lastMatchedRef = scored.candidate.ref;
+              } else if (scored.ambiguous) {
+                throw Object.assign(
+                  new Error(`[AMBIGUOUS_TARGET] Batch step #${i + 1} refused ambiguous UIA match for "${stepParams.name}": ${scored.reason}`),
+                  { errorCode: 'AMBIGUOUS_TARGET', topCandidates: scored.topCandidates }
+                );
+              }
             }
           }
           normalizedStepParams = normalizeParams(mappedTool, stepParams);
@@ -4328,7 +4482,31 @@ class DiDriveHub {
           }
           opts.signal?.throwIfAborted();
           this._emitAutoLiveBanner(mappedTool, normalizedStepParams);
-          const out = await this._dispatchTool(mappedTool, normalizedStepParams, timeoutMs, opts);
+          const enableStepSelfHealing =
+            shouldHealTool(mappedTool, normalizedStepParams) &&
+            normalizedStepParams.dryRun !== true &&
+            params.healing?.enabled !== false &&
+            step.healing?.enabled !== false &&
+            normalizedStepParams.healing?.enabled !== false &&
+            this.healingMode !== 'off';
+          const out = enableStepSelfHealing
+            ? await runWriteWithSelfHealing({
+                hub: this,
+                toolName: mappedTool,
+                params: normalizedStepParams,
+                timeoutMs,
+                healingOptions: {
+                  ...(params.healing || {}),
+                  ...(step.healing || {}),
+                  ...(normalizedStepParams.healing || {}),
+                  healingMode: step.healing?.healingMode || params.healing?.healingMode || this.healingMode
+                },
+                memoryEngine: this.memoryEngine,
+                signal: opts.signal || null,
+                dispatchOnce: async (attemptParams) =>
+                  this._dispatchTool(mappedTool, attemptParams, timeoutMs, { ...opts, _holdsDesktopMutex: true, _insideSelfHealing: true })
+              })
+            : await this._dispatchTool(mappedTool, normalizedStepParams, timeoutMs, opts);
           if (out?.match?.ref) lastMatchedRef = out.match.ref;
           else if (out?.matches?.[0]?.ref) lastMatchedRef = out.matches[0].ref;
           if (out?.match?.hwnd) lastMatchedHwnd = out.match.hwnd;
@@ -4339,7 +4517,8 @@ class DiDriveHub {
         stepRes = await runSingleStep();
 
         if (verifyAfter) {
-          let check = await this._verifyBatchStepPostCondition(verifyAfter, hadPreShotBaseline, opts);
+          const verifyOpts = { ...opts, hwnd: normalizedStepParams?.hwnd || lastMatchedHwnd, ref: normalizedStepParams?.ref || lastMatchedRef, stepResult: stepRes };
+          let check = await this._verifyBatchStepPostCondition(verifyAfter, hadPreShotBaseline, verifyOpts);
           let retried = false;
           const irreversible = this._isIrreversibleStep(mappedTool, normalizedStepParams, stepRisk);
           if (!check.matched && verifyAfter.retryOnce === true && !irreversible) {
@@ -4354,7 +4533,7 @@ class DiDriveHub {
             });
             hadPreShotBaseline = false;
             stepRes = await runSingleStep();
-            check = await this._verifyBatchStepPostCondition(verifyAfter, hadPreShotBaseline, opts);
+            check = await this._verifyBatchStepPostCondition(verifyAfter, hadPreShotBaseline, { ...verifyOpts, stepResult: stepRes });
           }
           const verified = Boolean(check.matched);
           const verifyReason = check.reason || (verified ? null : 'Post-condition verification failed');
@@ -4379,6 +4558,17 @@ class DiDriveHub {
             retried,
             ...(stepOk ? {} : { error: verifyReason || 'Post-condition verification failed' })
           });
+          if (batchCheckpoint && this.continuityStore) {
+            this.continuityStore.updateCheckpoint(batchCheckpoint.checkpointId, (c) => {
+              const sRec = c.steps[i];
+              if (sRec) {
+                sRec.status = stepOk ? 'completed' : (sRec.consequential ? 'uncertain' : 'failed');
+                sRec.attempts = (sRec.attempts || 0) + 1;
+                sRec.lastError = stepOk ? null : (verifyReason || 'Post-condition verification failed');
+                if (stepOk) sRec.completedAt = new Date().toISOString();
+              }
+            });
+          }
           if (!stepOk && !continueOnError) {
             break;
           }
@@ -4400,12 +4590,35 @@ class DiDriveHub {
             result: stepRes,
             ...(stepOk ? {} : { error: stepRes?.error || 'Step returned ok=false' })
           });
+          if (batchCheckpoint && this.continuityStore) {
+            this.continuityStore.updateCheckpoint(batchCheckpoint.checkpointId, (c) => {
+              const sRec = c.steps[i];
+              if (sRec) {
+                sRec.status = stepOk ? 'completed' : (sRec.consequential ? 'uncertain' : 'failed');
+                sRec.attempts = (sRec.attempts || 0) + 1;
+                sRec.lastError = stepOk ? null : (stepRes?.error || 'Step returned ok=false');
+                if (stepOk) sRec.completedAt = new Date().toISOString();
+              }
+            });
+          }
           if (!stepOk && !continueOnError) {
             break;
           }
         }
       } catch (err) {
         const msg = err?.message || String(err);
+        if (batchCheckpoint && this.continuityStore) {
+          this.continuityStore.updateCheckpoint(batchCheckpoint.checkpointId, (c) => {
+            const sRec = c.steps[i];
+            if (sRec) {
+              sRec.status = sRec.consequential ? 'uncertain' : 'failed';
+              sRec.attempts = (sRec.attempts || 0) + 1;
+              sRec.lastError = msg.slice(0, 180);
+            }
+            c.status = 'failed_resumable';
+            c.haltReason = msg.slice(0, 200);
+          });
+        }
         this._emitBatchStepProgress({
           step: i + 1,
           totalSteps: steps.length,
@@ -4415,17 +4628,26 @@ class DiDriveHub {
           error: msg
         });
         results.push({ step: i + 1, action: rawAction, ok: false, error: msg });
-        const isSecurityError = /Sensitive Window Auto-Pause|Safety Block|CaMeL Security Block|PAUSED/i.test(msg);
+        const isSecurityError = /Sensitive Window Auto-Pause|Safety Block|CaMeL Security Block|PAUSED|AMBIGUOUS_TARGET/i.test(msg);
         if (!continueOnError || isSecurityError) {
           throw new Error(`Batch failed at step #${i + 1} (${rawAction}): ${msg}`);
         }
       }
     }
 
+    const allOk = results.every((r) => r.ok);
+    if (batchCheckpoint && this.continuityStore && allOk && results.length === steps.length) {
+      batchCheckpoint = this.continuityStore.updateCheckpoint(batchCheckpoint.checkpointId, (c) => {
+        c.status = 'completed';
+        c.haltReason = null;
+      });
+    }
+
     return {
       completedSteps: results.length,
       totalSteps: steps.length,
-      allOk: results.every((r) => r.ok),
+      allOk,
+      ...(batchCheckpoint ? { checkpointId: batchCheckpoint.checkpointId, checkpointStatus: batchCheckpoint.status } : {}),
       results
     };
   }
@@ -4533,6 +4755,20 @@ class DiDriveHub {
       this.backgroundInputOnly = requestedInput === 'background_only' || requestedInput === 'virtual_pointer';
       this.noPhysicalMouseDefault = requestedInput !== 'physical_allowed';
       this.requireVirtualPointer = requestedInput === 'virtual_pointer' || params.requireVirtualPointer === true;
+      nativeState = await this._syncNativeSafety('status', '');
+    } else if (action === 'set_healing_mode') {
+      if (opts?.callerSource === 'mcp_agent') {
+        throw Object.assign(
+          new Error('[HUMAN_CONTROL_REQUIRED] Agents cannot change DI Dive self-healing governance mode. Use the DI Dive HUD or Settings.'),
+          { errorCode: 'HUMAN_CONTROL_REQUIRED' }
+        );
+      }
+      const requestedHeal = String(params.healingMode || '').trim().toLowerCase();
+      if (!VALID_HEALING_MODES.includes(requestedHeal)) {
+        throw new Error(`Parameter 'healingMode' must be one of: ${VALID_HEALING_MODES.join(', ')}.`);
+      }
+      this.healingMode = requestedHeal;
+      this._persistSafetyState();
       nativeState = await this._syncNativeSafety('status', '');
     } else if (action === 'set_recording_visibility') {
       // Item 5: Strictly human-only switch ("Show pointer in recordings") — agents cannot toggle WDA_EXCLUDEFROMCAPTURE!
@@ -4769,6 +5005,7 @@ class DiDriveHub {
         pauseDetails: this.paused ? this.pauseDetails : null,
         killSwitchLatched: this.killSwitchLatched,
         autonomyMode: this.autonomyMode,
+        healingMode: this.healingMode,
         inputMode: this.backgroundInputOnly
           ? (this.requireVirtualPointer ? 'virtual_pointer' : 'background_only')
           : (this.noPhysicalMouseDefault ? 'no_physical_mouse' : 'physical_allowed'),
@@ -4990,8 +5227,48 @@ class DiDriveHub {
       }
 
       if (method === 'POST' && pathname === '/api/learning/reset') {
-        const out = this.memoryEngine.resetAllLearning({ includeErrorJournal: true });
+        const out = this.memoryEngine.resetAllLearning({ includeErrorJournal: true, includeConversationLessons: true });
         sendJson(res, 200, out, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/learning/consolidate') {
+        const consolidation = this.memoryEngine.consolidateMemory();
+        const digest = this.getDailyLearningDigest();
+        sendJson(res, 200, { ok: true, consolidation, digest }, corsHeaders);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/learning/skills') {
+        const skills = this.memoryEngine.listReplayableSkills({ includeDisabled: true });
+        sendJson(res, 200, { ok: true, count: skills.length, skills }, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/learning/skills/replay') {
+        const body = await readJsonBody(req);
+        const skillId = String(body.id || body.skillId || body.name || '').trim();
+        if (!skillId) {
+          sendJson(res, 400, { ok: false, error: 'Missing "id" or "name" for replayable skill.' }, corsHeaders);
+          return;
+        }
+        const dryRun = body.dryRun === true;
+        const replayRes = await this.memoryEngine.replaySkill(skillId, async (step) => {
+          const act = String(step.action || '').trim();
+          if (dryRun) {
+            return { ok: true, verified: true, dryRun: true, action: act };
+          }
+          if (act.startsWith('desktop_')) {
+            return this.executeTool(act, step.params || {}, 15000);
+          }
+          // Non-tool recovery strategy steps are validated cleanly without bypassing any safety guard
+          this._loadSafetyStateFromDisk();
+          if (this.killSwitchLatched || this.paused) {
+            throw new Error('[HARD KILL SWITCH OFF] Replay halted by active safety pause or kill switch.');
+          }
+          return { ok: true, verified: true, strategyChecked: act };
+        });
+        sendJson(res, replayRes.ok ? 200 : 400, replayRes, corsHeaders);
         return;
       }
 
@@ -5052,10 +5329,11 @@ class DiDriveHub {
         const result = await this.executeTool(
           'desktop_safety',
           {
-            action: body.action || (body.mode ? 'set_mode' : 'status'),
+            action: body.action || (body.mode ? 'set_mode' : (body.healingMode ? 'set_healing_mode' : 'status')),
             mode: body.mode,
             reason: body.reason,
             inputMode: body.inputMode,
+            ...(body.healingMode !== undefined ? { healingMode: body.healingMode } : {}),
             ...(body.showPointerInRecordings !== undefined ? { showPointerInRecordings: Boolean(body.showPointerInRecordings) } : {})
           },
           30000,
@@ -5285,6 +5563,25 @@ class DiDriveHub {
           return;
         }
         const updated = this.continuityStore.handoffHost(checkpointId, targetHost, reason);
+        sendJson(res, 200, { ok: true, checkpoint: updated }, corsHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/continuity/resolve-step') {
+        const body = await readJsonBody(req);
+        const isHumanUi = String(req.headers['x-di-dive-human-ui'] || '') === '1' && body.humanInitiated === true;
+        const checkpointId = String(body.checkpointId || '').trim();
+        const stepId = String(body.stepId || '').trim();
+        const outcome = String(body.outcome || '').trim();
+        if (!checkpointId || !stepId || !outcome) {
+          sendJson(res, 400, { ok: false, error: 'checkpointId, stepId, and outcome ("already_applied" | "safe_to_retry") are required.' }, corsHeaders);
+          return;
+        }
+        const updated = this.continuityStore.resolveUncertainStep(checkpointId, stepId, {
+          outcome,
+          verifiedByHuman: isHumanUi,
+          note: String(body.note || '')
+        });
         sendJson(res, 200, { ok: true, checkpoint: updated }, corsHeaders);
         return;
       }

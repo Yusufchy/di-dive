@@ -23,10 +23,10 @@ const crypto = require('node:crypto');
  */
 
 const STOP_RE =
-  /^(?:(?:please\s+)?(?:stop|pause|halt|freeze|cancel(?:\s+all)?|abort|off|turn\s+off|kill(?:\s+switch)?)|বন্ধ\s*কর(?:ো|ুন|েন)?|থাম(?:ো|ুন|েন)?|অফ\s*কর(?:ো|ুন|েন)?|বাতিল\s*কর(?:ো|ুন|েন)?)[.!?।]*$/iu;
+  /^(?:(?:please\s+)?(?:stop|pause|halt|freeze|cancel(?:\s+all)?|abort|off|turn\s+off|kill(?:\s+switch)?|thamo|bondho\s+koro|off\s+koro)|বন্ধ\s*(?:কর(?:ো|ুন|েন)?|কইরা\s+দাও)|থাম(?:ো|ুন|েন)?|অফ\s*(?:কর(?:ো|ুন|েন)?|কইরা\s+দাও)|বাতিল\s*কর(?:ো|ুন|েন)?)[.!?।]*$/iu;
 
 const AMENDMENT_MARKER_RE =
-  /(?:^(?:also|and\s+also|plus|additionally|make\s+sure|in\s+that|on\s+that|for\s+that|update\s+that|change\s+that|instead(?:\s+of)?|don't\s+forget|do\s+not\s+save\s+draft|use\s+the\s+same|same\s+title|keep\s+the\s+title|plain\s+text|no\s+markdown|without\s+markdown|draft\s+only)\b|\b(?:in\s+that\s+same|to\s+that\s+post|on\s+the\s+same\s+page|replace\s+it\s+with|plain\s+text|no\s+asterisks?|without\s+markdown|draft\s+only)\b|(?:পুরো\s+নিউজটি|ওই\s*(?:পোস্ট|নিউজ|পেজ|কাজ|ইমেজ)|ওখানে|ওটাতে|এটাতে|এটার\s+সাথে|একইভাবে|সেম\s+(?:নিউজ|টাইটেল|ছবি|ডিটেইলস)|টাইটেল\s+সেইম|ড্রাফটে\s+সেভ\s+করেন\s+না|বাংলাটা\s+দরকার\s+নাই|ইংলিশ\s+নিউজটা\s+সব\s+জায়গায়|আরও\s+ডিটেইলসে|খুবই\s+ইনফরমেটিভ|প্লেন\s+টেক্সট|স্টার\s+মার্ক|শুধু\s+ড্রাফট|ড্রাফট\s+রাখবেন|পাবলিশ\s+করবেন\s+না))/iu;
+  /(?:^(?:also|and\s+also|plus|additionally|make\s+sure|in\s+that|on\s+that|for\s+that|update\s+that|change\s+that|instead(?:\s+of)?|don't\s+forget|do\s+not\s+save\s+draft|use\s+the\s+same|same\s+title|keep\s+the\s+title|plain\s+text|no\s+markdown|without\s+markdown|draft\s+only|(?:shudhu|sudhu)\s+draft)\b|\b(?:in\s+that\s+same|to\s+that\s+post|on\s+the\s+same\s+page|replace\s+it\s+with|plain\s+text|no\s+asterisks?|without\s+markdown|draft\s+only|(?:shudhu|sudhu)\s+draft|(?:publish|send|post|push|deploy)\s+korb[eo]n?\s*na|pathab[eo]n?\s*na)\b|(?:পুরো\s+নিউজটি|ওই\s*(?:পোস্ট|নিউজ|পেজ|কাজ|ইমেজ)|ওখানে|ওটাতে|এটাতে|এটার\s+সাথে|একইভাবে|সেম\s+(?:নিউজ|টাইটেল|ছবি|ডিটেইলস)|টাইটেল\s+সেইম|ড্রাফটে\s+সেভ\s+করেন\s+না|বাংলাটা\s+দরকার\s+নাই|ইংলিশ\s+নিউজটা\s+সব\s+জায়গায়|আরও\s+ডিটেইলসে|খুবই\s+ইনফরমেটিভ|প্লেন\s+টেক্সট|স্টার\s+মার্ক|শুধু\s+ড্রাফট|ড্রাফট\s+রাখবেন|পাবলিশ\s+করবেন\s+না))/iu;
 
 const DEFERRED_TAIL_BARRIER_RE =
   /(?:\b(?:after\s+(?:all\s+)?(?:previous|earlier|those|these)\s+(?:tasks?|work|steps?)\s+(?:finish|complete|are\s+done)|once\s+everything\s+else\s+is\s+done|do\s+this\s+last|next\s+task\s+after)\b|(?:এই\s+সমস্ত\s+কাজ(?:গুলো)?\s+শেষ\s+হ(?:ই|লে|ওয়ার\s+পরে)|আগের\s+কাজ(?:গুলো)?\s+শেষ\s+হ(?:ওয়ার|বার)\s+পরে|আগে\s+.+\s+পরে\s+এটার?\s+কাজ|এটা\s+পরবর্তী\s+কাজ))/iu;
@@ -311,7 +311,10 @@ class TaskQueuePlanner {
    * If `awaitCompletion` is true, resolves with the execution result once this task (or the task it merged into) finishes.
    */
   submit(input = {}, { awaitCompletion = false } = {}) {
-    const rawPrompt = String(input.prompt || '').trim();
+    const payload = typeof input === 'string'
+      ? { prompt: input }
+      : (input && typeof input === 'object' ? input : {});
+    const rawPrompt = String(payload.prompt || '').trim();
     if (!rawPrompt) {
       return Promise.resolve({ ok: false, error: 'Empty task prompt.' });
     }
@@ -320,8 +323,12 @@ class TaskQueuePlanner {
     if (stages.length > 1) {
       let lastOutcome = null;
       const stageResults = [];
-      for (const stagePrompt of stages) {
-        lastOutcome = this._submitSingle({ ...input, prompt: stagePrompt }, { awaitCompletion });
+      for (let stageIdx = 0; stageIdx < stages.length; stageIdx++) {
+        const stagePrompt = stages[stageIdx];
+        lastOutcome = this._submitSingle(
+          { ...payload, prompt: stagePrompt },
+          { awaitCompletion, forceEnqueueTail: stageIdx > 0 }
+        );
         stageResults.push(lastOutcome);
       }
       if (awaitCompletion) {
@@ -335,12 +342,14 @@ class TaskQueuePlanner {
       return lastOutcome;
     }
 
-    return this._submitSingle(input, { awaitCompletion });
+    return this._submitSingle(payload, { awaitCompletion });
   }
 
-  _submitSingle(input, { awaitCompletion = false } = {}) {
+  _submitSingle(input, { awaitCompletion = false, forceEnqueueTail = false } = {}) {
     const prompt = String(input.prompt || '').trim();
-    const relation = classifyFollowUpRelation(prompt, this._queue, this._activeTask);
+    const relation = forceEnqueueTail
+      ? { action: 'enqueue_tail', deferredBarrier: DEFERRED_TAIL_BARRIER_RE.test(prompt) }
+      : classifyFollowUpRelation(prompt, this._queue, this._activeTask);
 
     if (relation.action === 'stop') {
       const dropped = this.clearAll('user_stop_command');
